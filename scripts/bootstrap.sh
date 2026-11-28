@@ -31,6 +31,8 @@ done
 command -v xcodegen >/dev/null || { echo "[bootstrap] xcodegen missing (brew install xcodegen)" >&2; exit 1; }
 command -v curl     >/dev/null || { echo "[bootstrap] curl missing" >&2; exit 1; }
 command -v tar      >/dev/null || { echo "[bootstrap] tar missing" >&2; exit 1; }
+# LibRaw's ./configure aborts without pkg-config even with every optional dep disabled.
+command -v pkg-config >/dev/null || { echo "[bootstrap] pkg-config missing (brew install pkgconf)" >&2; exit 1; }
 
 # ── LibRaw ──────────────────────────────────────────────────────────────────
 if [[ $FORCE -eq 1 || ! -f ThirdParty/libraw/lib/libraw_r.a ]]; then
@@ -63,19 +65,41 @@ fi
 
 # ── ExifTool ────────────────────────────────────────────────────────────────
 if [[ $FORCE -eq 1 || ! -x Resources/exiftool/exiftool ]]; then
-  EXIFTOOL_VERSION=$(curl -fsSL https://exiftool.org/ \
-    | grep -oE 'Image-ExifTool-[0-9.]+\.tar\.gz' \
-    | head -1 \
-    | sed -E 's/Image-ExifTool-([0-9.]+)\.tar\.gz/\1/')
+  # exiftool.org no longer serves the tarball itself — the homepage links to
+  # the download host (SourceForge as of 13.64). Use the homepage's href
+  # rather than building a URL, then verify against exiftool.org's own
+  # published SHA-256 so the mirror is never trusted blindly.
+  EXIFTOOL_URL=$(curl -fsSL https://exiftool.org/ \
+    | grep -oE 'href="[^"]*Image-ExifTool-[0-9.]+\.tar\.gz[^"]*"' \
+    | sed -n '1s/^href="\(.*\)"$/\1/p')
+  case "$EXIFTOOL_URL" in
+    "")      ;;
+    http*)   ;;
+    *)       EXIFTOOL_URL="https://exiftool.org/${EXIFTOOL_URL#/}" ;;
+  esac
+  EXIFTOOL_VERSION=$(printf '%s\n' "$EXIFTOOL_URL" \
+    | sed -nE 's/.*Image-ExifTool-([0-9.]+)\.tar\.gz.*/\1/p')
   if [[ -z "$EXIFTOOL_VERSION" ]]; then
-    echo "[bootstrap] could not discover ExifTool version from exiftool.org" >&2
+    echo "[bootstrap] could not discover ExifTool download link from exiftool.org" >&2
     exit 1
   fi
-  echo "[bootstrap] fetching ExifTool $EXIFTOOL_VERSION"
+  EXIFTOOL_SHA256=$(curl -fsSL https://exiftool.org/checksums.txt \
+    | awk -v k="SHA2-256(Image-ExifTool-${EXIFTOOL_VERSION}.tar.gz)=" '$1 == k { print $2 }' \
+    | sed -n 1p)
+  if [[ -z "$EXIFTOOL_SHA256" ]]; then
+    echo "[bootstrap] no SHA-256 for ExifTool $EXIFTOOL_VERSION in exiftool.org/checksums.txt" >&2
+    exit 1
+  fi
+  echo "[bootstrap] fetching ExifTool $EXIFTOOL_VERSION ($EXIFTOOL_URL)"
   WORK=$(mktemp -d)
   trap 'rm -rf "$WORK"' EXIT
-  curl -fsSL "https://exiftool.org/Image-ExifTool-${EXIFTOOL_VERSION}.tar.gz" \
-    | tar xz -C "$WORK"
+  curl -fsSL -o "$WORK/exiftool.tar.gz" "$EXIFTOOL_URL"
+  ACTUAL_SHA256=$(shasum -a 256 "$WORK/exiftool.tar.gz" | awk '{ print $1 }')
+  if [[ "$ACTUAL_SHA256" != "$EXIFTOOL_SHA256" ]]; then
+    echo "[bootstrap] ExifTool checksum mismatch: got $ACTUAL_SHA256, expected $EXIFTOOL_SHA256" >&2
+    exit 1
+  fi
+  tar xzf "$WORK/exiftool.tar.gz" -C "$WORK"
   rm -rf Resources/exiftool
   mkdir -p Resources/exiftool
   cp    "$WORK/Image-ExifTool-${EXIFTOOL_VERSION}/exiftool" Resources/exiftool/
