@@ -356,6 +356,10 @@ final class ExportPresetTests: PhotoXSessionUITestCase {
         let menu = app.descendants(matching: .any)
             .matching(identifier: "export.presetPicker").firstMatch
         if menu.exists, let v = menu.value as? String, !v.isEmpty { return v }
+        // macOS 27 exposes the menu button's visible text as its AX
+        // title and reports the `tray.full` symbol's description
+        // ("Inbox Full") as its label, ignoring `.accessibilityLabel`.
+        if menu.exists, !menu.title.isEmpty { return menu.title }
         return menu.label
     }
 
