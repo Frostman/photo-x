@@ -34,11 +34,17 @@ cd "$REPO_ROOT"
 # ── Tunables ────────────────────────────────────────────────────────────────
 
 VM_NAME=photox-e2e
-# Tahoe (macOS 26) Xcode-preinstalled image. :latest is intentional —
-# we want auto-pickup of new Xcode releases. ensure-image detects
-# when upstream changes and recreates the VM accordingly. ~80 GB
-# sparse.
-IMAGE=ghcr.io/cirruslabs/macos-tahoe-xcode:latest
+# macOS 27.2 + Xcode 27.2 (Cirrus `macos-golden-gate-xcode:27.2`),
+# pinned by digest so the test OS + Xcode only change on purpose and
+# match the host toolchain. To bump: `tart pull
+# ghcr.io/cirruslabs/macos-golden-gate-xcode:<ver>`, copy the new
+# digest from `tart list --source oci`, update IMAGE, run
+# `just vm-pull`. ~90 GB sparse.
+IMAGE=ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9
+# UI-test mode pins the app window to x=50 y=50, 1300×640 pt
+# (PhotoXApp.swift), so the VM screen must be ≥1350 pt wide; the
+# image defaults to 1024×768.
+VM_DISPLAY=1920x1080
 # Cirrus image default. VM-internal-only credential — the VM has no
 # externally-reachable surface beyond the host's network namespace.
 VM_USER="admin"
@@ -305,6 +311,8 @@ cmd_ensure_vm() {
         fi
         run_with_log tart clone "${IMAGE}" "${VM_NAME}" \
             || die vm-recreate-failed "tart clone ${IMAGE} → ${VM_NAME} failed"
+        run_with_log tart set "${VM_NAME}" --display "${VM_DISPLAY}" \
+            || die vm-recreate-failed "tart set --display ${VM_DISPLAY} failed"
         cp "${IMAGE_STATE_FILE}" "${VM_IMAGE_STATE_FILE}"
         log "VM ${VM_NAME} freshly cloned from ${IMAGE}"
     fi
@@ -1421,7 +1429,7 @@ cmd_clean() {
 }
 
 cmd_pull() {
-    log "force-pull ${IMAGE} and recreate VM (~80 GB delete + re-occupy, ~30 s re-provision)…"
+    log "re-pull ${IMAGE} and recreate VM (~30 s re-provision)…"
     rm -f "${IMAGE_STATE_FILE}" "${VM_IMAGE_STATE_FILE}"
     cmd_down >/dev/null 2>&1 || true
     if vm_exists; then

@@ -27,6 +27,8 @@
 #   - Background Task Management reset (PhotoX.app embeds the card-
 #     watcher LoginItem; this prevents a system approval banner from
 #     interrupting XCUITest on first launch).
+#   - Dock auto-hide (the UI-test window's bottom edge sits under the
+#     Dock; clicks there would hit Dock icons).
 #
 # Idempotent. Safe to re-run via
 # `rm /Users/admin/.photox-vm-provisioned && just vm-up`.
@@ -195,6 +197,15 @@ if [[ -f ${PUBKEY_INBOX} ]]; then
 else
     log "WARN: ${PUBKEY_INBOX} not present — ssh-rsync transport will need password auth"
 fi
+
+# ── Dock auto-hide ──────────────────────────────────────────────────────────
+# UI-test mode places the app window 50 pt above the screen bottom
+# (PhotoXApp.swift), i.e. under the Dock, so clicks near its bottom
+# edge (e.g. "Export all") land on Dock icons. Auto-hide keeps the
+# Dock off-screen.
+log "auto-hiding the Dock"
+defaults write com.apple.dock autohide -bool true
+killall Dock 2>/dev/null || true
 
 # ── Marker ──────────────────────────────────────────────────────────────────
 touch "${MARKER}"

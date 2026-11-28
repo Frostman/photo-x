@@ -387,7 +387,8 @@ fake-card:
 # ─── VM-backed e2e ──────────────────────────────────────────────────────────
 #
 # The `vm-*` family runs XCUITest end-to-end tests inside a Tart-
-# managed macOS VM (`ghcr.io/cirruslabs/macos-tahoe-xcode:latest`)
+# managed macOS VM (macOS 27.2 + Xcode 27.2; image pinned by digest
+# in scripts/vm-remote.sh)
 # rather than on the host. The VM has its own WindowServer, so the
 # host's cursor / focus / windows are never touched during a run —
 # Claude Code (and the user) can iterate on e2e tests while still
@@ -397,11 +398,11 @@ fake-card:
 #   • CPU/RAM are shared with the host. A run consumes ~4 cores +
 #     ~8 GB RAM while xcodebuild executes. Heavy host workloads
 #     (video render, big Xcode build) will compete.
-#   • Disk: ~80 GB sparse VM image (ghcr.io image) + ~3.7 GB sample/
+#   • Disk: ~90 GB sparse VM image (ghcr.io image) + ~3.7 GB sample/
 #     duplicate (APFS clonefile doesn't cross the VM boundary, so the
 #     fixture is rsynced into the VM once and lives there).
-#   • The image follows :latest. When upstream pushes a new Xcode
-#     image, `vm-e2e` detects the digest change and recreates the VM
+#   • The image is pinned by digest. Bumping IMAGE in
+#     scripts/vm-remote.sh makes the next `vm-e2e` recreate the VM
 #     (~3–5 min one-time catch-up).
 #   • Credentials inside the VM are `admin/admin` (Cirrus image
 #     default) — VM-internal-only.
@@ -412,7 +413,7 @@ fake-card:
 #   ────                                 ───────────────
 #   just vm-e2e SmokeTests               admin user, GUI session
 #      │                                 tart-guest-agent loaded
-#      ├─ tart pull :latest (cheap)
+#      ├─ tart pull <pinned digest> (no-op once cached)
 #      ├─ recreate VM if image digest    /Volumes/My Shared Files/
 #      │  changed since last clone         photox-src/ ←┐ virtiofs ro
 #      ├─ tart run --no-graphics &                       │
@@ -601,12 +602,9 @@ vm-open-results:
 vm-clean:
     ./scripts/vm-remote.sh clean
 
-# Force-pull the latest upstream image and recreate the VM. Useful
-# when the auto-update path (digest cache in `vm-e2e`) is suspected
-# stale, or when you explicitly want today's image now. ~80 GB
-# delete + re-occupy, ~30 s re-provision (the new lightweight
-# provisioner). Normal `vm-e2e` already auto-pulls when upstream
-# changes, so this is rarely needed.
+# Re-pull the pinned image and recreate the VM from scratch, e.g.
+# after bumping IMAGE or when the VM's state is suspected corrupt.
+# ~30 s re-provision (the lightweight provisioner).
 vm-pull:
     ./scripts/vm-remote.sh pull
 
