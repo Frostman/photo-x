@@ -20,11 +20,17 @@ If a design needs to break one of these, raise it with the user before building 
    mutation goes through the `XMPWriteCoordinator` actor: written immediately, retried,
    serialized per stem. Failures surface through the failure stream and the titlebar pill,
    never through a transient toast. No fire-and-forget `Task { try XMPSidecarWriter… }`.
-5. **Memory cards under `/Volumes` are strictly read-only**, in the app and in every
-   dev/benchmark script. The user's working cards hold shoots that can't be recovered.
-   Never `mv`/`cp`/`rm`/`touch` there, never run exiftool in write mode, and don't open the
-   folder in Finder (it creates `.DS_Store`). Any new feature that writes under `/Volumes`
-   has to prove it needs to.
+5. **On memory cards the app writes only XMP sidecars; everything else is untouchable.**
+   The user's working cards hold shoots that can't be recovered.
+   - The app may create or update exactly one kind of file on a card: `<stem>.xmp`,
+     through `XMPWriteCoordinator` (plus the transient temp file of its atomic write). It
+     never renames, moves, deletes or rewrites originals, folders or any other file. This
+     holds on every platform, including cards and NAS folders opened on iOS.
+   - Dev/benchmark scripts and agents never write there at all: no `mv`/`cp`/`rm`/`touch`,
+     no exiftool in write mode, and don't open the folder in Finder (it creates
+     `.DS_Store`).
+   - Any new feature that writes anything else next to the photos (index files, caches, a
+     `.photox/` folder) has to prove it needs to and get the user's sign-off.
 
 ## Architecture rules
 
