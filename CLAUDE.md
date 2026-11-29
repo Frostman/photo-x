@@ -113,6 +113,10 @@ call sites stay clean. No `print(…)` in production code.
 - **Scripts only write inside the repo.** No `sudo`, no changes to `/opt/homebrew`,
   `/Applications` or `~/Library`, and no verification step that temporarily breaks the dev
   environment. Scratch output goes to `build/` (gitignored).
+  - **Exception: App Store Connect API-key signing** (`just probe-testflight`). Xcode's
+    automatic signing keeps an API-created development certificate in the login keychain
+    and caches provisioning profiles under `~/Library/Developer/Xcode/UserData/`. That is
+    inherent to the flow and approved; the build itself stays in `build/`.
 - `sample/` (gitignored, about 3.7 GB) is the local sample shoot used by tests and the VM.
   Never commit it.
 

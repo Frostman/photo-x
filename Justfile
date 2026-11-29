@@ -650,3 +650,11 @@ probe-sims:
 probe-test: probe-gen
     ./scripts/probe-sim.sh test
     ./scripts/probe-sim.sh duo
+
+# Signs with the App Store Connect API key (cloud signing; Xcode caches a
+# development cert in the login keychain and profiles under ~/Library).
+# Clean committed tree only; internal TestFlight testing only.
+# Log: build/probe/testflight/. Needs the PhotoX Probe app record.
+# Archive the mobile probe and upload it to TestFlight.
+probe-testflight:
+    ./scripts/probe-testflight.sh
