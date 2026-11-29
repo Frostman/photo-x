@@ -96,6 +96,9 @@ call sites stay clean. No `print(…)` in production code.
   `just vm-e2e [filter]` for XCUITests. Don't run `just test`, `just e2e` or
   `xcodebuild test` on the host. The app-hosted test bundle fires the real boot path and
   steals focus. Results land in `build/test-results-vm/` and `build/e2e-results/`.
+  - **Exception: the iOS mobile probe** (`Probes/MobileProbe`). Its simulator tests
+    (`just probe-test`) run locally and headless, only on the dedicated `PhotoXProbe …`
+    simulators (`just probe-sims`).
   - **E2E tests check both the model and the visible UI.** Read model state through the
     Darwin snapshot hook *and* read the on-screen controls through stable, index-based
     accessibility ids. Change state through hooks, not by driving sheets or menus.
