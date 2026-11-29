@@ -613,3 +613,40 @@ vm-pull:
 # the outcome of the last vm-e2e run.
 vm-status:
     ./scripts/vm-remote.sh status
+
+# ── Mobile probe (Probes/MobileProbe) ────────────────────────────────
+# Throwaway, read-only iPhone/iPad app that measures storage, decode,
+# memory and layout on real devices before the mobile port is designed.
+# iOS simulators run locally and headless (not in the Tart VM, which is
+# for the Mac app). Only the dedicated "PhotoXProbe …" simulators are
+# used; see scripts/probe-sim.sh.
+
+# Regenerate Probes/MobileProbe/PhotoXProbe.xcodeproj from its project.yml.
+probe-gen:
+    cd Probes/MobileProbe && xcodegen generate --quiet
+
+# Also the "do shared PhotoX sources still build for iOS" check.
+# Log: build/probe/build.log; prints any compiler warnings.
+# Compile the mobile probe for the iOS simulator.
+probe-build: probe-gen
+    mkdir -p build/probe
+    xcodebuild -project Probes/MobileProbe/PhotoXProbe.xcodeproj -scheme PhotoXProbe \
+        -configuration Debug -destination 'generic/platform=iOS Simulator' \
+        -derivedDataPath build/probe/DerivedData build > build/probe/build.log 2>&1 \
+        || { grep -E '(error|warning):' build/probe/build.log | sort -u; exit 1; }
+    grep -E '^/.*warning:' build/probe/build.log | sort -u || true
+
+# Devices: iPhone Duo, iPhone 17 Pro Max, iPad mini (A20 Pro),
+# iPad Pro 11-inch (M5), iPad (A16).
+# Create any missing PhotoXProbe simulators and list them.
+probe-sims:
+    ./scripts/probe-sim.sh create
+    ./scripts/probe-sim.sh list
+
+# XCUITest portrait + landscape on the four non-Duo simulators, then
+# the Duo unfolded + folded via `axe hinge`.
+# Screenshots: build/probe/ui-attachments/ and build/probe/duo/.
+# Mobile probe layout smoke test on the PhotoXProbe simulators.
+probe-test: probe-gen
+    ./scripts/probe-sim.sh test
+    ./scripts/probe-sim.sh duo

@@ -1,0 +1,149 @@
+# PhotoX Probe: a throwaway, read-only iPhone/iPad app that measures
+# storage, decode, memory and layout behaviour on real devices before
+# the mobile port is designed. Separate from the Mac project on purpose:
+# `xcodegen` here never touches ../../project.yml or PhotoX.xcodeproj.
+#
+# Shared PhotoX sources are compiled in BY REFERENCE and must stay
+# unmodified. If one needs an `#if os(...)` to build for iOS, that is a
+# porting finding, not something to patch from here.
+name: PhotoXProbe
+
+options:
+  bundleIdPrefix: dev.frostman
+  deploymentTarget:
+    iOS: "27.2"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    # Same language mode as the Mac app so shared files compile the same way.
+    SWIFT_VERSION: "5.10"
+    IPHONEOS_DEPLOYMENT_TARGET: "27.2"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  PhotoXProbe:
+    type: application
+    platform: iOS
+    sources:
+      - path: MobileProbe
+        excludes:
+          - "**/.DS_Store"
+      # ── Shared PhotoX sources (read-only references) ──
+      - path: ../../PhotoX/Util/Log.swift
+        group: PhotoXShared/Util
+      - path: ../../PhotoX/Util/PerfTracker.swift
+        group: PhotoXShared/Util
+      - path: ../../PhotoX/Util/AppDefaults.swift
+        group: PhotoXShared/Util
+      - path: ../../PhotoX/Util/OrientationApplier.swift
+        group: PhotoXShared/Util
+      - path: ../../PhotoX/Model/DecoderChoice.swift
+        group: PhotoXShared/Model
+      - path: ../../PhotoX/Model/PhotoEntry.swift
+        group: PhotoXShared/Model
+      - path: ../../PhotoX/Model/ImageVariant.swift
+        group: PhotoXShared/Model
+      - path: ../../PhotoX/Model/DecodedImage.swift
+        group: PhotoXShared/Model
+      - path: ../../PhotoX/Decoders/DecodeKey.swift
+        group: PhotoXShared/Decoders
+      - path: ../../PhotoX/Decoders/ImageDecoder.swift
+        group: PhotoXShared/Decoders
+      - path: ../../PhotoX/Decoders/PreviewBytesCache.swift
+        group: PhotoXShared/Decoders
+      - path: ../../PhotoX/Decoders/PreviewDecoder.swift
+        group: PhotoXShared/Decoders
+      - path: ../../PhotoX/Decoders/RAWImageIODecoder.swift
+        group: PhotoXShared/Decoders
+      - path: ../../PhotoX/Decoders/HEIFEmbeddedThumbnail.swift
+        group: PhotoXShared/Decoders
+      - path: ../../PhotoX/Decoders/JPEGEmbeddedThumbnail.swift
+        group: PhotoXShared/Decoders
+      - path: ../../PhotoX/Canvas/CanvasRenderer.swift
+        group: PhotoXShared/Canvas
+      - path: ../../PhotoX/Canvas/CanvasViewport.swift
+        group: PhotoXShared/Canvas
+      - path: ../../PhotoX/Canvas/MTLTextureCache.swift
+        group: PhotoXShared/Canvas
+      - path: ../../PhotoX/Canvas/Shaders.metal
+        group: PhotoXShared/Canvas
+      - path: ../../PhotoX/Metadata/TIFFEXIFParser.swift
+        group: PhotoXShared/Metadata
+      - path: ../../PhotoX/Metadata/ImageIOMetadata.swift
+        group: PhotoXShared/Metadata
+      - path: ../../PhotoX/Metadata/AFRegion.swift
+        group: PhotoXShared/Metadata
+      - path: ../../PhotoX/Metadata/AFSettings.swift
+        group: PhotoXShared/Metadata
+      - path: ../../PhotoX/Metadata/ExifSummary.swift
+        group: PhotoXShared/Metadata
+      - path: ../../PhotoX/Metadata/XMPSidecar.swift
+        group: PhotoXShared/Metadata
+      - path: ../../PhotoX/Metadata/XMPSidecarReader.swift
+        group: PhotoXShared/Metadata
+    info:
+      path: MobileProbe/Info.plist
+      properties:
+        CFBundleDisplayName: PhotoX Probe
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Reports saved in the app's Documents show up under
+        # Files → On My iPhone/iPad → PhotoX Probe.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoXProbe
+        PRODUCT_NAME: PhotoXProbe
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        # Placeholders; real values are passed as xcodebuild overrides
+        # (same git-derived scheme as the Mac app). Never edit by hand.
+        MARKETING_VERSION: "0.0.0"
+        CURRENT_PROJECT_VERSION: "0"
+        GENERATE_INFOPLIST_FILE: NO
+
+  PhotoXProbeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: MobileProbeUITests
+    dependencies:
+      - target: PhotoXProbe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoXProbeUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: PhotoXProbe
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+schemes:
+  PhotoXProbe:
+    build:
+      targets:
+        PhotoXProbe: all
+        PhotoXProbeUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PhotoXProbeUITests
+    archive:
+      config: Release
