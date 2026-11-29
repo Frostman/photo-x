@@ -29,6 +29,11 @@ log() { echo "[probe-testflight] $*"; }
 die() { echo "[probe-testflight] $*" >&2; exit 1; }
 
 command -v xcodegen >/dev/null || die "xcodegen missing (brew install xcodegen)"
+# The probe checks its parsers against this on device; a build without it
+# can't run tests 5–6 (it's gitignored, so it isn't part of the clean tree).
+[[ -f build/probe/golden/golden.json ]] || die "build/probe/golden/golden.json missing — run: just probe-golden"
+grep -q '"exiftool":"none"' build/probe/golden/golden.json \
+  && die "build/probe/golden/golden.json is the build stub — run: just probe-golden"
 [[ -z "$(git status --porcelain)" ]] || die "working tree not clean; commit first"
 HEAD_SHA=$(git rev-parse HEAD)
 

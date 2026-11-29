@@ -1,0 +1,192 @@
+import CryptoKit
+import Foundation
+
+/// Short, stable tag for a name or path, so reports can tell folders and
+/// volumes apart without spelling them out. Unsalted: a guessable name
+/// (e.g. "Untitled") can be confirmed, so it's obfuscation, not secrecy.
+func privacyHash(_ s: String) -> String {
+    SHA256.hash(data: Data(s.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+}
+
+/// What iOS says about the volume a folder lives on (test 2). Names and
+/// UUIDs are hashed; only the filesystem type and flags are kept as is.
+struct VolumeIdentity: Codable, Sendable, Equatable {
+    /// Localized description, e.g. "ExFAT" (varies by device language).
+    var fileSystem: String?
+    /// Non-localized filesystem type from statfs (e.g. "exfat", "apfs", "lifs").
+    var fsType: String?
+    var isRemovable: Bool?
+    var isInternal: Bool?
+    var isLocal: Bool?
+    var uuidHash: String?
+    var nameHash: String?
+    var capacityGB: Double?
+
+    static func of(_ url: URL) -> VolumeIdentity {
+        let keys: Set<URLResourceKey> = [
+            .volumeLocalizedFormatDescriptionKey, .volumeIsRemovableKey, .volumeIsInternalKey,
+            .volumeIsLocalKey, .volumeUUIDStringKey, .volumeNameKey, .volumeTotalCapacityKey,
+        ]
+        let v = try? url.resourceValues(forKeys: keys)
+        return VolumeIdentity(
+            fileSystem: v?.volumeLocalizedFormatDescription,
+            fsType: fsTypeName(url),
+            isRemovable: v?.volumeIsRemovable,
+            isInternal: v?.volumeIsInternal,
+            isLocal: v?.volumeIsLocal,
+            uuidHash: v?.volumeUUIDString.map(privacyHash),
+            nameHash: v?.volumeName.map(privacyHash),
+            capacityGB: v?.volumeTotalCapacity.map { (Double($0) / 1e9 * 10).rounded() / 10 })
+    }
+
+    private static func fsTypeName(_ url: URL) -> String? {
+        var s = statfs()
+        guard statfs(url.path, &s) == 0 else { return nil }
+        return withUnsafeBytes(of: &s.f_fstypename) { raw in
+            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+    }
+}
+
+/// A folder the user picked, kept as a bookmark so test 1 can check
+/// whether it reopens after relaunch, replug, reboot and sleep.
+struct SavedFolder: Codable, Sendable, Identifiable {
+    let id: UUID
+    let folderHash: String
+    let bookmark: Data
+    let addedAt: Date
+    var volume: VolumeIdentity
+}
+
+/// One reopen attempt (test 1), with the volume seen at that moment (test 2).
+struct ReopenCheck: Codable, Sendable {
+    let at: Date
+    let folderHash: String
+    /// "ok", "ok-stale", "resolve-failed", "access-denied", "list-failed",
+    /// "not-a-folder". Stale bookmarks are deliberately NOT renewed, so
+    /// repeated checks show how bookmarks decay.
+    let result: String
+    let error: String?
+    var volume: VolumeIdentity?
+    let volumeChanged: Bool?
+    /// Listing time, measured only by the explicit reopen check.
+    let listMs: Double?
+}
+
+/// Persists picked folders and reopen checks in the app's own storage
+/// (Application Support), never next to the photos.
+@MainActor
+final class FolderStore {
+    private(set) var folders: [SavedFolder] = []
+    private(set) var checks: [ReopenCheck] = []
+
+    private let url: URL = {
+        let dir = URL.applicationSupportDirectory.appending(path: "PhotoXProbe", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appending(path: "folders.json")
+    }()
+
+    private struct Stored: Codable {
+        var schema = 1
+        var folders: [SavedFolder]
+        var checks: [ReopenCheck]
+    }
+
+    init() {
+        guard let data = try? Data(contentsOf: url) else { return }
+        if let s = try? JSONDecoder().decode(Stored.self, from: data) {
+            folders = s.folders
+            checks = s.checks
+        } else {
+            // A newer/older schema: keep the old data for inspection rather
+            // than silently dropping saved folders and reboot-persistence data.
+            try? data.write(to: url.deletingPathExtension().appendingPathExtension("unreadable.json"))
+        }
+    }
+
+    private func save() {
+        let data = try? JSONEncoder().encode(Stored(folders: folders, checks: checks))
+        try? data?.write(to: url, options: .atomic)
+    }
+
+    /// Adds a folder from the picker. The caller holds security-scoped
+    /// access while this runs.
+    func add(_ folder: URL) throws -> SavedFolder {
+        let bookmark = try folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        let saved = SavedFolder(id: UUID(), folderHash: privacyHash(folder.path), bookmark: bookmark,
+                                addedAt: .now, volume: .of(folder))
+        // Same folder on the same volume replaces the old entry; two cards
+        // with the same label and folder layout stay separate.
+        folders.removeAll { $0.folderHash == saved.folderHash && $0.volume.uuidHash == saved.volume.uuidHash }
+        folders.insert(saved, at: 0)
+        save()
+        return saved
+    }
+
+    func remove(_ id: UUID) {
+        folders.removeAll { $0.id == id }
+        save()
+    }
+
+    /// Resolves a saved bookmark off the main thread. With `list: true`
+    /// (the explicit reopen check) it also lists and times the folder;
+    /// `run()` passes false so the run's own listing stays cold.
+    /// On success returns the URL with security-scoped access STARTED;
+    /// the caller must call `stopAccessingSecurityScopedResource()`.
+    func reopen(_ folder: SavedFolder, list: Bool) async -> (url: URL?, check: ReopenCheck) {
+        let outcome = await Task.detached(priority: .userInitiated) { Self.resolve(folder, list: list) }.value
+        let check = ReopenCheck(at: .now, folderHash: folder.folderHash, result: outcome.result,
+                                error: outcome.error, volume: outcome.volume,
+                                volumeChanged: outcome.volume.map { $0 != folder.volume },
+                                listMs: outcome.listMs)
+        checks.append(check)
+        if checks.count > 200 { checks.removeFirst(checks.count - 200) }
+        save()
+        return (outcome.url, check)
+    }
+
+    private struct Outcome: Sendable {
+        var url: URL?
+        var result: String
+        var error: String?
+        var volume: VolumeIdentity?
+        var listMs: Double?
+    }
+
+    private nonisolated static func resolve(_ folder: SavedFolder, list: Bool) -> Outcome {
+        var stale = false
+        let url: URL
+        do {
+            url = try URL(resolvingBookmarkData: folder.bookmark, options: [], relativeTo: nil,
+                          bookmarkDataIsStale: &stale)
+        } catch {
+            return Outcome(result: "resolve-failed", error: describe(error))
+        }
+        guard url.startAccessingSecurityScopedResource() else {
+            return Outcome(result: "access-denied")
+        }
+        let volume = VolumeIdentity.of(url)
+        var listMs: Double?
+        if list {
+            let clock = ContinuousClock()
+            let t = clock.now
+            do {
+                _ = try FileManager.default.contentsOfDirectory(atPath: url.path)
+                listMs = (ms(clock.now - t) * 100).rounded() / 100
+            } catch {
+                url.stopAccessingSecurityScopedResource()
+                return Outcome(result: "list-failed", error: describe(error), volume: volume)
+            }
+        } else if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
+            url.stopAccessingSecurityScopedResource()
+            return Outcome(result: "not-a-folder", volume: volume)
+        }
+        return Outcome(url: url, result: stale ? "ok-stale" : "ok", volume: volume, listMs: listMs)
+    }
+
+    /// Error domain + code only: localized descriptions can contain paths.
+    nonisolated static func describe(_ error: Error) -> String {
+        let e = error as NSError
+        return "\(e.domain) \(e.code)"
+    }
+}

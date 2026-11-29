@@ -621,8 +621,12 @@ vm-status:
 # for the Mac app). Only the dedicated "PhotoXProbe …" simulators are
 # used; see scripts/probe-sim.sh.
 
+# Writes a stub build/probe/golden/golden.json when the real one (from
+# `just probe-golden`, needs sample/) is absent, so a fresh clone builds;
+# the app then shows the golden data as missing.
 # Regenerate Probes/MobileProbe/PhotoXProbe.xcodeproj from its project.yml.
 probe-gen:
+    @[ -f build/probe/golden/golden.json ] || { mkdir -p build/probe/golden; echo '{"exiftool":"none","metadata":{},"xmp":{}}' > build/probe/golden/golden.json; echo "[probe-gen] wrote stub golden.json (run: just probe-golden)"; }
     cd Probes/MobileProbe && xcodegen generate --quiet
 
 # Also the "do shared PhotoX sources still build for iOS" check.
@@ -643,18 +647,28 @@ probe-sims:
     ./scripts/probe-sim.sh create
     ./scripts/probe-sim.sh list
 
-# XCUITest portrait + landscape on the four non-Duo simulators, then
-# the Duo unfolded + folded via `axe hinge`.
+# Unit tests first (native Sony parser + benchmark runner vs `sample/`,
+# on one simulator; needs `just probe-golden`), then XCUITest portrait +
+# landscape on the four non-Duo simulators, then the Duo unfolded +
+# folded via `axe hinge`.
 # Screenshots: build/probe/ui-attachments/ and build/probe/duo/.
-# Mobile probe layout smoke test on the PhotoXProbe simulators.
+# Mobile probe tests on the PhotoXProbe simulators.
 probe-test: probe-gen
+    ./scripts/probe-sim.sh unit
     ./scripts/probe-sim.sh test
     ./scripts/probe-sim.sh duo
+
+# Runs the bundled exiftool read-only over `sample/` and writes
+# build/probe/golden/golden.json, which the probe bundles to check its
+# native metadata parser and XMP reads on device.
+# Expected metadata + XMP values for the mobile probe.
+probe-golden:
+    ./scripts/probe-golden.sh
 
 # Signs with the App Store Connect API key (cloud signing; Xcode caches a
 # development cert in the login keychain and profiles under ~/Library).
 # Clean committed tree only; internal TestFlight testing only.
 # Log: build/probe/testflight/. Needs the PhotoX Probe app record.
 # Archive the mobile probe and upload it to TestFlight.
-probe-testflight:
+probe-testflight: probe-golden
     ./scripts/probe-testflight.sh

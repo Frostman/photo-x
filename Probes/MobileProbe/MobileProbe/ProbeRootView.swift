@@ -1,12 +1,14 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// M0 placeholder shell. Shows which device and size class the probe is
-/// running in, so the simulator smoke test (and the first TestFlight
-/// build) prove the app launches on every target device. The real
-/// layout, benchmark runner and report arrive in M1–M3.
+/// M1 screen: device facts, picked folders (tests 1–2), "Run tests" on a
+/// folder (tests 3–7), and the report with Copy / Share. Read-only with
+/// respect to the photos: the probe never writes next to them.
 struct ProbeRootView: View {
     @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.verticalSizeClass) private var vSize
+    let model: ProbeModel
+    @State private var picking = false
 
     var body: some View {
         NavigationStack {
@@ -16,14 +18,72 @@ struct ProbeRootView: View {
                     LabeledContent("OS", value: DeviceInfo.osVersion)
                     LabeledContent("RAM", value: DeviceInfo.physicalMemory)
                     LabeledContent("Size class", value: "\(describe(hSize)) × \(describe(vSize))")
+                    LabeledContent("Build", value: DeviceInfo.appVersion)
                 }
                 .accessibilityIdentifier("probe.device")
-                Section("Build") {
-                    LabeledContent("Version", value: DeviceInfo.appVersion)
+
+                Section {
+                    Button("Pick a folder…", systemImage: "folder.badge.plus") { picking = true }
+                        .disabled(model.running)
+                    ForEach(model.folders) { folder in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Folder \(folder.folderHash)").font(.headline.monospaced())
+                            Text(volumeLine(folder.volume)).font(.caption).foregroundStyle(.secondary)
+                            Button("Run tests", systemImage: "play.fill") { model.run(folder) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.running)
+                        }
+                        .swipeActions { Button("Remove", role: .destructive) { model.remove(folder) } }
+                    }
+                    if !model.folders.isEmpty {
+                        Button("Reopen saved folders", systemImage: "arrow.clockwise") { model.reopenAll() }
+                            .disabled(model.running)
+                    }
+                } header: {
+                    Text("Folders")
+                } footer: {
+                    Text("Pick the folder holding the sample shoot on the card or SSD. Use “Reopen saved folders” after relaunching, replugging, rebooting or sleeping. Nothing is written next to the photos.")
+                }
+
+                Section("Status") {
+                    HStack {
+                        if model.running { ProgressView().padding(.trailing, 4) }
+                        Text(model.status).font(.callout)
+                    }
+                    LabeledContent("Golden data", value: model.goldenSummary).font(.caption)
+                }
+
+                if let report = model.lastReport {
+                    Section("Report") {
+                        Text(report.summary)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        HStack {
+                            Button("Copy report", systemImage: "doc.on.doc") { model.copyReport() }
+                                .buttonStyle(.borderedProminent)
+                            ShareLink("Share", item: report.pasteText)
+                                .buttonStyle(.bordered)
+                        }
+                        if model.copied {
+                            Text("Copied. Paste it into a message to send it.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             .navigationTitle("PhotoX Probe")
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+                if case .success(let url) = result { model.picked(url) }
+            }
         }
+    }
+
+    private func volumeLine(_ v: VolumeIdentity) -> String {
+        var parts = [v.fsType ?? v.fileSystem ?? "unknown filesystem"]
+        if v.isRemovable == true { parts.append("removable") }
+        if v.isInternal == true { parts.append("internal") }
+        if let gb = v.capacityGB { parts.append("\(gb) GB") }
+        if let u = v.uuidHash { parts.append("vol \(u)") }
+        return parts.joined(separator: " · ")
     }
 
     private func describe(_ s: UserInterfaceSizeClass?) -> String {

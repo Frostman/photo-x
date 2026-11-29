@@ -7,6 +7,9 @@
 #
 #   probe-sim.sh create     create any missing PhotoXProbe simulators
 #   probe-sim.sh list       name → UDID → state
+#   probe-sim.sh unit       unit tests (native parser + benchmark runner
+#                           vs sample/) on the iPhone 17 Pro Max sim;
+#                           log in build/probe/unit-test.log
 #   probe-sim.sh test       XCUITest LayoutSmokeTests on the non-Duo sims
 #                           (portrait + landscape); result bundle in
 #                           build/probe/ui.xcresult, screenshots exported
@@ -74,6 +77,7 @@ cmd_test() {
   log "XCUITest LayoutSmokeTests on $(( ${#dests[@]} / 2 )) simulators → build/probe/ui-test.log"
   local rc=0
   xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
+    -only-testing:PhotoXProbeUITests \
     -resultBundlePath build/probe/ui.xcresult "${dests[@]}" > build/probe/ui-test.log 2>&1 || rc=$?
   grep -E "Test case .*(passed|failed)" build/probe/ui-test.log || true
   xcrun xcresulttool export attachments --path build/probe/ui.xcresult \
@@ -83,6 +87,20 @@ cmd_test() {
   for ((i = 1; i < ${#dests[@]}; i += 2)); do
     xcrun simctl shutdown "${dests[i]##*id=}" 2>/dev/null || true
   done
+  return "${rc}"
+}
+
+cmd_unit() {
+  local u rc=0
+  u=$(need_udid "iPhone 17 Pro Max")
+  mkdir -p build/probe
+  [[ -f build/probe/golden/golden.json ]] || log "no golden.json: parity tests will skip (run: just probe-golden)"
+  log "unit tests on PhotoXProbe iPhone 17 Pro Max → build/probe/unit-test.log"
+  xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
+    -only-testing:PhotoXProbeTests -destination "platform=iOS Simulator,id=${u}" \
+    > build/probe/unit-test.log 2>&1 || rc=$?
+  grep -E "Test Case .*(passed|failed|skipped)|PROBE-PARITY" build/probe/unit-test.log || true
+  xcrun simctl shutdown "${u}" 2>/dev/null || true
   return "${rc}"
 }
 
@@ -117,7 +135,8 @@ cmd_duo() {
 case "${1:-}" in
   create) cmd_create ;;
   list)   cmd_list ;;
+  unit)   cmd_unit ;;
   test)   cmd_test ;;
   duo)    cmd_duo ;;
-  *) die "usage: $0 create|list|test|duo" ;;
+  *) die "usage: $0 create|list|unit|test|duo" ;;
 esac

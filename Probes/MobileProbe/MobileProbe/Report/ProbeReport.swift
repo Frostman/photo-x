@@ -1,0 +1,131 @@
+import Foundation
+import os
+import UIKit
+
+/// The shareable report: a short plain-text summary for humans, then
+/// compact JSON. Built so anyone can paste it into a message: no device
+/// name, folder or file names, or paths; volume and folder names are
+/// hashed.
+struct ProbeReport: Codable, Sendable {
+    struct Device: Codable, Sendable {
+        var model: String
+        var os: String
+        var ramGB: Double
+        var appMemoryAvailableMB: Int
+        var thermal: String
+        var build: String
+    }
+
+    var kind = "photox-probe-report"
+    var version = 1
+    var device: Device
+    var golden: String?
+    var run: RunResult?
+    var reopenChecks: [ReopenCheck]
+
+    @MainActor
+    static func device() -> Device {
+        let thermal: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: thermal = "nominal"
+        case .fair: thermal = "fair"
+        case .serious: thermal = "serious"
+        case .critical: thermal = "critical"
+        @unknown default: thermal = "unknown"
+        }
+        return Device(
+            model: DeviceInfo.modelIdentifier,
+            os: DeviceInfo.osVersion,
+            ramGB: (Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824 * 10).rounded() / 10,
+            appMemoryAvailableMB: Int(os_proc_available_memory() / 1_048_576),
+            thermal: thermal,
+            build: DeviceInfo.appVersion)
+    }
+
+    var summary: String {
+        var lines = ["PhotoX Probe report v\(version) · \(device.model) · iOS \(device.os) · \(device.build)"]
+        lines.append("RAM \(device.ramGB) GB · app memory available \(device.appMemoryAvailableMB) MB · thermal \(device.thermal)")
+        if let run {
+            let v = run.volume
+            lines.append("Folder \(run.folderHash) · \(v.fsType ?? "?")/\(v.fileSystem ?? "?") · removable \(flag(v.isRemovable)) · internal \(flag(v.isInternal)) · \(run.seconds) s · run #\(run.runNumber) this launch\(run.runNumber > 1 ? " (may be cache-warm)" : "")\(run.interrupted ? " · INTERRUPTED: app left the foreground, timings unreliable" : "")")
+            if let l = run.listing {
+                lines.append("T3 listing: \(l.files) files (\(l.arw) ARW, \(l.hif) HIF, \(l.jpg) JPG, \(l.xmp) XMP) → \(l.entries) entries\(l.rawOnly > 0 ? ", \(l.rawOnly) RAW-only skipped" : "") in \(l.ms.rounded2) ms")
+            }
+            if let x = run.index {
+                lines.append("T5/T7 index pass: \(x.perFileMs.n) files, \(x.filesPerSecond)/s · read+locate p50 \(x.readAndLocateMs.p50) p95 \(x.readAndLocateMs.p95) ms · parse p50 \(x.parseMs.p50) ms · thumb decode p50 \(x.thumbDecodeMs.p50) ms (\(x.thumbnailPixels ?? "?"))")
+            }
+            if let m = run.metadataHIFJPG {
+                lines.append("T5 metadata (HIF/JPG): \(m.valuesChecked) values, \(m.mismatches) mismatches\(tags(m)) · no golden for \(m.filesWithoutGolden) files")
+            }
+            if let m = run.metadataARW {
+                lines.append("T5 metadata (ARW): \(m.valuesChecked) values, \(m.mismatches) mismatches\(tags(m)) · no golden for \(m.filesWithoutGolden) files")
+            }
+            if let r = run.reads {
+                if let p = r.partial256KB, let mb = r.partial256KBMBps {
+                    lines.append("T4 partial 256 KB: p50 \(p.p50) ms (\(mb.p50) MB/s)")
+                }
+                if let f = r.fullARW, let mb = r.fullARWMBps {
+                    lines.append("T4 full RAW: p50 \(f.p50) ms, \(mb.p50) MB/s (n=\(f.n))")
+                }
+                if let f = r.fullHIFJPG, let mb = r.fullHIFJPGMBps {
+                    lines.append("T4 full HIF/JPG: p50 \(f.p50) ms, \(mb.p50) MB/s (n=\(f.n))")
+                }
+                for note in r.notes { lines.append("T4 note: \(note)") }
+            }
+            if let x = run.xmp {
+                lines.append("T6 XMP: \(x.files) sidecars, read p50 \(x.readMs.p50) ms, \(x.compared) compared, \(x.mismatches) mismatches, \(x.missing) missing, \(x.emptyWhereGoldenHasValue) empty-but-expected")
+            }
+            if run.noCacheFailures > 0 { lines.append("F_NOCACHE failed on \(run.noCacheFailures) files: their reads may be cached") }
+            if run.errorCount > 0 { lines.append("Errors: \(run.errorCount) (first \(run.errors.count) in JSON)") }
+        }
+        if !reopenChecks.isEmpty {
+            let recent = reopenChecks.suffix(10).map { "\($0.result)\($0.volumeChanged == true ? "*" : "")\($0.listMs.map { " \($0) ms" } ?? "")" }
+            lines.append("T1 reopen checks (last \(recent.count), * = volume identity changed): \(recent.joined(separator: ", "))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Summary + compact JSON, ready to paste.
+    var pasteText: String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        enc.dateEncodingStrategy = .iso8601
+        let json = (try? enc.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        return summary + "\n\n```json\n" + json + "\n```\n"
+    }
+
+    private func flag(_ b: Bool?) -> String { b.map { $0 ? "yes" : "no" } ?? "?" }
+
+    private func tags(_ c: RunResult.Comparison) -> String {
+        guard !c.mismatchesByTag.isEmpty else { return "" }
+        return " (" + c.mismatchesByTag.sorted { $0.key < $1.key }.map { "\($0.key)×\($0.value)" }.joined(separator: ", ") + ")"
+    }
+}
+
+private extension Double {
+    var rounded2: Double { (self * 100).rounded() / 100 }
+}
+
+/// Saved reports live in the app's Documents (visible in Files → On My
+/// iPhone/iPad → PhotoX Probe), never next to the photos.
+enum ReportStore {
+    static var directory: URL {
+        let dir = URL.documentsDirectory.appending(path: "Reports", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @discardableResult
+    static func save(_ report: ProbeReport) -> URL? {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        let url = directory.appending(path: "probe-\(f.string(from: .now)).txt")
+        do {
+            try report.pasteText.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
+}

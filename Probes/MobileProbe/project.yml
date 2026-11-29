@@ -84,6 +84,12 @@ targets:
         group: PhotoXShared/Metadata
       - path: ../../PhotoX/Metadata/XMPSidecarReader.swift
         group: PhotoXShared/Metadata
+      # Expected values for sample/ from `just probe-golden` (exiftool,
+      # read-only). Lives in build/, never committed.
+      - path: ../../build/probe/golden/golden.json
+        group: Golden
+        buildPhase: resources
+        optional: true
     info:
       path: MobileProbe/Info.plist
       properties:
@@ -124,6 +130,21 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
+  PhotoXProbeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MobileProbeTests
+    dependencies:
+      - target: PhotoXProbe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoXProbeTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/PhotoXProbe.app/PhotoXProbe
+        BUNDLE_LOADER: $(TEST_HOST)
+        TARGETED_DEVICE_FAMILY: "1,2"
+
   PhotoXProbeUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -143,12 +164,14 @@ schemes:
     build:
       targets:
         PhotoXProbe: all
+        PhotoXProbeTests: [test]
         PhotoXProbeUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
+        - PhotoXProbeTests
         - PhotoXProbeUITests
     archive:
       config: Release
