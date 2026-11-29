@@ -107,6 +107,9 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false
+        # `v0.<commit-count>.0-<sha9>`, shown in the app and in every report
+        # so a pasted report says exactly which build produced it.
+        GitDescribe: $(GIT_DESCRIBE)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoXProbe
@@ -117,7 +120,9 @@ targets:
         # (same git-derived scheme as the Mac app). Never edit by hand.
         MARKETING_VERSION: "0.0.0"
         CURRENT_PROJECT_VERSION: "0"
+        GIT_DESCRIBE: "0.0.0-dev"
         GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   PhotoXProbeUITests:
     type: bundle.ui-testing
