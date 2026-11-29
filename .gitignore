@@ -15,7 +15,6 @@ PhotoX.xcodeproj/
 # Swift Package Manager
 .build/
 .swiftpm/
-Packages/
 Package.pins
 Package.resolved
 
