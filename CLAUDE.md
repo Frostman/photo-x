@@ -120,6 +120,20 @@ call sites stay clean. No `print(…)` in production code.
 - `sample/` (gitignored, about 3.7 GB) is the local sample shoot used by tests and the VM.
   Never commit it.
 
+## Reviews
+
+Get an independent review from a separate reviewer agent before handing work over. Give
+it the code, the paths and these rules, not your own conclusions.
+
+- **Every change, however small:** `scripts/`, the `Justfile`, signing and release
+  (`release.sh`, Sparkle, notarization, TestFlight), the XMP write path (invariant 4) and
+  anything that could write near photos or on cards (invariant 5).
+- **Everything else:** one review of the combined diff per milestone or feature, not per
+  commit. Docs-only and comment-only changes don't need one.
+- Fix the real findings, list the nits separately, and tell the user what the review
+  changed. The repo is public: also scan every diff for secrets, account identifiers and
+  private notes before committing.
+
 ## Approach
 
 Ship the simplest correct version first. Priority queues, scheduling tweaks and caching
