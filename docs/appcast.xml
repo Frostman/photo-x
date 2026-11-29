@@ -688,6 +688,18 @@
         type="application/octet-stream"
         sparkle:edSignature="LB4evbLfBGHRdRBziS/orelPmmkuz16aU9N0GdTaHs4+C0/rrNv0yh0f8CZhOddUExNKfgzH3ewne7eR/GS5CQ==" length="12551653" />
     </item>
+    <item>
+      <title>v0.401.0-f15cd48df</title>
+      <pubDate>Sun, 29 Nov 2026 13:23:56 -0800</pubDate>
+      <sparkle:version>401</sparkle:version>
+      <sparkle:shortVersionString>0.401.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>test(e2e): read preset picker AX title on macOS 27</li><li>test(vm): pin macOS 27.2 + Xcode 27.2 image; 1920x1080 display, auto-hide Dock</li><li>fix(bootstrap): fetch ExifTool via homepage link, verify SHA-256</li><li>Add CLAUDE.md with project-wide agent rules</li></ul>]]></description>
+      <enclosure
+        url="https://github.com/Frostman/photo-x/releases/download/v0.401.0/PhotoX-v0.401.0-f15cd48df.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="E/AfntqU0Wv8gmuL9K2kM7iAZ6QuYXA9VNsFNgzdh1Jlq+BSUBGhsZwHuE5w5T5KLqwCh/jHJBQFhees3Lq7Bg==" length="12528234" />
+    </item>
     <!-- scripts/release.sh splices new <item> entries here, just before </channel>. -->
   </channel>
 </rss>
