@@ -39,6 +39,14 @@ struct ViewerStats: Codable, Sendable {
     var rawPixels: String?
     var hifColorSpace: String?
     var rawColorSpace: String?
+    /// Per file type and decoded pixel layout ("HIF · 16-bit float RGBX …"):
+    /// decode and upload times, display path and prefetch both. Shows which
+    /// layouts make the canvas uploader's CPU redraw expensive.
+    var formats: [String: FormatTimes]?
+    struct FormatTimes: Codable {
+        var decodeMs: [Double] = []
+        var uploadMs: [Double] = []
+    }
     /// True if images had to be scaled down to fit the GPU's texture limit
     /// (simulator only; upload timings then aren't device-representative).
     var downscaledForGPULimit = false
@@ -174,6 +182,11 @@ struct ViewerSummary: Codable, Sendable {
     var rawPixels: String?
     var hifColorSpace: String?
     var rawColorSpace: String?
+    var formats: [String: FormatSummary]?
+    struct FormatSummary: Codable {
+        var decodeMs: Stats
+        var uploadMs: Stats
+    }
     var downscaledForGPULimit: Bool
     var footprintPeakMB: Int?
     var footprintLastMB: Int?
@@ -209,6 +222,7 @@ struct ViewerSummary: Codable, Sendable {
         rawPixels = s.rawPixels
         hifColorSpace = s.hifColorSpace
         rawColorSpace = s.rawColorSpace
+        formats = s.formats?.mapValues { FormatSummary(decodeMs: Stats($0.decodeMs), uploadMs: Stats($0.uploadMs)) }
         downscaledForGPULimit = s.downscaledForGPULimit
         footprintPeakMB = s.footprintPeakMB
         footprintLastMB = s.footprintLastMB

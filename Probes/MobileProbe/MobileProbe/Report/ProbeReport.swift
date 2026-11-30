@@ -100,6 +100,9 @@ struct ProbeReport: Codable, Sendable {
             lines.append("Viewer · \(when) · \(v.build) · folder \(v.folderHash) · \(v.entries) photos\(ended)\(v.downscaledForGPULimit ? " · DOWNSCALED for GPU texture limit (simulator)" : "")\(v.leftForegroundDuringTest ? " · app left foreground during a test" : "")")
             lines.append("T8 HIF/JPG \(v.hifPixels ?? "?") \(v.hifColorSpace ?? "?"): read+decode \(p(v.hifDecodeMs)) · upload \(p(v.hifUploadMs))")
             lines.append("T8 RAW \(v.rawPixels ?? "?") \(v.rawColorSpace ?? "?"): read+decode \(p(v.rawDecodeMs)) · upload \(p(v.rawUploadMs))")
+            for (layout, t) in (v.formats ?? [:]).sorted(by: { $0.key < $1.key }) {
+                lines.append("T8b \(layout): decode \(p(t.decodeMs)) · upload \(p(t.uploadMs))")
+            }
             lines.append("T8 next photo: prefetched \(p(v.navHitMs)) · not prefetched \(p(v.navMissMs)) · RAW switch \(p(v.rawSwapMs)) · prefetch \(p(v.prefetchMs)) · auto-swaps \(v.autoSwaps)")
             lines.append("T9 memory while browsing (150 ms samples): peak \(v.footprintPeakMB ?? -1) MB, last \(v.footprintLastMB ?? -1) MB · min available \(v.availableMinMB ?? -1) MB · warnings \(v.memoryWarnings)")
             if let c = v.rawComparison {

@@ -286,7 +286,8 @@ final class ViewerSession {
                 ? try await rawDecoder.decode(url: url)
                 : try await previewDecoder.decode(url: url)
             let decodedAt = clock.now
-            recordDecode(req.variant, decoded, BenchmarkRunnerTime.ms(decodedAt - decodeStart))
+            let decodeMs = BenchmarkRunnerTime.ms(decodedAt - decodeStart)
+            recordDecode(req.variant, decoded, decodeMs)
             // A newer request arrived while decoding: drop this one.
             guard isCurrent(req) else { return }
             let (image, scaled) = await Task.detached { Self.fitForGPU(decoded.cgImage) }.value
@@ -294,6 +295,7 @@ final class ViewerSession {
             guard !cancel.isSet else { return }
             _ = try await MTLTextureCache.shared.warm(cgImage: image, key: k, orientation: decoded.orientation)
             let uploadedAt = clock.now
+            recordFormat(url, decoded, decodeMs: decodeMs, uploadMs: BenchmarkRunnerTime.ms(uploadedAt - decodedAt))
             if req.variant == .raw {
                 stats.rawUploadMs.append(round2(BenchmarkRunnerTime.ms(uploadedAt - decodedAt)))
             } else {
@@ -349,6 +351,47 @@ final class ViewerSession {
         }
     }
 
+    private func recordFormat(_ url: URL, _ decoded: DecodedImage, decodeMs: Double, uploadMs: Double) {
+        let key = "\(url.pathExtension.uppercased()) · \(Self.describeLayout(decoded.cgImage))"
+        var formats = stats.formats ?? [:]
+        // A handful of keys in practice; cap in case a folder is unusually mixed.
+        guard formats[key] != nil || formats.count < 8 else { return }
+        var t = formats[key] ?? ViewerStats.FormatTimes()
+        t.decodeMs.append(round2(decodeMs))
+        t.uploadMs.append(round2(uploadMs))
+        formats[key] = t
+        stats.formats = formats
+    }
+
+    /// The decoded CGImage's pixel layout, e.g. "8-bit/32 BGRA premultipliedFirst little".
+    nonisolated static func describeLayout(_ cg: CGImage) -> String {
+        let info = cg.bitmapInfo
+        let float = info.contains(.floatComponents) ? " float" : ""
+        let alpha: String
+        switch cg.alphaInfo {
+        case .none: alpha = "none"
+        case .premultipliedLast: alpha = "premultipliedLast"
+        case .premultipliedFirst: alpha = "premultipliedFirst"
+        case .last: alpha = "last"
+        case .first: alpha = "first"
+        case .noneSkipLast: alpha = "noneSkipLast"
+        case .noneSkipFirst: alpha = "noneSkipFirst"
+        case .alphaOnly: alpha = "alphaOnly"
+        @unknown default: alpha = "alpha?\(cg.alphaInfo.rawValue)"
+        }
+        let order: String
+        switch cg.byteOrderInfo {
+        case .orderDefault: order = "default"
+        case .order16Little: order = "16little"
+        case .order32Little: order = "32little"
+        case .order16Big: order = "16big"
+        case .order32Big: order = "32big"
+        default: order = "order?\(cg.byteOrderInfo.rawValue)"
+        }
+        let space = (cg.colorSpace?.name as String?).map { $0.replacingOccurrences(of: "kCGColorSpace", with: "") } ?? "?"
+        return "\(cg.bitsPerComponent)-bit\(float)/\(cg.bitsPerPixel)bpp \(alpha) \(order) \(space)"
+    }
+
     /// ±1 neighbours as HIF/JPG textures, one at a time, only while no
     /// display decode is running (and never during a test). Tracked, so
     /// `shutdown()` waits for it.
@@ -377,13 +420,17 @@ final class ViewerSession {
                 let t0 = self.clock.now
                 do {
                     let decoded = try await self.previewDecoder.decode(url: neighbour.previewURL)
+                    let t1 = self.clock.now
                     guard !self.cancel.isSet else { return }
                     let (image, scaled) = await Task.detached { Self.fitForGPU(decoded.cgImage) }.value
                     if scaled { self.stats.downscaledForGPULimit = true }
                     // A test may have started meanwhile (memory test clears the cache).
                     guard !self.cancel.isSet, self.testRunning == nil else { return }
                     _ = try await MTLTextureCache.shared.warm(cgImage: image, key: k, orientation: decoded.orientation)
-                    self.stats.prefetchMs.append(self.round2(BenchmarkRunnerTime.ms(self.clock.now - t0)))
+                    let t2 = self.clock.now
+                    self.stats.prefetchMs.append(self.round2(BenchmarkRunnerTime.ms(t2 - t0)))
+                    self.recordFormat(neighbour.previewURL, decoded, decodeMs: BenchmarkRunnerTime.ms(t1 - t0),
+                                      uploadMs: BenchmarkRunnerTime.ms(t2 - t1))
                 } catch {
                     self.stats.error("prefetch: \(FolderStore.describe(error))")
                 }
