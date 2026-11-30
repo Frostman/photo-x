@@ -703,6 +703,34 @@ final class ViewerSession {
         return (w, h, Data(bytes: base, count: w * h * 4))
     }
 
+    // MARK: - HIF upload comparison
+
+    /// The current photo is a HIF (the comparison only makes sense for HEIF).
+    var isHIF: Bool {
+        ["hif", "heif", "heic"].contains(entry?.previewURL.pathExtension.lowercased() ?? "")
+    }
+
+    /// HIF step 2: times the current HIF through every decode and upload path
+    /// in `HIFUploadComparison` and checks they give the same pixels.
+    func runHIFUploadComparison() {
+        guard testRunning == nil, isHIF, let url = entry?.previewURL, !cancel.isSet, readyForTest() else { return }
+        testRunning = "Comparing HIF uploads…"
+        let cancel = self.cancel
+        let maxSide = Self.maxTextureSide
+        track { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                HIFUploadComparison.run(url: url, maxSide: maxSide, cancelled: { cancel.isSet })
+            }.value
+            guard let self else { return }
+            self.sampleMemory()
+            self.stats.hifUpload = result
+            self.stats.save()
+            self.testRunning = nil
+            func t(_ r: HIFUploadComparison.Row?) -> String { r?.uploadMs.map { "\(Int($0)) ms" } ?? "–" }
+            self.message = "HIF upload: current \(t(result.current)) · 10-bit as is \(t(result.native10bit))"
+        }
+    }
+
     // MARK: - RAW decoder comparison
 
     /// Decodes the current photo's ARW with both decoders and records size,
