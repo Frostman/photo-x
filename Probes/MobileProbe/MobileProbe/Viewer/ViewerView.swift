@@ -25,6 +25,29 @@ struct ViewerView: View {
             CanvasRepresentable(session: session)
                 .ignoresSafeArea()
 
+            // Under the grid only the canvas stays (it keeps the photo on the
+            // GPU); the controls aren't built at all, so neither touch,
+            // VoiceOver nor a keyboard can reach them.
+            if !session.showingGrid {
+                photoControls
+            }
+        }
+        .overlay {
+            if session.showingGrid {
+                PhotoGridView(session: session, culling: culling, closing: closing) {
+                    culling.cancel()
+                    onDone()
+                }
+            }
+        }
+        .background(.black)
+        .onDisappear { culling.cancel() }
+        // Hardware keys (← / → / X) are handled by the canvas as a UIKit
+        // first responder: SwiftUI's focusable() made iOS show the on-screen
+        // keyboard over the viewer.
+    }
+
+    @ViewBuilder private var photoControls: some View {
             // Lower half only, above the bottom bar, where thumbs rest. Over
             // the canvas's edge-tap zones: the controls take their own
             // touches, the rest of each edge still navigates.
@@ -124,23 +147,6 @@ struct ViewerView: View {
                 .background(.black.opacity(0.5), in: .rect(cornerRadius: 12))
             }
             .padding()
-        }
-        // Under the grid, the single-photo screen is out of reach for
-        // VoiceOver and keyboard focus too, not just covered.
-        .accessibilityHidden(session.showingGrid)
-        .overlay {
-            if session.showingGrid {
-                PhotoGridView(session: session, culling: culling, closing: closing) {
-                    culling.cancel()
-                    onDone()
-                }
-            }
-        }
-        .background(.black)
-        .onDisappear { culling.cancel() }
-        // Hardware keys (← / → / X) are handled by the canvas as a UIKit
-        // first responder: SwiftUI's focusable() made iOS show the on-screen
-        // keyboard over the viewer.
     }
 
     /// Current photo's demo rating for the top bar: "★3" or "✕".

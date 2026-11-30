@@ -38,7 +38,9 @@ final class ViewerLayoutTests: XCTestCase {
 
         app.buttons["viewer.grid"].tap()
         XCTAssertTrue(app.buttons["grid.cell.1"].waitForExistence(timeout: 5), "Grid button didn't return to the grid")
-        XCTAssertFalse(counter.exists, "photo screen still reachable under the grid")
+        // The accessibility tree updates a moment after the grid appears.
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: counter)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 5), .completed, "photo screen still reachable under the grid")
         app.buttons["viewer.done"].tap()
         XCTAssertTrue(open.waitForExistence(timeout: 15), "Done didn't close the viewer")
         XCUIDevice.shared.orientation = .portrait
