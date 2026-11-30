@@ -18,12 +18,17 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     /// Texture bound and on screen (token from `setImage`).
     var onTextureReady: ((_ token: String) -> Void)?
-    /// Pixel zoom changed: (previous, current). 1.0 = one image pixel per device pixel.
+    /// Pixel zoom changed by the user's pinch or double-tap: (previous, current).
+    /// 1.0 = one image pixel per device pixel. Changes from rotation, resizing
+    /// or a new image's size aren't reported, so they can't trigger the auto-swap.
     var onPixelZoomChanged: ((_ previous: CGFloat, _ current: CGFloat) -> Void)?
     /// +1 = next photo, -1 = previous (swipe, edge tap, or ← / → on a keyboard).
     var onSwipe: ((_ step: Int) -> Void)?
     /// X on a hardware keyboard: toggle HIF/JPG ↔ RAW, like the Mac.
     var onToggleVariant: (() -> Void)?
+    /// Whether `onSwipe` can move by this step now; an edge with nowhere
+    /// to go leaves its taps to double-tap zoom.
+    var canStep: ((_ step: Int) -> Bool)?
 
     private var lastPixelZoom: CGFloat = 0
     /// A pinch in progress or just finished: the finger left on the glass
@@ -130,8 +135,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     func resetToFit() { applyViewport(.identity) }
 
-    /// Clamp, render, and report zoom changes (drives the one-way auto-swap).
-    private func applyViewport(_ vp: CanvasViewport) {
+    /// Clamp, render, and report the user's zoom changes (drives the one-way auto-swap).
+    private func applyViewport(_ vp: CanvasViewport, byUser: Bool = false) {
         var v = vp
         if imagePixelSize.width > 0, metalLayer.drawableSize.width > 0 {
             v = vp.clampedOffset(imagePixelSize: imagePixelSize, viewPixelSize: metalLayer.drawableSize)
@@ -143,7 +148,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
         if pz != lastPixelZoom {
             let previous = lastPixelZoom
             lastPixelZoom = pz
-            onPixelZoomChanged?(previous, pz)
+            if byUser { onPixelZoomChanged?(previous, pz) }
         }
     }
 
@@ -167,7 +172,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
         guard g.state == .changed || g.state == .ended else { return }
         let focal = devicePoint(g.location(in: self))
-        applyViewport(viewport.zoomed(by: g.scale, around: focal, viewSize: metalLayer.drawableSize))
+        applyViewport(viewport.zoomed(by: g.scale, around: focal, viewSize: metalLayer.drawableSize), byUser: true)
         g.scale = 1
     }
 
@@ -190,9 +195,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     private func edgeStep(at point: CGPoint) -> Int? {
         guard viewport.scale <= 1.001, bounds.width > 0 else { return nil }
         let zone = bounds.width * Self.edgeZoneFraction
-        if point.x < zone { return -1 }
-        if point.x > bounds.width - zone { return 1 }
-        return nil
+        let step = point.x < zone ? -1 : (point.x > bounds.width - zone ? 1 : 0)
+        guard step != 0, canStep?(step) ?? true else { return nil }
+        return step
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -201,7 +206,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func handleEdgeTap(_ g: UITapGestureRecognizer) {
-        guard g.state == .ended, !pinching, let step = edgeStep(at: g.location(in: self)) else { return }
+        // A finger left on the glass after a pinch isn't a tap.
+        guard g.state == .ended, !pinching, Date().timeIntervalSince(pinchEndedAt) > 0.5,
+              let step = edgeStep(at: g.location(in: self)) else { return }
         onSwipe?(step)
     }
 
@@ -214,9 +221,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
             let fit = CanvasViewport.fitScale(imagePixelSize: imagePixelSize, viewPixelSize: size)
             let factor = fit > 0 ? 1.0 / fit : 1.0
             applyViewport(CanvasViewport.identity.zoomed(by: factor, around: devicePoint(g.location(in: self)),
-                                                         viewSize: size))
+                                                         viewSize: size), byUser: true)
         } else {
-            applyViewport(.identity)
+            applyViewport(.identity, byUser: true)
         }
     }
 }

@@ -10,8 +10,9 @@ import UIKit
 /// Rules carried over from the Mac app:
 /// - HIF/JPG ↔ RAW switch; moving to another photo always goes back to
 ///   HIF/JPG (`ViewerState.applyCurrentEntry`).
-/// - HEIF→RAW auto-swap only when pixel zoom crosses from < 1.0 to >= 1.0
-///   while HIF/JPG is showing; never back (CLAUDE.md). Off by default.
+/// - HEIF→RAW auto-swap only when the user's pinch takes pixel zoom above
+///   100 % (> 1.02) while HIF/JPG is showing; never back. Off by default.
+///   (The Mac swaps at >= 1.0; double-tap to 1:1 stays on HIF/JPG here.)
 /// - ±1 neighbours are prefetched as HIF/JPG textures.
 ///
 /// Display pipeline: one decode in flight plus only the LATEST request
@@ -66,6 +67,9 @@ final class ViewerSession {
     /// Every task that may read a file or upload; `shutdown()` awaits them all.
     private var work: [UUID: Task<Void, Never>] = [:]
     private var prefetching = false
+    /// Bumped when a display decode starts, so prefetch can tell that one
+    /// overlapped it (both timings are then contended and aren't recorded per layout).
+    private var displayDecodeCount = 0
     private var memoryWarningFlag = false
     private var inBackground = false
     private var observers: [NSObjectProtocol] = []
@@ -172,6 +176,10 @@ final class ViewerSession {
         canvas.onSwipe = { [weak self] step in self?.step(step) }
         canvas.onToggleVariant = { [weak self] in self?.toggleVariant() }
         canvas.onPixelZoomChanged = { [weak self] previous, current in self?.maybeAutoSwap(previous, current) }
+        canvas.canStep = { [weak self] delta in
+            guard let self else { return false }
+            return !self.cancel.isSet && self.testRunning == nil && self.entries.indices.contains(self.index + delta)
+        }
         let traits = canvas.traitCollection
         stats.displayGamut = traits.displayGamut == .P3 ? "P3" : (traits.displayGamut == .SRGB ? "sRGB" : "unspecified")
         if !entries.isEmpty, displayLoop == nil, generation == 0 { request(.first) }
@@ -281,6 +289,9 @@ final class ViewerSession {
         guard let url = req.variant == .raw ? req.entry.rawURL : req.entry.previewURL else { return }
         // Decode time starts here, not when the request was queued.
         let decodeStart = clock.now
+        displayDecodeCount += 1
+        // A prefetch already running may be decoding this same file.
+        let overlapsPrefetch = prefetching
         do {
             let decoded = req.variant == .raw
                 ? try await rawDecoder.decode(url: url)
@@ -295,7 +306,9 @@ final class ViewerSession {
             guard !cancel.isSet else { return }
             _ = try await MTLTextureCache.shared.warm(cgImage: image, key: k, orientation: decoded.orientation)
             let uploadedAt = clock.now
-            recordFormat(url, decoded, decodeMs: decodeMs, uploadMs: BenchmarkRunnerTime.ms(uploadedAt - decodedAt))
+            if !overlapsPrefetch, !prefetching {
+                recordFormat(url, decoded, decodeMs: decodeMs, uploadMs: BenchmarkRunnerTime.ms(uploadedAt - decodedAt))
+            }
             if req.variant == .raw {
                 stats.rawUploadMs.append(round2(BenchmarkRunnerTime.ms(uploadedAt - decodedAt)))
             } else {
@@ -359,11 +372,16 @@ final class ViewerSession {
         var t = formats[key] ?? ViewerStats.FormatTimes()
         t.decodeMs.append(round2(decodeMs))
         t.uploadMs.append(round2(uploadMs))
+        let excess = t.decodeMs.count - ViewerStats.maxSamples
+        if excess > 0 {
+            t.decodeMs.removeFirst(excess)
+            t.uploadMs.removeFirst(excess)
+        }
         formats[key] = t
         stats.formats = formats
     }
 
-    /// The decoded CGImage's pixel layout, e.g. "8-bit/32 BGRA premultipliedFirst little".
+    /// The decoded CGImage's pixel layout, e.g. "10-bit/32bpp noneSkipFirst 32little SRGB".
     nonisolated static func describeLayout(_ cg: CGImage) -> String {
         let info = cg.bitmapInfo
         let float = info.contains(.floatComponents) ? " float" : ""
@@ -418,6 +436,7 @@ final class ViewerSession {
                 let k = self.key(neighbour, .preview)
                 if MTLTextureCache.shared.get(k) != nil { continue }
                 let t0 = self.clock.now
+                let displayDecodesBefore = self.displayDecodeCount
                 do {
                     let decoded = try await self.previewDecoder.decode(url: neighbour.previewURL)
                     let t1 = self.clock.now
@@ -429,8 +448,10 @@ final class ViewerSession {
                     _ = try await MTLTextureCache.shared.warm(cgImage: image, key: k, orientation: decoded.orientation)
                     let t2 = self.clock.now
                     self.stats.prefetchMs.append(self.round2(BenchmarkRunnerTime.ms(t2 - t0)))
-                    self.recordFormat(neighbour.previewURL, decoded, decodeMs: BenchmarkRunnerTime.ms(t1 - t0),
-                                      uploadMs: BenchmarkRunnerTime.ms(t2 - t1))
+                    if self.displayDecodeCount == displayDecodesBefore {
+                        self.recordFormat(neighbour.previewURL, decoded, decodeMs: BenchmarkRunnerTime.ms(t1 - t0),
+                                          uploadMs: BenchmarkRunnerTime.ms(t2 - t1))
+                    }
                 } catch {
                     self.stats.error("prefetch: \(FolderStore.describe(error))")
                 }

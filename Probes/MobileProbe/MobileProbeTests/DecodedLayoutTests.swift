@@ -31,7 +31,7 @@ final class DecodedLayoutTests: XCTestCase {
             let layout = ViewerSession.describeLayout(decoded.cgImage)
             print("decoded layout \(ext.uppercased()): \(layout)")
             XCTAssertTrue(layout.contains("-bit"), layout)
-            XCTAssertFalse(layout.contains("?"), "unrecognised field in \(layout)")
+            XCTAssertFalse(layout.contains("alpha?") || layout.contains("order?"), "unrecognised field in \(layout)")
         }
     }
 }

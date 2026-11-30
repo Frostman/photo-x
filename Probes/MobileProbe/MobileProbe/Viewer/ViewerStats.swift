@@ -39,9 +39,11 @@ struct ViewerStats: Codable, Sendable {
     var rawPixels: String?
     var hifColorSpace: String?
     var rawColorSpace: String?
-    /// Per file type and decoded pixel layout ("HIF · 16-bit float RGBX …"):
-    /// decode and upload times, display path and prefetch both. Shows which
-    /// layouts make the canvas uploader's CPU redraw expensive.
+    /// Per file type and decoded pixel layout ("HIF · 10-bit/32bpp noneSkipFirst
+    /// 32little SRGB"): decode and upload times from the display path and
+    /// prefetch, skipping samples where the two overlapped. Shows which
+    /// layouts make the canvas uploader's CPU redraw expensive. Each list
+    /// keeps the last `maxSamples`.
     var formats: [String: FormatTimes]?
     struct FormatTimes: Codable {
         var decodeMs: [Double] = []
