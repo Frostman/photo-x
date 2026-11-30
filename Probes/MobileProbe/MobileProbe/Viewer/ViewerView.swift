@@ -2,26 +2,49 @@ import SwiftUI
 
 /// Full-screen viewer for M2. Swipe for next/previous, pinch to zoom,
 /// double-tap for fit ↔ 100 %, HIF/JPG | RAW switch. On an iPad keyboard:
-/// ← / → and X, like the Mac.
+/// ← / → and X, like the Mac. Demo culling (in memory only): a star slider
+/// on the left, pick / reject on the right; each choice moves to the next photo.
 struct ViewerView: View {
     let session: ViewerSession
     /// True after Done while everything stops and the drive is released.
     let closing: Bool
     let onDone: () -> Void
     @State private var showingTests = false
+    @State private var culling = DemoCulling()
+
+    private var cullingEnabled: Bool { !closing && session.testRunning == nil && session.entry != nil }
 
     var body: some View {
         ZStack {
             CanvasRepresentable(session: session)
                 .ignoresSafeArea()
 
+            // Over the canvas's edge-tap zones: the controls take their own
+            // touches, the rest of each edge still navigates.
+            HStack {
+                RatingSlider(current: culling.rating(for: session)) { culling.rate($0, in: session) }
+                Spacer()
+                FlagButtons(current: culling.flag(for: session)) { culling.toggle($0, in: session) }
+            }
+            .padding(.horizontal, 12)
+            .disabled(!cullingEnabled)
+            .opacity(cullingEnabled ? 1 : 0.4)
+
+            if let flash = culling.flash { CullFlash(text: flash) }
+
             VStack(spacing: 8) {
                 HStack {
-                    Button("Done", action: onDone)
+                    Button("Done") { culling.cancel(); onDone() }
                         .buttonStyle(.borderedProminent)
                         .disabled(closing)
                         .accessibilityIdentifier("viewer.done")
                     Spacer()
+                    if let badge = cullBadge {
+                        Text(badge)
+                            .font(.caption.bold())
+                            .foregroundStyle(.yellow)
+                            .accessibilityIdentifier("viewer.cullBadge")
+                    }
                     if session.loading { ProgressView().tint(.white) }
                     Text(session.counter)
                         .font(.callout.monospacedDigit())
@@ -83,9 +106,18 @@ struct ViewerView: View {
             .padding()
         }
         .background(.black)
+        .onDisappear { culling.cancel() }
         // Hardware keys (← / → / X) are handled by the canvas as a UIKit
         // first responder: SwiftUI's focusable() made iOS show the on-screen
         // keyboard over the viewer.
+    }
+
+    /// Current photo's demo rating and flag for the top bar, e.g. "★3 ✓".
+    private var cullBadge: String? {
+        let r = culling.rating(for: session)
+        let f = culling.flag(for: session)
+        let parts = [r > 0 ? "★\(r)" : nil, f == .pick ? "✓" : (f == .reject ? "✕" : nil)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
 
