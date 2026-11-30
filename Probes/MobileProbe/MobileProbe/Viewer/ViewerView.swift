@@ -3,7 +3,7 @@ import SwiftUI
 /// Full-screen viewer for M2. Swipe for next/previous, pinch to zoom,
 /// double-tap for fit ↔ 100 %, HIF/JPG | RAW switch. On an iPad keyboard:
 /// ← / → and X, like the Mac. Demo culling (in memory only): a star slider
-/// on the left, pick / reject on the right; each choice moves to the next photo.
+/// on the left, keep / reject on the right; each choice moves to the next photo.
 struct ViewerView: View {
     let session: ViewerSession
     /// True after Done while everything stops and the drive is released.
@@ -28,10 +28,11 @@ struct ViewerView: View {
                 let room = max(geo.size.height / 2 - Self.bottomBarReserve, 0)
                 let slot = min(max(room / 6, 26), 40)
                 HStack(alignment: .bottom) {
-                    RatingSlider(current: culling.rating(for: session), slot: slot) { culling.rate($0, in: session) }
+                    RatingSlider(current: max(culling.rating(for: session), 0), slot: slot) { culling.rate($0, in: session) }
                     Spacer()
-                    FlagButtons(current: culling.flag(for: session),
-                                spacing: min(max(room - 112, 12), 56)) { culling.toggle($0, in: session) }
+                    KeepRejectButtons(rating: culling.rating(for: session), spacing: min(max(room - 112, 12), 56),
+                                      onKeep: { culling.keep(in: session) },
+                                      onReject: { culling.toggleReject(in: session) })
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, Self.bottomBarReserve)
@@ -122,12 +123,10 @@ struct ViewerView: View {
         // keyboard over the viewer.
     }
 
-    /// Current photo's demo rating and flag for the top bar, e.g. "★3 ✓".
+    /// Current photo's demo rating for the top bar: "★3" or "✕".
     private var cullBadge: String? {
         let r = culling.rating(for: session)
-        let f = culling.flag(for: session)
-        let parts = [r > 0 ? "★\(r)" : nil, f == .pick ? "✓" : (f == .reject ? "✕" : nil)].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
+        return r > 0 ? "★\(r)" : (r < 0 ? "✕" : nil)
     }
 }
 

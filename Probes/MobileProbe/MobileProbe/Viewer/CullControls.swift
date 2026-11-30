@@ -73,22 +73,25 @@ struct RatingSlider: View {
     }
 }
 
-/// Right thumb: ✓ pick above, ✕ reject below. The one that's set is filled.
-struct FlagButtons: View {
-    let current: DemoCulling.Flag?
+/// Right thumb: ✓ keep above, ✕ reject below. Keep is lit when the photo
+/// has stars, reject when it's rejected.
+struct KeepRejectButtons: View {
+    /// -1 rejected, 0 none, 1–5 stars.
+    let rating: Int
     var spacing: CGFloat = 56
-    let onTap: (DemoCulling.Flag) -> Void
+    let onKeep: () -> Void
+    let onReject: () -> Void
 
     var body: some View {
         VStack(spacing: spacing) {
-            button("checkmark", .pick, tint: .green, id: "viewer.pick")
-            button("xmark", .reject, tint: .red, id: "viewer.reject")
+            button("checkmark", on: rating > 0, tint: .green, label: "Keep", id: "viewer.keep", action: onKeep)
+            button("xmark", on: rating < 0, tint: .red, label: "Reject", id: "viewer.reject", action: onReject)
         }
     }
 
-    private func button(_ symbol: String, _ flag: DemoCulling.Flag, tint: Color, id: String) -> some View {
-        let on = current == flag
-        return Button { onTap(flag) } label: {
+    private func button(_ symbol: String, on: Bool, tint: Color, label: String, id: String,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Image(systemName: symbol)
                 .font(.title2.bold())
                 .foregroundStyle(on ? .white : tint)
@@ -96,7 +99,7 @@ struct FlagButtons: View {
                 .background(on ? tint : .black.opacity(0.45), in: .circle)
         }
         .accessibilityIdentifier(id)
-        .accessibilityLabel(flag == .pick ? "Pick" : "Reject")
+        .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
