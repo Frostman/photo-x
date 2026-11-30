@@ -31,6 +31,11 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     var canStep: ((_ step: Int) -> Bool)?
     /// False while the grid covers the canvas: no key commands, no first responder.
     var isInteractive: (() -> Bool)?
+    /// M3: the view's size changed (rotation, fold, Split View, Stage Manager).
+    var onResize: ((CGSize) -> Void)?
+    /// M3: a hardware key handled here ("right", "left", "x").
+    var onKey: ((String) -> Void)?
+    private var lastSize: CGSize = .zero
 
     private var lastPixelZoom: CGFloat = 0
     /// A pinch in progress or just finished: the finger left on the glass
@@ -91,6 +96,10 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
         applyViewport(viewport)
         reclaimKeyboard()
+        if bounds.size != lastSize, bounds.width > 0, bounds.height > 0 {
+            lastSize = bounds.size
+            onResize?(bounds.size)
+        }
     }
 
     // MARK: - Hardware keyboard (← / → / X)
@@ -111,9 +120,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
         return commands
     }
 
-    @objc private func keyNext() { onSwipe?(1) }
-    @objc private func keyPrevious() { onSwipe?(-1) }
-    @objc private func keyToggle() { onToggleVariant?() }
+    @objc private func keyNext() { onKey?("right"); onSwipe?(1) }
+    @objc private func keyPrevious() { onKey?("left"); onSwipe?(-1) }
+    @objc private func keyToggle() { onKey?("x"); onToggleVariant?() }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()

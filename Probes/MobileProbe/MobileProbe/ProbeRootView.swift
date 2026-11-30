@@ -10,6 +10,7 @@ struct ProbeRootView: View {
     let model: ProbeModel
     @State private var picking = false
     @State private var confirmingClose = false
+    @State private var windowSize: CGSize = .zero
 
     var body: some View {
         NavigationStack {
@@ -57,6 +58,17 @@ struct ProbeRootView: View {
                     Text("Folders")
                 } footer: {
                     Text("Pick the folder holding the sample shoot on the card or SSD. “Benchmark” runs every test on it in one go (a few minutes) and copies the report. Use “Reopen saved folders” after relaunching, replugging, rebooting or sleeping. Nothing is written next to the photos.")
+                }
+
+                Section {
+                    NavigationLink {
+                        M3ChecksView(model: model)
+                    } label: {
+                        Label("Layout, background and card-pull checks", systemImage: "checklist")
+                    }
+                    .accessibilityIdentifier("probe.m3")
+                } footer: {
+                    Text("M3 (tests 12–14): a short checklist plus three tests.")
                 }
 
                 Section("Status") {
@@ -111,6 +123,32 @@ struct ProbeRootView: View {
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
                 if case .success(let url) = result { model.picked(url) }
             }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            windowSize = size
+            reportLayout()
+        }
+        .onChange(of: hSize) { reportLayout() }
+        .onChange(of: vSize) { reportLayout() }
+    }
+
+    /// Test 12: window size, size classes, screen and orientation, logged
+    /// on every change (rotation, Duo fold, Split View, Stage Manager).
+    private func reportLayout() {
+        guard windowSize.width > 0 else { return }
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let screen = scene.map { "\(Int($0.screen.bounds.width))x\(Int($0.screen.bounds.height))" } ?? "?"
+        let orientation = scene.map { name($0.effectiveGeometry.interfaceOrientation) } ?? "?"
+        model.layoutChanged("\(Int(windowSize.width))x\(Int(windowSize.height)) pt · \(describe(hSize))×\(describe(vSize)) · screen \(screen) · \(orientation)")
+    }
+
+    private func name(_ o: UIInterfaceOrientation) -> String {
+        switch o {
+        case .portrait: "portrait"
+        case .portraitUpsideDown: "upside down"
+        case .landscapeLeft: "landscape left"
+        case .landscapeRight: "landscape right"
+        default: "unknown"
         }
     }
 

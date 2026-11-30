@@ -1,3 +1,4 @@
+import BackgroundTasks
 import Foundation
 import Observation
 import UIKit
@@ -46,6 +47,18 @@ final class ProbeModel {
     private var leftForegroundDuringRun = false
     private var runInProgress = false
 
+    // M3: lifecycle as seen by the app (tests 12–14).
+    let m3 = M3Log.shared
+    /// Read by background work (test 13b) to count what ran while away.
+    nonisolated let inBackground = M3Runner.BackgroundFlag()
+    private var backgroundSince: Date?
+    private var lockedWhileAway = false
+    /// Returns to the foreground since launch; the suspend test waits for one.
+    private var returns = 0
+    private var lastAway: (seconds: Double, locked: Bool)?
+    private var lastLayout: String?
+    private var pendingLayout: Task<Void, Never>?
+
     static let idleStatus = "Idle · nothing open on any drive · safe to unplug."
 
     /// True while anything may hold access to a drive.
@@ -80,6 +93,7 @@ final class ProbeModel {
                 if self?.runInProgress == true { self?.leftForegroundDuringRun = true }
             }
         }
+        observeLifecycle()
         #if DEBUG
         // Simulator test hook: the system folder picker runs out of process
         // and can't be driven headlessly, so `PROBE_SEED_FOLDER=<name>`
@@ -90,6 +104,54 @@ final class ProbeModel {
             picked(URL.documentsDirectory.appending(path: name, directoryHint: .isDirectory))
         }
         #endif
+    }
+
+    // MARK: - M3 lifecycle and layout
+
+    private func observeLifecycle() {
+        let nc = NotificationCenter.default
+        func on(_ name: Notification.Name, _ body: @escaping @MainActor (ProbeModel) -> Void) {
+            _ = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { body(self) } }
+            }
+        }
+        on(UIApplication.didEnterBackgroundNotification) { m in
+            m.inBackground.set(true)
+            m.backgroundSince = .now
+            m.lockedWhileAway = false
+            m.m3.add("background", m.activityStatus.map { "while busy: \($0)" } ?? "idle")
+        }
+        on(UIApplication.didBecomeActiveNotification) { m in
+            guard let since = m.backgroundSince else { return }
+            let secs = M3Runner.round1(Date().timeIntervalSince(since))
+            m.inBackground.set(false)
+            m.backgroundSince = nil
+            m.lastAway = (secs, m.lockedWhileAway)
+            m.returns += 1
+            m.m3.add("foreground", "after \(secs) s\(m.lockedWhileAway ? ", was locked" : "")")
+        }
+        on(UIApplication.protectedDataWillBecomeUnavailableNotification) { m in
+            m.lockedWhileAway = true
+            m.m3.add("locked", "")
+        }
+        on(UIApplication.protectedDataDidBecomeAvailableNotification) { m in
+            m.m3.add("unlocked", "")
+        }
+    }
+
+    /// Test 12: the main window's size, size classes, screen and orientation
+    /// (`ProbeRootView` reports every change). Repeats are dropped.
+    /// Logged once the size has settled for 300 ms, so a Stage Manager or
+    /// Split View drag doesn't write an event per frame.
+    func layoutChanged(_ description: String) {
+        pendingLayout?.cancel()
+        pendingLayout = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, description != lastLayout else { return }
+            lastLayout = description
+            m3.count("layout")
+            m3.add("layout", description)
+        }
     }
 
     var goldenSummary: String {
@@ -371,6 +433,238 @@ final class ProbeModel {
         }
     }
 
+    // MARK: - M3 tests
+
+    /// Test 13a: hold the folder and an open file across a trip to the
+    /// background, then check what still works on return. Waits up to 10
+    /// minutes in the foreground for the person to leave (no limit while
+    /// away). The crash marker covers iOS ending the app while it's away.
+    func suspendTest(_ folder: SavedFolder) {
+        start("Suspend test: opening folder…") { cancel in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+                return
+            }
+            let files = await Task.detached { M3Runner.images(in: url) }.value
+            guard let first = files.first, let handle = try? M3Runner.openUncached(first) else {
+                url.stopAccessingSecurityScopedResource()
+                self.lastOutcome = "Suspend test: no photo in the folder to hold open."
+                return
+            }
+            var result = SuspendResult(at: .now, sameHandle: "not run", listing: "not run", freshRead: "not run",
+                                       bookmarkAttempts: [], outcome: "running")
+            self.m3.set(suspend: result)
+            self.m3.setMarker("suspend test (held open while away)")
+            let before = await Task.detached { M3Runner.readHead(handle) }.value
+            self.m3.add("test", "suspend test: waiting (read before leaving: \(before))")
+            self.progress("Suspend test: go to the Home Screen or lock the phone for at least 30 s, then come back. Close stops this.")
+            let returnsAtStart = self.returns
+            var waitedInForeground: TimeInterval = 0
+            var longestPause: TimeInterval = 0
+            var tick = Date()
+            while !cancel.isSet, self.returns == returnsAtStart, waitedInForeground < 600 {
+                try? await Task.sleep(for: .milliseconds(250))
+                let gap = Date().timeIntervalSince(tick)
+                tick = .now
+                longestPause = max(longestPause, gap)
+                if self.backgroundSince == nil { waitedInForeground += gap }
+            }
+            // didBecomeActive may land just after a long sleep ends.
+            if self.returns == returnsAtStart, !cancel.isSet { await Task.yield() }
+            result.longestPauseSeconds = M3Runner.round1(longestPause)
+            if self.returns != returnsAtStart {
+                result.outcome = "came back"
+                result.secondsInBackground = self.lastAway?.seconds
+                result.locked = self.lastAway?.locked ?? false
+                self.progress("Suspend test: checking the folder…")
+                // The bookmark first, before anything else warms up the drive:
+                // the reopen after a return is where FileProvider -2001 was seen.
+                for delay in [0, 0.25, 0.5, 1, 2] {
+                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                    let r = await Task.detached { M3Runner.resolveOnce(folder) }.value
+                    result.bookmarkAttempts.append(r)
+                    if r.hasPrefix("ok") { break }
+                }
+                let other = files.count > 1 ? files[1] : nil
+                let checks = await Task.detached { () -> (String, String, String) in
+                    // A range the read before leaving didn't touch: 1 MB in,
+                    // or the second half of a smaller file.
+                    let size = (try? handle.seekToEnd()) ?? 0
+                    let same = size > 256 * 1024
+                        ? M3Runner.readHead(handle, at: min(1 << 20, size / 2))
+                        : "file too small (\(size) bytes)"
+                    let listing: String
+                    do {
+                        _ = try FileManager.default.contentsOfDirectory(atPath: url.path)
+                        listing = "ok"
+                    } catch {
+                        listing = FolderStore.describe(error)
+                    }
+                    var fresh = "only one photo"
+                    if let other {
+                        do {
+                            let h = try M3Runner.openUncached(other)
+                            fresh = M3Runner.readHead(h)
+                            try? h.close()
+                        } catch {
+                            fresh = FolderStore.describe(error)
+                        }
+                    }
+                    return (same, listing, fresh)
+                }.value
+                (result.sameHandle, result.listing, result.freshRead) = checks
+            } else {
+                result.outcome = cancel.isSet ? "stopped" : "timed out"
+            }
+            try? handle.close()
+            url.stopAccessingSecurityScopedResource()
+            self.m3.clearMarker()
+            self.m3.set(suspend: result)
+            self.m3.add("test", "suspend test: \(result.outcome)")
+            self.finishM3("Suspend test: \(result.outcome).")
+        }
+    }
+
+    /// Test 13b: a `BGContinuedProcessingTask` that reads the folder for two
+    /// minutes and keeps going after the person leaves the app.
+    func continuedTest(_ folder: SavedFolder) {
+        start("Background read test: opening folder…") { cancel in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+                return
+            }
+            let files = await Task.detached { M3Runner.images(in: url) }.value
+            var result = ContinuedResult(at: .now, registered: M3Runner.registerOnce(),
+                                         gpuSupported: BGTaskScheduler.supportedResources.contains(.gpu),
+                                         outcome: "running")
+            result.folderFiles = files.count
+            self.m3.set(continued: result)
+            var box: M3Runner.TaskBox?
+            if files.isEmpty {
+                result.outcome = "no files"
+            } else if result.registered {
+                let request = BGContinuedProcessingTaskRequest(identifier: M3Runner.continuedIdentifier,
+                                                               title: "PhotoX Probe", subtitle: "Reading the folder")
+                request.strategy = .fail
+                let asked = Date()
+                let outcome: M3Runner.Handoff.Outcome = await withCheckedContinuation { c in
+                    let ticket = M3Runner.handoff.wait(c)
+                    // Apple: don't submit from the main thread.
+                    Task.detached {
+                        BGTaskScheduler.shared.submitTaskRequest(request) { error in
+                            if let error { M3Runner.handoff.giveUp(ticket, .refused(M3Runner.describeSchedulerError(error))) }
+                        }
+                    }
+                    Task {
+                        // Up to 10 s for the task to start; Close ends the wait.
+                        for _ in 0 ..< 40 where !cancel.isSet { try? await Task.sleep(for: .milliseconds(250)) }
+                        M3Runner.handoff.giveUp(ticket, .noTask)
+                    }
+                }
+                switch outcome {
+                case .started(let b):
+                    box = b
+                    result.started = true
+                    result.startDelayMs = M3Runner.round1(Date().timeIntervalSince(asked) * 1000)
+                    self.m3.setMarker("background read test")
+                    self.m3.add("test", "background read test: started")
+                    self.progress("Background read test (2 min): go to the Home Screen now and come back in a minute or two. Close stops it.")
+                    let started = result
+                    let background = self.inBackground
+                    result = await Task.detached(priority: .userInitiated) {
+                        M3Runner.continued(b, files: files, cancel: cancel, background: background, into: started)
+                    }.value
+                case .refused(let e):
+                    result.submitError = e
+                    result.outcome = "refused"
+                case .noTask:
+                    result.outcome = cancel.isSet ? "stopped" : "never started"
+                }
+            } else {
+                result.outcome = "register failed"
+            }
+            // Save and release the folder before ending the system task: once
+            // it ends, iOS may suspend the app straight away.
+            url.stopAccessingSecurityScopedResource()
+            self.m3.clearMarker()
+            self.m3.set(continued: result)
+            self.m3.add("test", "background read test: \(result.outcome)")
+            box?.task.setTaskCompleted(success: !(box?.expired.isSet ?? true))
+            self.finishM3("Background read test: \(result.outcome)\(result.submitError.map { " (\($0))" } ?? "").")
+        }
+    }
+
+    /// Test 14: read the folder over and over until the card is pulled.
+    /// Spare card or SSD only. A read stuck on the pulled card shows up in
+    /// the status; a crash shows up on the next launch (crash marker).
+    func pullTest(_ folder: SavedFolder) {
+        start("Pull test: opening folder…") { cancel in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+                return
+            }
+            let files = await Task.detached { M3Runner.images(in: url) }.value
+            guard !files.isEmpty else {
+                url.stopAccessingSecurityScopedResource()
+                self.m3.set(pull: PullResult(at: .now, seconds: 0, files: 0, megabytes: 0, longestStepSeconds: 0,
+                                             outcome: "no files"))
+                self.finishM3("Pull test: no photos in the folder.")
+                return
+            }
+            self.m3.set(pull: PullResult(at: .now, seconds: 0, files: 0, megabytes: 0, longestStepSeconds: 0,
+                                         outcome: "running"))
+            UIApplication.shared.isIdleTimerDisabled = true
+            self.m3.add("test", "pull test: started")
+            let reading = "Pull test: reading. Pull the card or SSD out now (spare card or SSD only). Close stops this."
+            self.progress(reading)
+            let live = M3Runner.Live()
+            let watchdog = Task { @MainActor in
+                var stuckShown = false
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    // A RAW decode normally takes ~1 s; a read of one file well under.
+                    if let c = live.current, c.seconds >= (c.name == "read" ? 3 : 8) {
+                        self.progress("Pull test: a \(c.name) has been stuck for \(Int(c.seconds)) s. Don't unplug anything else.")
+                        stuckShown = true
+                    } else if stuckShown {
+                        self.progress(reading)
+                        stuckShown = false
+                    }
+                }
+            }
+            let log = self.m3
+            let result = await Task.detached(priority: .userInitiated) {
+                await M3Runner.pull(files, cancel: cancel, live: live, log: log)
+            }.value
+            watchdog.cancel()
+            url.stopAccessingSecurityScopedResource()
+            UIApplication.shared.isIdleTimerDisabled = false
+            self.m3.set(pull: result)
+            self.m3.add("test", "pull test: \(result.outcome)\(result.error.map { " (\($0))" } ?? "")")
+            guard result.outcome == "error", !cancel.isSet else {
+                self.finishM3("Pull test: \(result.outcome).")
+                return
+            }
+            // Same 5-minute wait as the reopen check: plug it back in.
+            self.progress("Pull test: error caught. Plug the card or SSD back in to time its return. Close skips this.")
+            await self.waitForDrives([folder], cancel: cancel)
+            self.finishM3("Pull test: error caught after \(result.errorAfterSeconds ?? 0) s. \(self.lastOutcome ?? "")")
+        }
+    }
+
+    private func finishM3(_ outcome: String) {
+        let report = makeReport(run: lastRun)
+        lastReport = report
+        ReportStore.save(report)
+        lastOutcome = outcome + " Report saved."
+    }
+
     /// Close: stop the current activity and wait until it has released every
     /// drive access. The app stays open. If a read is stuck on a half-removed
     /// drive, the status keeps saying "don't unplug yet" rather than claiming
@@ -396,7 +690,7 @@ final class ProbeModel {
         return ProbeReport(device: ProbeReport.device(),
                            golden: golden.map { "\($0.metadata.count) images · exiftool \($0.exiftoolVersion)" },
                            run: run, reopenChecks: checks, driveEvents: Array(driveEvents.suffix(10)),
-                           viewer: lastViewer, benchmark: lastBenchmark)
+                           viewer: lastViewer, benchmark: lastBenchmark, m3: M3Summary(m3.state))
     }
 
     /// Report from saved state only (e.g. after an unexpected viewer end).

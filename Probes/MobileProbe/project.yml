@@ -119,6 +119,10 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false
+        # M3 test 13b: a BGContinuedProcessingTask that keeps reading the
+        # folder after the app goes to the background.
+        BGTaskSchedulerPermittedIdentifiers:
+          - dev.frostman.PhotoXProbe.backgroundRead
         # `v0.<commit-count>.0-<sha9>`, shown in the app and in every report
         # so a pasted report says exactly which build produced it.
         GitDescribe: $(GIT_DESCRIBE)

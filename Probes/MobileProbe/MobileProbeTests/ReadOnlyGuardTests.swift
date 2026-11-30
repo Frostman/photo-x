@@ -51,6 +51,11 @@ final class ReadOnlyGuardTests: XCTestCase {
         // Application Support/PhotoXProbe/viewer-session.json
         ("ViewerStats.swift", "try? FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)", ""),
         ("ViewerStats.swift", "try? enc.encode(copy).write(to: Self.url, options: .atomic)", ""),
+        // Application Support/PhotoXProbe/m3.json and m3-in-flight.txt (crash marker)
+        ("M3Log.swift", "try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)", ""),
+        ("M3Log.swift", "try? enc.encode(state).write(to: url, options: .atomic)", ""),
+        ("M3Log.swift", "try? Data(text.utf8).write(to: markerURL, options: .atomic)", ""),
+        ("M3Log.swift", "try? FileManager.default.removeItem(at: markerURL)", ""),
         // Documents/Reports/probe-….txt
         ("ProbeReport.swift", "try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)",
          "URL.documentsDirectory"),
@@ -61,6 +66,9 @@ final class ReadOnlyGuardTests: XCTestCase {
         ("FolderStore.swift", #"URL.applicationSupportDirectory.appending(path: "PhotoXProbe""#),
         ("ViewerStats.swift", #"URL.applicationSupportDirectory.appending(path: "PhotoXProbe/viewer-session.json")"#),
         ("ProbeReport.swift", #"URL.documentsDirectory.appending(path: "Reports""#),
+        ("M3Log.swift", #"URL.applicationSupportDirectory.appending(path: "PhotoXProbe", directoryHint: .isDirectory)"#),
+        ("M3Log.swift", #"markerURL = directory.appending(path: "m3-in-flight.txt")"#),
+        ("M3Log.swift", #"private var url: URL { directory.appending(path: "m3.json") }"#),
     ]
 
     func testSourcesWriteOnlyInsideTheAppContainer() throws {
@@ -98,6 +106,21 @@ final class ReadOnlyGuardTests: XCTestCase {
         }
     }
 
+    /// `M3Log(directory:)` exists for tests; app code must use the default
+    /// (the app container), or its allowlisted writes could land elsewhere.
+    func testM3LogIsOnlyMadeWithTheDefaultFolderInAppCode() throws {
+        for file in try Self.auditedSources() where !file.path.contains("/MobileProbeTests/") {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains("M3Log.init("), "\(file.lastPathComponent) calls M3Log.init directly")
+            var rest = text[...]
+            while let r = rest.range(of: "M3Log(") {
+                XCTAssertTrue(text[r.upperBound...].hasPrefix(")"),
+                              "\(file.lastPathComponent) makes an M3Log with a folder argument")
+                rest = text[r.upperBound...]
+            }
+        }
+    }
+
     func testEveryReadPathLeavesTheFolderUntouched() async throws {
         guard FileManager.default.fileExists(atPath: Self.sample.path) else { throw XCTSkip("no sample/ in the repo") }
         let before = try Self.snapshot(Self.sample)
@@ -128,6 +151,19 @@ final class ReadOnlyGuardTests: XCTestCase {
             let entry = PhotoEntry(rawURL: nil, previewURL: url, stem: url.deletingPathExtension().lastPathComponent)
             _ = await grid.image(for: entry)
         }
+
+        // M3: listing, cache-skipping reads (head, offset, whole), the pull loop.
+        let m3Files = M3Runner.images(in: Self.sample)
+        if let h = try? M3Runner.openUncached(first) {
+            _ = M3Runner.readHead(h)
+            _ = M3Runner.readHead(h, at: 1 << 20)
+            try? h.close()
+        }
+        _ = try M3Runner.readWhole(first, cancel: CancelFlag())
+        let stop = CancelFlag()
+        Task { try? await Task.sleep(for: .seconds(2)); stop.set() }
+        _ = await M3Runner.pull(Array(m3Files.prefix(10)), cancel: stop, live: M3Runner.Live(),
+                                log: M3Log(directory: FileManager.default.temporaryDirectory.appending(path: "m3-guard")))
 
         // XMP reading for every pair.
         for url in previews {

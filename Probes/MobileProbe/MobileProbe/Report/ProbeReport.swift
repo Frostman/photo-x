@@ -26,6 +26,8 @@ struct ProbeReport: Codable, Sendable {
     var viewer: ViewerSummary?
     /// The one-click benchmark (`QuickBenchmark`), when it's the latest run.
     var benchmark: QuickBenchmark?
+    /// Tests 12–14 (`M3Log`), when anything M3 has happened.
+    var m3: M3Summary?
 
     nonisolated static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
         switch state {
@@ -53,6 +55,7 @@ struct ProbeReport: Codable, Sendable {
         var lines = ["PhotoX Probe report v\(version) · \(device.model) · iOS \(device.os) · \(device.build)"]
         lines.append("RAM \(device.ramGB) GB · app memory available \(device.appMemoryAvailableMB) MB · thermal \(device.thermal)")
         if let benchmark { lines += benchmark.summaryLines }
+        if let m3 { lines += m3.lines }
         if let run {
             let v = run.volume
             lines.append("Folder \(run.folderHash) · \(v.fsType ?? "?")/\(v.fileSystem ?? "?") · removable \(flag(v.isRemovable)) · internal \(flag(v.isInternal)) · \(run.seconds) s · run #\(run.runNumber) this launch\(run.runNumber > 1 ? " (may be cache-warm)" : "")\(run.interrupted ? " · INTERRUPTED: app left the foreground, timings unreliable" : "")")

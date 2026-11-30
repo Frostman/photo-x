@@ -81,6 +81,11 @@ final class ViewerSession {
     private var memoryWarningFlag = false
     private var inBackground = false
     private var observers: [NSObjectProtocol] = []
+    /// M3: canvases attached during this session; more than one means
+    /// SwiftUI rebuilt the viewer's view (rotation, fold, resize).
+    private var canvasAttaches = 0
+    private var firstSizeOfCanvas = true
+    private var pendingResize: Task<Void, Never>?
 
     /// Placeholder for cache-hit binds: the renderer binds the cached texture
     /// and never reads this image.
@@ -221,8 +226,36 @@ final class ViewerSession {
             guard let self else { return false }
             return !self.cancel.isSet && self.testRunning == nil && self.entries.indices.contains(self.index + delta)
         }
+        canvas.onKey = { M3Log.shared.key($0) }
+        canvas.onResize = { [weak self] size in self?.logResize(size) }
+        canvasAttaches += 1
+        firstSizeOfCanvas = true
+        if canvasAttaches > 1 {
+            M3Log.shared.count("viewer-canvas")
+            M3Log.shared.add("viewer-canvas", "rebuilt (#\(canvasAttaches) in this session)")
+        }
         let traits = canvas.traitCollection
         stats.displayGamut = traits.displayGamut == .P3 ? "P3" : (traits.displayGamut == .SRGB ? "sRGB" : "unspecified")
+    }
+
+    /// M3 test 12: what the viewer shows after each size change. The
+    /// checklist says whether it looked right; this says what it was.
+    /// The first size of each canvas isn't a resize; later ones are logged
+    /// once settled for 300 ms (a drag would otherwise log every frame).
+    private func logResize(_ size: CGSize) {
+        if firstSizeOfCanvas {
+            firstSizeOfCanvas = false
+            return
+        }
+        pendingResize?.cancel()
+        pendingResize = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let what = showingGrid ? "grid" : "photo \(counter) \(displayedVariant.displayName)"
+            let zoom = canvas.map { " · zoom \(Int(($0.pixelZoom * 100).rounded()))%" } ?? ""
+            M3Log.shared.count("viewer-layout")
+            M3Log.shared.add("viewer-layout", "\(Int(size.width))x\(Int(size.height)) pt · \(what)\(showingGrid ? "" : zoom)")
+        }
     }
 
     /// Stops everything that may touch the drive and waits for all of it.
