@@ -22,6 +22,7 @@ struct ProbeReport: Codable, Sendable {
     var golden: String?
     var run: RunResult?
     var reopenChecks: [ReopenCheck]
+    var driveEvents: [DriveEvent] = []
 
     @MainActor
     static func device() -> Device {
@@ -51,6 +52,10 @@ struct ProbeReport: Codable, Sendable {
             if let l = run.listing {
                 lines.append("T3 listing: \(l.files) files (\(l.arw) ARW, \(l.hif) HIF, \(l.jpg) JPG, \(l.xmp) XMP) → \(l.entries) entries\(l.rawOnly > 0 ? ", \(l.rawOnly) RAW-only skipped" : "") in \(l.ms.rounded2) ms")
             }
+            if run.cancelled { lines.append("STOPPED before finishing: results below are partial") }
+            if let m = run.listingMethods {
+                lines.append("T3b listing methods (warm, best of 3): names \(m.namesOnlyMs) ms · URLs+keys \(m.urlsWithKeysMs) ms · enumerator \(m.enumeratorMs) ms · readdir \(m.posixReaddirMs) ms")
+            }
             if let x = run.index {
                 lines.append("T5/T7 index pass: \(x.perFileMs.n) files, \(x.filesPerSecond)/s · read+locate p50 \(x.readAndLocateMs.p50) p95 \(x.readAndLocateMs.p95) ms · parse p50 \(x.parseMs.p50) ms · thumb decode p50 \(x.thumbDecodeMs.p50) ms (\(x.thumbnailPixels ?? "?"))")
             }
@@ -59,6 +64,11 @@ struct ProbeReport: Codable, Sendable {
             }
             if let m = run.metadataARW {
                 lines.append("T5 metadata (ARW): \(m.valuesChecked) values, \(m.mismatches) mismatches\(tags(m)) · no golden for \(m.filesWithoutGolden) files")
+            }
+            if let p = run.parallelReads {
+                let order = ["1", "4", "8", "1-again"]
+                let rates = order.compactMap { k in p.filesPerSecond[k].map { "×\(k) \(Int($0))/s" } }
+                lines.append("T4b parallel 256 KB header reads (\(p.files) files): " + rates.joined(separator: " · "))
             }
             if let r = run.reads {
                 if let p = r.partial256KB, let mb = r.partial256KBMBps {
@@ -77,6 +87,9 @@ struct ProbeReport: Codable, Sendable {
             }
             if run.noCacheFailures > 0 { lines.append("F_NOCACHE failed on \(run.noCacheFailures) files: their reads may be cached") }
             if run.errorCount > 0 { lines.append("Errors: \(run.errorCount) (first \(run.errors.count) in JSON)") }
+        }
+        if !driveEvents.isEmpty {
+            lines.append("T1 drive return: " + driveEvents.map { "\($0.folderHash) \($0.outcome) after \($0.afterSeconds) s" }.joined(separator: ", "))
         }
         if !reopenChecks.isEmpty {
             let recent = reopenChecks.suffix(10).map { "\($0.result)\($0.volumeChanged == true ? "*" : "")\($0.listMs.map { " \($0) ms" } ?? "")" }
@@ -100,6 +113,15 @@ struct ProbeReport: Codable, Sendable {
         guard !c.mismatchesByTag.isEmpty else { return "" }
         return " (" + c.mismatchesByTag.sorted { $0.key < $1.key }.map { "\($0.key)×\($0.value)" }.joined(separator: ", ") + ")"
     }
+}
+
+/// How long a drive took to come back after a failed reopen (T1).
+struct DriveEvent: Codable, Sendable {
+    let folderHash: String
+    /// "back", "gave-up" (5 min) or "stopped" (Close)
+    let outcome: String
+    let afterSeconds: Int
+    let attempts: Int
 }
 
 private extension Double {

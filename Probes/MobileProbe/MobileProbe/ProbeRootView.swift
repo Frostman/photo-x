@@ -9,6 +9,7 @@ struct ProbeRootView: View {
     @Environment(\.verticalSizeClass) private var vSize
     let model: ProbeModel
     @State private var picking = false
+    @State private var confirmingClose = false
 
     var body: some View {
         NavigationStack {
@@ -24,20 +25,23 @@ struct ProbeRootView: View {
 
                 Section {
                     Button("Pick a folder…", systemImage: "folder.badge.plus") { picking = true }
-                        .disabled(model.running)
-                    ForEach(model.folders) { folder in
+                        .disabled(model.busy || model.closing)
+                        .accessibilityIdentifier("probe.pick")
+                    ForEach(Array(model.folders.enumerated()), id: \.element.id) { index, folder in
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Folder \(folder.folderHash)").font(.headline.monospaced())
                             Text(volumeLine(folder.volume)).font(.caption).foregroundStyle(.secondary)
                             Button("Run tests", systemImage: "play.fill") { model.run(folder) }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(model.running)
+                                .disabled(model.busy || model.closing)
+                                .accessibilityIdentifier("probe.folder.\(index).run")
                         }
                         .swipeActions { Button("Remove", role: .destructive) { model.remove(folder) } }
                     }
                     if !model.folders.isEmpty {
                         Button("Reopen saved folders", systemImage: "arrow.clockwise") { model.reopenAll() }
-                            .disabled(model.running)
+                            .disabled(model.busy || model.closing)
+                            .accessibilityIdentifier("probe.reopen")
                     }
                 } header: {
                     Text("Folders")
@@ -47,8 +51,8 @@ struct ProbeRootView: View {
 
                 Section("Status") {
                     HStack {
-                        if model.running { ProgressView().padding(.trailing, 4) }
-                        Text(model.status).font(.callout)
+                        if model.busy || model.closing { ProgressView().padding(.trailing, 4) }
+                        Text(model.status).font(.callout).accessibilityIdentifier("probe.status")
                     }
                     LabeledContent("Golden data", value: model.goldenSummary).font(.caption)
                 }
@@ -61,6 +65,7 @@ struct ProbeRootView: View {
                         HStack {
                             Button("Copy report", systemImage: "doc.on.doc") { model.copyReport() }
                                 .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("probe.copy")
                             ShareLink("Share", item: report.pasteText)
                                 .buttonStyle(.bordered)
                         }
@@ -71,6 +76,18 @@ struct ProbeRootView: View {
                 }
             }
             .navigationTitle("PhotoX Probe")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close", systemImage: "stop.circle") { confirmingClose = true }
+                        .disabled(model.closing || !model.busy)
+                        .accessibilityIdentifier("probe.close")
+                        .confirmationDialog("Stop and close the folder?", isPresented: $confirmingClose, titleVisibility: .visible) {
+                            Button("Stop and close folder", role: .destructive) { model.closeFolder() }
+                        } message: {
+                            Text("Stops the running test or drive check and releases the drive so it's safe to unplug. The app stays open. Nothing is ever written to the drive.")
+                        }
+                }
+            }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
                 if case .success(let url) = result { model.picked(url) }
             }

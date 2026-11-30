@@ -76,5 +76,29 @@ final class SampleParityTests: XCTestCase {
         XCTAssertEqual(r.index?.noThumbnail, 0)
         XCTAssertEqual(r.index?.noExif, 0)
         XCTAssertNotNil(r.reads?.fullARW)
+        XCTAssertFalse(r.cancelled)
+        XCTAssertEqual(Set(r.parallelReads?.filesPerSecond.keys.map { $0 } ?? []), ["1", "4", "8", "1-again"])
+        XCTAssertNotNil(r.listingMethods)
+    }
+
+    /// Close sets the flag; the runner must stop at the next check and
+    /// report a partial, cancelled result.
+    func testCancelStopsTheRunEarly() throws {
+        let (golden, _) = try fixtures()
+        let cancel = CancelFlag()
+        cancel.set()
+        let r = BenchmarkRunner(folder: Self.sample, folderHash: "test", golden: golden, cancel: cancel) { _ in }.run()
+        XCTAssertTrue(r.cancelled)
+        XCTAssertNil(r.listing, "a stopped run must not even list the folder")
+        XCTAssertNil(r.index)
+        XCTAssertNil(r.reads)
+    }
+
+    func testErrorDescriptionsCarryUnderlyingCodesButNoText() {
+        let inner = NSError(domain: "Inner", code: 7, userInfo: [NSLocalizedDescriptionKey: "/private/secret/path"])
+        let outer = NSError(domain: "Outer", code: -2001, userInfo: [NSUnderlyingErrorKey: inner])
+        let d = FolderStore.describe(outer)
+        XCTAssertEqual(d, "Outer -2001 ← Inner 7")
+        XCTAssertFalse(d.contains("/"))
     }
 }

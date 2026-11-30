@@ -3,7 +3,12 @@ import Observation
 import UIKit
 
 /// One per app (held by `PhotoXProbeApp`), so a second iPad window shares
-/// the same store and can't start a parallel run.
+/// the same store and can't start parallel work.
+///
+/// At most ONE activity touches a drive at a time: a test run, or a reopen
+/// check (which may continue into waiting for the drive to come back).
+/// Close stops that activity and waits for it; "safe to unplug" is shown
+/// only when there is no activity at all.
 @MainActor
 @Observable
 final class ProbeModel {
@@ -12,15 +17,34 @@ final class ProbeModel {
 
     private(set) var folders: [SavedFolder] = []
     private(set) var reopenChecks: [ReopenCheck] = []
-    private(set) var running = false
-    private(set) var status = "Pick a folder with a copy of the sample shoot."
     private(set) var lastReport: ProbeReport?
     private(set) var copied = false
+    private(set) var driveEvents: [DriveEvent] = []
+
+    /// What the current activity is doing (progress text), or nil when idle.
+    private(set) var activityStatus: String?
+    /// Result line of the last finished activity, shown before the idle text.
+    private(set) var lastOutcome: String?
+    private(set) var closing = false
+
+    private var activity: Task<Void, Never>?
+    private var activityCancel: CancelFlag?
     /// Runs since launch. Run 2+ on the same mounted card can be served
     /// partly from iOS's file cache; the report shows the run number.
     private var runsThisLaunch = 0
-    /// Set when the app leaves the foreground during a run.
     private var leftForegroundDuringRun = false
+    private var runInProgress = false
+
+    static let idleStatus = "Idle · nothing open on any drive · safe to unplug."
+
+    /// True while anything may hold access to a drive.
+    var busy: Bool { activity != nil }
+
+    var status: String {
+        if closing { return "Stopping… releasing the drive. Don't unplug yet." }
+        if let activityStatus { return activityStatus }
+        return [lastOutcome, Self.idleStatus].compactMap { $0 }.joined(separator: " ")
+    }
 
     init() {
         refresh()
@@ -28,7 +52,7 @@ final class ProbeModel {
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                if self?.running == true { self?.leftForegroundDuringRun = true }
+                if self?.runInProgress == true { self?.leftForegroundDuringRun = true }
             }
         }
         #if DEBUG
@@ -55,67 +79,146 @@ final class ProbeModel {
 
     /// Folder picked in the system picker (test 1 starts here).
     func picked(_ url: URL) {
+        guard !busy else {
+            lastOutcome = "A test or check was running, so the picked folder wasn't saved. Pick it again."
+            return
+        }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let saved = try store.add(url)
-            status = "Saved folder \(saved.folderHash) (\(saved.volume.fsType ?? saved.volume.fileSystem ?? "?"))."
+            lastOutcome = "Saved folder \(saved.folderHash) (\(saved.volume.fsType ?? saved.volume.fileSystem ?? "?"))."
         } catch {
-            status = "Could not save folder: \(FolderStore.describe(error))"
+            lastOutcome = "Could not save folder: \(FolderStore.describe(error))."
         }
         refresh()
     }
 
     func remove(_ folder: SavedFolder) {
+        guard !busy else {
+            lastOutcome = "Can't remove a folder while a test or check is running."
+            return
+        }
         store.remove(folder.id)
         refresh()
     }
 
+    // MARK: - Activities
+
+    /// Starts `work` as the single activity. `work` must check `cancel`
+    /// and release every drive access before it returns.
+    private func start(_ initialStatus: String, _ work: @escaping @MainActor (CancelFlag) async -> Void) {
+        guard !busy, !closing else { return }
+        let cancel = CancelFlag()
+        activityCancel = cancel
+        activityStatus = initialStatus
+        lastOutcome = nil
+        copied = false
+        activity = Task {
+            await work(cancel)
+            activity = nil
+            activityCancel = nil
+            activityStatus = nil
+        }
+    }
+
+    private func progress(_ message: String) {
+        if busy, !closing { activityStatus = message }
+    }
+
     /// Test 1: does each saved folder still open (after relaunch, replug, …)?
+    /// If a drive isn't there, keep checking for up to 5 minutes and record
+    /// how long it took to come back. Close stops all of it.
     func reopenAll() {
-        guard !running else { return }
-        running = true
-        status = "Checking saved folders…"
-        Task {
+        start("Checking saved folders…") { cancel in
             var results: [String] = []
-            for folder in store.folders {
-                let (url, check) = await store.reopen(folder, list: true)
+            var missing: [SavedFolder] = []
+            for folder in self.store.folders {
+                if cancel.isSet { break }
+                let (url, check) = await self.store.reopen(folder, list: true)
                 url?.stopAccessingSecurityScopedResource()
                 results.append(check.result)
+                // Only a drive that isn't there is worth waiting for; access
+                // or listing problems on a present drive are reported as is.
+                if check.result == "resolve-failed" { missing.append(folder) }
             }
-            refresh()
-            running = false
-            status = "Reopen check: " + results.joined(separator: ", ")
-            lastReport = makeReport(run: nil)
-            copied = false
+            self.refresh()
+            self.lastReport = self.makeReport(run: nil)
+            if cancel.isSet {
+                self.lastOutcome = "Stopped. Reopen check: " + results.joined(separator: ", ") + "."
+                return
+            }
+            guard !missing.isEmpty else {
+                self.lastOutcome = "Reopen check: " + results.joined(separator: ", ") + "."
+                return
+            }
+            await self.waitForDrives(missing, cancel: cancel)
+            self.lastReport = self.makeReport(run: nil)
+        }
+    }
+
+    /// Checks every 5 s, for at most 5 minutes, whether each drive is back.
+    /// Each check only resolves the bookmark (no listing, no file reads).
+    private func waitForDrives(_ folders: [SavedFolder], cancel: CancelFlag) async {
+        let started = Date()
+        var pending = folders
+        var attempts = 0
+        while !pending.isEmpty, !cancel.isSet, Date().timeIntervalSince(started) < 300 {
+            // Sleep in short steps so Close is noticed within a second.
+            for _ in 0 ..< 10 where !cancel.isSet { try? await Task.sleep(for: .milliseconds(500)) }
+            if cancel.isSet { break }
+            attempts += 1
+            let secs = Int(Date().timeIntervalSince(started))
+            progress("Waiting for the drive to come back… \(secs) s (Close stops this)")
+            var stillMissing: [SavedFolder] = []
+            for (i, f) in pending.enumerated() {
+                if cancel.isSet { stillMissing += pending[i...]; break }
+                if await Task.detached(operation: { FolderStore.isReachable(f) }).value {
+                    driveEvents.append(DriveEvent(folderHash: f.folderHash, outcome: "back", afterSeconds: secs, attempts: attempts))
+                } else {
+                    stillMissing.append(f)
+                }
+            }
+            pending = stillMissing
+        }
+        let secs = Int(Date().timeIntervalSince(started))
+        for f in pending {
+            driveEvents.append(DriveEvent(folderHash: f.folderHash, outcome: cancel.isSet ? "stopped" : "gave-up",
+                                          afterSeconds: secs, attempts: attempts))
+        }
+        if cancel.isSet {
+            lastOutcome = "Stopped waiting for the drive."
+        } else {
+            lastOutcome = pending.isEmpty
+                ? "Drive back. Tap “Reopen saved folders” to check the saved folder."
+                : "Drive didn't come back within 5 minutes."
         }
     }
 
     /// Tests 3–7 on one folder.
     func run(_ folder: SavedFolder) {
-        guard !running else { return }
-        running = true
-        copied = false
-        status = "Opening folder…"
-        Task {
-            let (url, check) = await store.reopen(folder, list: false)
-            refresh()
+        start("Opening folder…") { cancel in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
             guard let url else {
-                running = false
-                status = "Folder didn't open (\(check.result)). Pick it again."
-                lastReport = makeReport(run: nil)
+                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+                self.lastReport = self.makeReport(run: nil)
                 return
             }
-            runsThisLaunch += 1
-            leftForegroundDuringRun = false
+            if cancel.isSet {
+                url.stopAccessingSecurityScopedResource()
+                self.lastOutcome = "Stopped before the test started."
+                return
+            }
+            self.runsThisLaunch += 1
+            self.leftForegroundDuringRun = false
+            self.runInProgress = true
             // A run takes minutes; don't let auto-lock suspend it mid-way.
             UIApplication.shared.isIdleTimerDisabled = true
-            let runner = BenchmarkRunner(folder: url, folderHash: folder.folderHash, golden: golden,
-                                         runNumber: runsThisLaunch) { message in
+            let runner = BenchmarkRunner(folder: url, folderHash: folder.folderHash, golden: self.golden,
+                                         runNumber: self.runsThisLaunch, cancel: cancel) { message in
                 // The model lives as long as the app; a strong capture is fine.
-                Task { @MainActor in
-                    if self.running { self.status = message }
-                }
+                Task { @MainActor in self.progress(message) }
             }
             var result = await Task.detached(priority: .userInitiated) {
                 let r = runner.run()
@@ -123,13 +226,31 @@ final class ProbeModel {
                 return r
             }.value
             UIApplication.shared.isIdleTimerDisabled = false
-            result.interrupted = leftForegroundDuringRun
-            running = false
-            let report = makeReport(run: result)
-            lastReport = report
+            self.runInProgress = false
+            result.interrupted = self.leftForegroundDuringRun
+            let report = self.makeReport(run: result)
+            self.lastReport = report
             ReportStore.save(report)
-            status = "Done in \(result.seconds) s. Report saved."
-                + (result.interrupted ? " The app left the foreground: timings are unreliable, run again." : "")
+            if result.cancelled {
+                self.lastOutcome = "Stopped after \(result.seconds) s. Partial report saved."
+            } else {
+                self.lastOutcome = "Done in \(result.seconds) s. Report saved."
+                    + (result.interrupted ? " The app left the foreground: timings are unreliable, run again." : "")
+            }
+        }
+    }
+
+    /// Close: stop the current activity and wait until it has released every
+    /// drive access. The app stays open. If a read is stuck on a half-removed
+    /// drive, the status keeps saying "don't unplug yet" rather than claiming
+    /// it's safe.
+    func closeFolder() {
+        guard !closing, let task = activity else { return }
+        closing = true
+        activityCancel?.set()
+        Task {
+            await task.value
+            closing = false
         }
     }
 
@@ -143,7 +264,7 @@ final class ProbeModel {
         }
         return ProbeReport(device: ProbeReport.device(),
                            golden: golden.map { "\($0.metadata.count) images · exiftool \($0.exiftoolVersion)" },
-                           run: run, reopenChecks: checks)
+                           run: run, reopenChecks: checks, driveEvents: Array(driveEvents.suffix(10)))
     }
 
     func copyReport() {

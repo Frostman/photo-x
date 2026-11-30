@@ -91,6 +91,22 @@ struct RunResult: Codable, Sendable {
         var emptyWhereGoldenHasValue: Int
     }
 
+    /// T3b: warm listing time per method, best of 3 (ms).
+    struct ListingMethods: Codable, Sendable {
+        var namesOnlyMs: Double
+        var urlsWithKeysMs: Double
+        var enumeratorMs: Double
+        var posixReaddirMs: Double
+    }
+
+    /// T4b: header reads (256 KB, uncached) of every HIF/JPG at a given
+    /// number of reads in flight.
+    struct ParallelReads: Codable, Sendable {
+        var files: Int
+        /// In-flight reads → files per second.
+        var filesPerSecond: [String: Double]
+    }
+
     var folderHash: String
     var volume: VolumeIdentity
     /// 1 = first run since launch. Later runs on the same mounted volume
@@ -99,10 +115,14 @@ struct RunResult: Codable, Sendable {
     /// True if the app left the foreground during the run: timings are
     /// then polluted by suspension.
     var interrupted = false
+    /// True if the run was stopped (Close / cancel) before finishing.
+    var cancelled = false
     var startedAt: Date
     var seconds: Double
     var listing: Listing?
+    var listingMethods: ListingMethods?
     var index: IndexPass?
+    var parallelReads: ParallelReads?
     var reads: Reads?
     var metadataHIFJPG: Comparison?
     var metadataARW: Comparison?
@@ -126,6 +146,7 @@ struct BenchmarkRunner: Sendable {
     let folderHash: String
     let golden: Golden?
     var runNumber = 1
+    var cancel = CancelFlag()
     let progress: @Sendable (String) -> Void
 
     static let headerBytes = 256 * 1024
@@ -147,9 +168,17 @@ struct BenchmarkRunner: Sendable {
     func run() -> RunResult {
         let clock = ContinuousClock()
         let start = clock.now
-        var result = RunResult(folderHash: folderHash, volume: .of(folder), runNumber: runNumber,
+        let volume: VolumeIdentity = cancel.isSet ? VolumeIdentity() : .of(folder)
+        var result = RunResult(folderHash: folderHash, volume: volume, runNumber: runNumber,
                                startedAt: .now, seconds: 0)
+        func stopped() -> Bool {
+            guard cancel.isSet else { return false }
+            result.cancelled = true
+            result.seconds = (seconds(clock.now - start) * 10).rounded() / 10
+            return true
+        }
 
+        if stopped() { return result }
         // ── Test 3: listing (the first directory read of the run) ──
         progress("Listing folder…")
         let listed: Entries
@@ -163,6 +192,7 @@ struct BenchmarkRunner: Sendable {
         result.listing = .init(ms: ms(clock.now - listStart), files: listed.files, entries: listed.all.count,
                                arw: listed.arw, hif: listed.hif, jpg: listed.jpg, xmp: listed.xmp,
                                rawOnly: listed.rawOnly)
+        if stopped() { return result }
 
         // ── Tests 5 + 7: one header read per HIF/JPG → metadata + thumbnail ──
         let previews = Array(listed.all.map(\.previewURL).prefix(Self.maxIndexFiles))
@@ -172,6 +202,7 @@ struct BenchmarkRunner: Sendable {
         var compare = MetadataComparison()
         var activeSeconds = 0.0
         for (i, url) in previews.enumerated() {
+            if stopped() { return result }
             if i % 10 == 0 { progress("Index pass \(i)/\(previews.count)…") }
             autoreleasepool {
                 let t0 = clock.now
@@ -225,12 +256,27 @@ struct BenchmarkRunner: Sendable {
                              thumbnailPixels: thumbPixels, noThumbnail: noThumb, noExif: noExif)
         result.metadataHIFJPG = summary(compare)
 
+        // ── Test 4b: the same header reads with several in flight ──
+        // ×1 again at the end is a control: if it matches the first ×1, the
+        // order of passes (cache warm-up) isn't distorting the comparison.
+        var rates: [String: Double] = [:]
+        for (key, depth) in [("1", 1), ("4", 4), ("8", 8), ("1-again", 1)] {
+            if stopped() { return result }
+            progress("Parallel header reads ×\(depth)…")
+            if let r = parallelHeaderReads(previews, depth: depth, into: &result) {
+                rates[key] = r
+            }
+        }
+        if stopped() { return result }
+        if !rates.isEmpty { result.parallelReads = .init(files: previews.count, filesPerSecond: rates) }
+
         // ── Test 4: reads on RAW files nothing has touched yet (cold) ──
         let arws = listed.all.compactMap(\.rawURL)
         var reads = RunResult.Reads()
         var partialMs: [Double] = [], partialRate: [Double] = []
         var arwCompare = MetadataComparison()
         for (i, url) in arws.prefix(Self.partialARW).enumerated() {
+            if stopped() { return result }
             progress("Partial reads \(i)/\(min(arws.count, Self.partialARW))…")
             autoreleasepool {
                 let t = clock.now
@@ -255,8 +301,10 @@ struct BenchmarkRunner: Sendable {
         if fullRaw.isEmpty {
             reads.notes.append("no full RAW reads: \(arws.count) RAW files, the first \(Self.partialARW) are used for partial reads")
         }
+        if stopped() { return result }
         let raw = fullReads(fullRaw, label: "RAW", into: &result)
         if !raw.ms.isEmpty { reads.fullARW = Stats(raw.ms); reads.fullARWMBps = Stats(raw.rate) }
+        if stopped() { return result }
         let hifjpg = fullReads(Array(previews.suffix(Self.fullHIFJPG)), label: "HIF/JPG", into: &result)
         if !hifjpg.ms.isEmpty { reads.fullHIFJPG = Stats(hifjpg.ms); reads.fullHIFJPGMBps = Stats(hifjpg.rate) }
         result.reads = reads
@@ -266,6 +314,7 @@ struct BenchmarkRunner: Sendable {
         var xmpMs: [Double] = []
         var compared = 0, mismatches = 0, missing = 0, emptyBad = 0
         for (i, entry) in withXMP.enumerated() {
+            if stopped() { return result }
             if i % 10 == 0 { progress("XMP \(i)/\(withXMP.count)…") }
             autoreleasepool {
                 let t = clock.now
@@ -283,6 +332,13 @@ struct BenchmarkRunner: Sendable {
         }
         result.xmp = .init(files: withXMP.count, readMs: Stats(xmpMs), compared: compared,
                            mismatches: mismatches, missing: missing, emptyWhereGoldenHasValue: emptyBad)
+
+        // ── Test 3b: listing methods, warm (the folder was listed above) ──
+        if stopped() { return result }
+        progress("Listing methods…")
+        let methods = listingMethods()
+        if stopped() { return result }
+        result.listingMethods = methods
 
         result.seconds = (seconds(clock.now - start) * 10).rounded() / 10
         return result
@@ -364,6 +420,7 @@ struct BenchmarkRunner: Sendable {
         defer { buffer.deallocate() }
         var msOut: [Double] = [], rate: [Double] = []
         for (i, url) in urls.enumerated() {
+            if cancel.isSet { break }
             progress("Full reads (\(label)) \(i)/\(urls.count)…")
             let t = clock.now
             let fd = open(url.path, O_RDONLY)
@@ -375,9 +432,11 @@ struct BenchmarkRunner: Sendable {
             var bytes = 0
             var failed = false
             while true {
+                if cancel.isSet { failed = true; break }
                 let n = read(fd, buffer, Self.fullReadChunk)
                 if n > 0 { bytes += n; continue }
                 if n < 0 { failed = true; result.error("full read failed (\(label)) #\(i): errno \(errno)") }
+                // n == 0: end of file
                 break
             }
             close(fd)
@@ -387,6 +446,76 @@ struct BenchmarkRunner: Sendable {
             rate.append(mbps(bytes, d))
         }
         return (msOut, rate)
+    }
+
+    /// Reads the first 256 KB of every file with `depth` reads in flight
+    /// (uncached) and returns files per second for the whole batch.
+    private func parallelHeaderReads(_ urls: [URL], depth: Int, into result: inout RunResult) -> Double? {
+        guard !urls.isEmpty else { return nil }
+        let noCache = Counter(), openFailed = Counter(), readFailed = Counter(), readOK = Counter()
+        let queue = DispatchQueue(label: "probe.parallel", qos: .userInitiated, attributes: .concurrent)
+        let gate = DispatchSemaphore(value: depth)
+        let group = DispatchGroup()
+        let clock = ContinuousClock()
+        let t = clock.now
+        for url in urls {
+            if cancel.isSet { break }
+            gate.wait()
+            group.enter()
+            queue.async {
+                defer { gate.signal(); group.leave() }
+                autoreleasepool {
+                    let fd = open(url.path, O_RDONLY)
+                    guard fd >= 0 else { openFailed.add(); return }
+                    if fcntl(fd, F_NOCACHE, 1) == -1 { noCache.add() }
+                    let buf = UnsafeMutableRawPointer.allocate(byteCount: Self.headerBytes, alignment: 16 * 1024)
+                    if read(fd, buf, Self.headerBytes) > 0 { readOK.add() } else { readFailed.add() }
+                    buf.deallocate()
+                    close(fd)
+                }
+            }
+        }
+        group.wait()
+        let secs = seconds(clock.now - t)
+        result.noCacheFailures += noCache.value
+        if openFailed.value > 0 { result.error("parallel ×\(depth): \(openFailed.value) files failed to open") }
+        if readFailed.value > 0 { result.error("parallel ×\(depth): \(readFailed.value) reads failed") }
+        // A cancelled or failing pass isn't a valid rate.
+        guard !cancel.isSet, readOK.value > 0, secs > 0 else { return nil }
+        return (Double(readOK.value) / secs).rounded()
+    }
+
+    /// Four ways to list the folder, warm, best of 3 each.
+    private func listingMethods() -> RunResult.ListingMethods {
+        let clock = ContinuousClock()
+        func best(_ body: () -> Void) -> Double {
+            var times: [Double] = []
+            for _ in 0 ..< 3 where !cancel.isSet {
+                let t = clock.now
+                autoreleasepool { body() }
+                times.append(ms(clock.now - t))
+            }
+            return times.min().map { ($0 * 100).rounded() / 100 } ?? 0
+        }
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        return .init(
+            namesOnlyMs: best { _ = try? fm.contentsOfDirectory(atPath: folder.path) },
+            urlsWithKeysMs: best {
+                let urls = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
+                                                        options: [.skipsHiddenFiles])) ?? []
+                for u in urls { _ = try? u.resourceValues(forKeys: Set(keys)) }
+            },
+            enumeratorMs: best {
+                let e = fm.enumerator(at: folder, includingPropertiesForKeys: keys,
+                                      options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])
+                while let u = e?.nextObject() as? URL { _ = try? u.resourceValues(forKeys: Set(keys)) }
+            },
+            posixReaddirMs: best {
+                guard let dir = opendir(folder.path) else { return }
+                while readdir(dir) != nil {}
+                closedir(dir)
+            })
     }
 
     /// Read-only handle with new reads kept out of the file cache
@@ -402,6 +531,14 @@ struct BenchmarkRunner: Sendable {
         .init(files: c.filesCompared, filesWithoutGolden: c.filesWithoutGolden, valuesChecked: c.valuesChecked,
               mismatches: c.mismatches, mismatchesByTag: c.mismatchesByTag, notProduced: c.notProduced.sorted())
     }
+}
+
+/// Thread-safe counter for work done on a concurrent queue.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func add() { lock.withLock { n += 1 } }
+    var value: Int { lock.withLock { n } }
 }
 
 func ms(_ d: Duration) -> Double {

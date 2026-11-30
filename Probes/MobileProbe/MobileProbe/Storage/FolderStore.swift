@@ -184,9 +184,28 @@ final class FolderStore {
         return Outcome(url: url, result: stale ? "ok-stale" : "ok", volume: volume, listMs: listMs)
     }
 
-    /// Error domain + code only: localized descriptions can contain paths.
+    /// Quick reachability check for the drive-return watcher: resolves the
+    /// bookmark and releases access immediately. Lists nothing, reads no
+    /// files, records nothing.
+    nonisolated static func isReachable(_ folder: SavedFolder) -> Bool {
+        var stale = false
+        // Never mount anything or show UI just to answer "is it back?".
+        guard let url = try? URL(resolvingBookmarkData: folder.bookmark, options: [.withoutUI, .withoutMounting],
+                                 relativeTo: nil, bookmarkDataIsStale: &stale),
+              url.startAccessingSecurityScopedResource() else { return false }
+        defer { url.stopAccessingSecurityScopedResource() }
+        return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+    }
+
+    /// Error domain + code, then the underlying errors' domain + code (up to
+    /// 3 levels). Never localized descriptions: those can contain paths.
     nonisolated static func describe(_ error: Error) -> String {
-        let e = error as NSError
-        return "\(e.domain) \(e.code)"
+        var parts: [String] = []
+        var e: NSError? = error as NSError
+        while let cur = e, parts.count < 4 {
+            parts.append("\(cur.domain) \(cur.code)")
+            e = cur.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.joined(separator: " ← ")
     }
 }
