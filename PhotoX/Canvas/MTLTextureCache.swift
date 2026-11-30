@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 @preconcurrency import Metal
-import MetalKit
 
 /// Shared GPU-texture cache. Sits at the END of the decode pipeline —
 /// once a `DecodedImage` has been uploaded to a Metal texture, the
@@ -18,7 +17,7 @@ import MetalKit
 ///
 /// **Concurrency model**: MainActor-isolated for cache lookup so the
 /// hit path is synchronous and racy out-of-actor reads can't happen.
-/// The actual texture upload (`MTKTextureLoader.newTexture`) runs off
+/// The actual texture upload (`TextureUpload.makeTexture`) runs off
 /// the main actor inside a `Task.detached`; the result hops back to
 /// MainActor for insert. Single-flight `inflight` dict dedupes
 /// concurrent `warm(...)` calls for the same key.
@@ -42,10 +41,14 @@ final class MTLTextureCache {
         /// 5–8). Stored so cache consumers don't have to re-derive it.
         let pixelSize: CGSize
         let orientation: Int
+        /// The texture holds sRGB-encoded values the sampler doesn't decode;
+        /// the shader linearises them (`TextureUpload.Layout.gammaEncoded`).
+        var gammaEncoded = false
+        /// Display P3 primaries; otherwise sRGB, which the shader converts.
+        var displayP3 = false
     }
 
     let device: MTLDevice
-    private let textureLoader: MTKTextureLoader
     /// Dedicated command queue for the mipmap-generation blit at the
     /// end of each upload. Sharing with the renderer's queue would be
     /// fine too; a dedicated one avoids any cross-actor contention.
@@ -77,7 +80,6 @@ final class MTLTextureCache {
             fatalError("MTLTextureCache: no Metal command queue")
         }
         self.device = device
-        self.textureLoader = MTKTextureLoader(device: device)
         self.commandQueue = queue
         // AppDefaults lookup with explicit fallback: `integer(forKey:)`
         // returns 0 for missing keys, which would silently disable the
@@ -107,8 +109,9 @@ final class MTLTextureCache {
 
     /// Snapshot of cache state for the Settings → Advanced live
     /// memory display. `meanTextureBytes` includes the standard ~33%
-    /// mipchain overhead (Metal auto-generates 5–6 mip levels per
-    /// upload in `uploadTexture`). Zero when the cache is empty.
+    /// mipchain overhead (`TextureUpload.makeTexture` generates the
+    /// mip levels). Every texture format used is 4 bytes per pixel.
+    /// Zero when the cache is empty.
     struct Stats: Sendable {
         let count: Int
         let capacity: Int
@@ -158,15 +161,16 @@ final class MTLTextureCache {
         Log.cache.notice("texture MISS: \(key.entryID, privacy: .public) [\(key.variant.rawValue, privacy: .public)] → uploading (count \(self.entries.count, privacy: .public)/\(self.capacity, privacy: .public))")
         #endif
 
-        let loader = textureLoader
+        let device = self.device
         let queue = commandQueue
         let task = Task.detached(priority: .userInitiated) { () -> Entry in
-            let texture = try Self.uploadTexture(cgImage: cgImage, loader: loader, commandQueue: queue)
+            let uploaded = try TextureUpload.makeTexture(cgImage, device: device, queue: queue)
             let isSwapped = orientation >= 5 && orientation <= 8
             let pixelSize: CGSize = isSwapped
                 ? CGSize(width: cgImage.height, height: cgImage.width)
                 : CGSize(width: cgImage.width, height: cgImage.height)
-            return Entry(texture: texture, pixelSize: pixelSize, orientation: orientation)
+            return Entry(texture: uploaded.texture, pixelSize: pixelSize, orientation: orientation,
+                         gammaEncoded: uploaded.gammaEncoded, displayP3: uploaded.displayP3)
         }
         inflight[key] = task
 
@@ -183,8 +187,8 @@ final class MTLTextureCache {
 
     /// Drop everything. Called on shoot switch — old shoot's textures
     /// shouldn't outlive the shoot. In-flight uploads are intentionally
-    /// NOT cancelled (MTKTextureLoader doesn't honor Task cancellation
-    /// at a granular level); they'll resolve and clean themselves up.
+    /// NOT cancelled (an upload is one blocking copy); they'll resolve
+    /// and clean themselves up.
     func clear() {
         #if DEBUG
         Log.cache.notice("texture CLEAR ALL: dropped \(self.entries.count, privacy: .public) entries")
@@ -256,71 +260,5 @@ final class MTLTextureCache {
             Log.cache.notice("texture LRU EVICT \(evictedKeys.count, privacy: .public) on insert \(key.entryID, privacy: .public): \(names, privacy: .public)")
         }
         #endif
-    }
-
-    /// MTKTextureLoader fails with "Image decoding failed" on a lot
-    /// of ImageIO-produced HEIF CGImages, AND the
-    /// materialise-into-BGRA8 workaround double-encodes gamma on
-    /// Apple Silicon (image renders too bright). So we just use a
-    /// manual CGContext path: render → texture.replace → mipmap blit.
-    /// Same algorithm the canvas previously used inline as a
-    /// fallback, with correct colours.
-    private nonisolated static func uploadTexture(cgImage: CGImage,
-                                                    loader: MTKTextureLoader,
-                                                    commandQueue: MTLCommandQueue) throws -> MTLTexture
-    {
-        let device = loader.device
-        _ = loader   // silence unused — kept for symmetry / future switch back
-        let width = cgImage.width
-        let height = cgImage.height
-        let bytesPerRow = width * 4
-
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
-            throw TextureError.contextCreationFailed
-        }
-        let bitmapInfo: UInt32 = CGImageAlphaInfo.premultipliedFirst.rawValue
-                               | CGBitmapInfo.byteOrder32Little.rawValue
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ), let dataPtr = context.data else {
-            throw TextureError.contextCreationFailed
-        }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm_srgb,
-            width: width,
-            height: height,
-            mipmapped: true
-        )
-        descriptor.usage = [.shaderRead]
-        descriptor.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: descriptor) else {
-            throw TextureError.textureCreationFailed
-        }
-        texture.replace(
-            region: MTLRegionMake2D(0, 0, width, height),
-            mipmapLevel: 0,
-            withBytes: dataPtr,
-            bytesPerRow: bytesPerRow
-        )
-        if let cmd = commandQueue.makeCommandBuffer(),
-           let blit = cmd.makeBlitCommandEncoder() {
-            blit.generateMipmaps(for: texture)
-            blit.endEncoding()
-            cmd.commit()
-        }
-        return texture
-    }
-
-    enum TextureError: Error {
-        case contextCreationFailed
-        case textureCreationFailed
     }
 }

@@ -44,7 +44,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     /// nil when Metal / the shared renderer can't be created.
     static func make() -> CanvasUIView? {
-        CanvasRenderer(layerPixelFormat: .bgra8Unorm_srgb).map(CanvasUIView.init(renderer:))
+        CanvasRenderer().map(CanvasUIView.init(renderer:))
     }
 
     private init(renderer: CanvasRenderer) {
@@ -52,8 +52,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
         super.init(frame: .zero)
         // Same layer setup as the Mac canvas (ImageCanvasNSView).
         metalLayer.device = renderer.device
-        metalLayer.pixelFormat = .bgra8Unorm_srgb
-        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metalLayer.pixelFormat = CanvasRenderer.layerPixelFormat
+        metalLayer.colorspace = CanvasRenderer.layerColorSpace
         metalLayer.framebufferOnly = true
         backgroundColor = .black
         isMultipleTouchEnabled = true

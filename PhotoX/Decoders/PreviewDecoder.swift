@@ -5,10 +5,15 @@ import UniformTypeIdentifiers
 
 /// Decodes the entry's preview file (HIF / HEIF / HEIC / JPG / JPEG)
 /// via ImageIO. Was `HEIFDecoder` historically; renamed once JPG
-/// joined HIF as a peer preview format. The ImageIO call
-/// (`CGImageSourceCreateWithData` → `CGImageSourceCreateImageAtIndex`)
-/// is format-agnostic, so the impl didn't change — only the name and
-/// the bytes-cache type it composes with.
+/// joined HIF as a peer preview format.
+///
+/// HEIF goes through `CGImageSourceCreateThumbnailAtIndex` at full size.
+/// For an A1 II HIF that returns the same pixels as
+/// `CGImageSourceCreateImageAtIndex`, but in one contiguous buffer that
+/// reads ~3× faster than the tile-assembling image `ImageAtIndex` returns
+/// (8640 px is wider than one HEVC frame), measured on an iPhone and a Mac.
+/// JPG stays on `ImageAtIndex`: there the thumbnail call was slower and
+/// not pixel-identical.
 final class PreviewDecoder: ImageDecoder {
     /// Optional shared bytes cache. When present, the decoder serves
     /// repeat reads of the same preview file from RAM instead of
@@ -78,8 +83,8 @@ final class PreviewDecoder: ImageDecoder {
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceShouldAllowFloat: true
         ]
-        guard let rawCGImage = CGImageSourceCreateImageAtIndex(source, 0,
-                                                               imageOptions as CFDictionary) else {
+        guard let rawCGImage = fullSizeHEIF(source, imageOptions)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, imageOptions as CFDictionary) else {
             throw DecodeError.imageCreationFailed(sourceURL)
         }
 
@@ -98,5 +103,27 @@ final class PreviewDecoder: ImageDecoder {
             decodeMS: decodeMS,
             colorSpaceName: colorSpaceName
         )
+    }
+
+    /// A HEIF's primary image through the thumbnail API at full size, or nil
+    /// (not HEIF, or the result isn't the full image) so the caller uses
+    /// `ImageAtIndex`. Orientation stays unapplied: the canvas rotates.
+    private static func fullSizeHEIF(_ source: CGImageSource, _ imageOptions: [CFString: Any]) -> CGImage? {
+        guard let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }),
+              type.conforms(to: .heif) || type.conforms(to: .heic),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        var options = imageOptions
+        options[kCGImageSourceCreateThumbnailFromImageAlways] = true
+        options[kCGImageSourceThumbnailMaxPixelSize] = max(width, height)
+        options[kCGImageSourceCreateThumbnailWithTransform] = false
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        guard image.width == width, image.height == height else {
+            // The full decode is repeated by the caller: worth knowing.
+            Log.decode.warning("full-size HEIF thumbnail came back \(image.width)x\(image.height), expected \(width)x\(height); decoding again")
+            return nil
+        }
+        return image
     }
 }

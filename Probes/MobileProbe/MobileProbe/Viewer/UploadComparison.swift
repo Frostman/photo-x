@@ -5,29 +5,32 @@ import Metal
 
 /// Which way of getting a HIF or JPG onto the GPU is cheapest, and do they
 /// all give the same pixels? Measurement only; nothing here feeds the
-/// viewer, and the shared texture cache is untouched.
+/// viewer, and the shared texture cache is untouched. "current" is the old
+/// canvas path (`ImageAtIndex` + 8-bit redraw), kept as the reference; the
+/// viewer now decodes HIF with the thumbnail API and uploads as is
+/// (`PreviewDecoder`, `TextureUpload`).
 ///
 /// The file is read once; every path decodes from those bytes. Round 0 runs
 /// every path once in a fixed order (kept as `firstMs`); rounds 1–3 run them
 /// again, each round in a rotated order, and the median is reported.
 ///
 /// Decodes:
-/// - `imageAtIndex`: the shared `PreviewDecoder`'s call and options.
-/// - `thumbnailAPI`: `CGImageSourceCreateThumbnailAtIndex` at full size. On
-///   HIF it returns an image backed by one contiguous surface, which reads
-///   much faster than `imageAtIndex`'s tile-assembling provider.
+/// - `imageAtIndex`: `CGImageSourceCreateImageAtIndex`, the shared
+///   `PreviewDecoder`'s call before 0.428 (and still its JPG call).
+/// - `thumbnailAPI`: `CGImageSourceCreateThumbnailAtIndex` at full size, the
+///   shared decoder's HEIF call now. On HIF it returns an image backed by one
+///   contiguous surface, which reads much faster than `imageAtIndex`'s
+///   tile-assembling provider.
 ///
-/// Uploads (shared storage, like the shared cache, unless noted):
-/// - `redraw8`: the shared canvas uploader: CGContext redraw into 8-bit
-///   BGRA sRGB, copy into `bgra8Unorm_srgb`, optionally generate mipmaps.
+/// Uploads (shared storage unless noted):
+/// - `redraw8`: CGContext redraw into 8-bit BGRA sRGB, copy into
+///   `bgra8Unorm_srgb`, optionally generate mipmaps (the old canvas path; the
+///   shared `TextureUpload` still uses it for layouts it can't copy).
 /// - `asIs`: the decoded bytes copied unchanged into the matching Metal
 ///   format (`bgr10a2Unorm` for packed 10-bit, `rgba8Unorm_srgb` /
-///   `bgra8Unorm_srgb` for 8-bit). sRGB images only.
+///   `bgra8Unorm_srgb` for 8-bit), sRGB images only; like `TextureUpload`.
 /// - `asIsGPUCopy`: the decoded bytes into a Metal buffer, then a GPU blit
 ///   into a private texture, with mipmaps.
-///
-/// The shared canvas samples only mip level 0 today (its sampler has no
-/// `mip_filter`), so the "no mipmaps" rows show what that unused work costs.
 ///
 /// Colour check: each path's pixels, as they would reach the texture, are
 /// compared with `current`'s on a fixed 64×64 grid, in 8-bit levels.
@@ -221,23 +224,20 @@ enum UploadComparison {
         }
     }
 
-    /// How the decoded bytes can go into a texture unchanged, for sRGB
-    /// images only (anything else needs a colour-managed redraw).
+    /// How the decoded bytes can go into a texture unchanged: the shared
+    /// uploader's table (`TextureUpload.layout(for:)`, byte copies only),
+    /// plus XRGB through a swizzle, which only this comparison uses (the
+    /// thumbnail API's JPG layout).
     static func asIs(_ image: CGImage) -> AsIs? {
-        guard image.colorSpace?.name == CGColorSpace.sRGB, image.bitsPerPixel == 32,
-              !image.bitmapInfo.contains(.floatComponents) else { return nil }
-        switch (image.bitsPerComponent, image.alphaInfo, image.byteOrderInfo) {
-        case (10, .noneSkipFirst, .order32Little):
-            return AsIs(format: .bgr10a2Unorm)
-        case (8, .noneSkipLast, .orderDefault), (8, .noneSkipLast, .order32Big):
-            return AsIs(format: .rgba8Unorm_srgb)
-        case (8, .noneSkipFirst, .order32Little):
-            return AsIs(format: .bgra8Unorm_srgb)
-        case (8, .noneSkipFirst, .orderDefault), (8, .noneSkipFirst, .order32Big):
-            return AsIs(format: .rgba8Unorm_srgb, xrgb: true)
-        default:
-            return nil
+        if let layout = TextureUpload.layout(for: image) {
+            // sRGB byte copies only: the colour reference is an sRGB redraw.
+            return layout.from16Bit || layout.displayP3 ? nil : AsIs(format: layout.format)
         }
+        guard image.colorSpace?.name == CGColorSpace.sRGB, image.bitsPerPixel == 32,
+              !image.bitmapInfo.contains(.floatComponents), image.bitsPerComponent == 8,
+              image.alphaInfo == .noneSkipFirst,
+              image.byteOrderInfo == .orderDefault || image.byteOrderInfo == .order32Big else { return nil }
+        return AsIs(format: .rgba8Unorm_srgb, xrgb: true)
     }
 
     private static func descriptor(_ a: AsIs, tw: Int, th: Int, mipmaps: Bool) -> MTLTextureDescriptor {
@@ -288,16 +288,10 @@ enum UploadComparison {
         return cmd.status == .completed
     }
 
-    /// The canvas uploader's redraw: 8-bit BGRA, premultiplied first, little endian, sRGB.
+    /// The canvas uploader's redraw (`TextureUpload.redrawBGRA8`), copied out.
     private static func bitmap8bit(_ image: CGImage) -> Data? {
-        let w = image.width, h = image.height
-        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
-              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: srgb,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-                                      | CGBitmapInfo.byteOrder32Little.rawValue),
-              let base = ctx.data else { return nil }
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return Data(bytes: base, count: w * h * 4)
+        guard let ctx = TextureUpload.redrawBGRA8(image), let base = ctx.data else { return nil }
+        return Data(bytes: base, count: ctx.bytesPerRow * image.height)
     }
 
     // MARK: - Colour check

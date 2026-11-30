@@ -1,6 +1,5 @@
 import CoreGraphics
 import Metal
-import MetalKit
 import QuartzCore
 
 @MainActor
@@ -24,6 +23,10 @@ final class CanvasRenderer {
     /// only inside `quadVertices` to emit the right UV mapping —
     /// the shader itself is orientation-agnostic.
     private var imageOrientation: Int = 1
+    /// The bound texture holds sRGB-encoded values the shader must linearise.
+    private var imageGammaEncoded = false
+    /// The bound texture is in Display P3; otherwise sRGB.
+    private var imageDisplayP3 = false
     private var viewport: CanvasViewport = .identity
     private var showClipping: Bool = false
     private var showPeaking: Bool = false
@@ -70,9 +73,28 @@ final class CanvasRenderer {
         var showClipping: Int32
         var showPeaking: Int32
         var peakingThreshold: Float
+        var linearize: Int32
+        var sourceP3: Int32
     }
 
-    init?(layerPixelFormat: MTLPixelFormat) {
+    /// The canvas layer's format and colour space: 10-bit Display P3. There's
+    /// no 10-bit `_srgb` layer format, so the fragment shader converts to P3
+    /// and applies the sRGB curve itself. Both canvas views configure their
+    /// `CAMetalLayer` with these.
+    static let layerPixelFormat: MTLPixelFormat = .bgr10a2Unorm
+    static let layerColorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+
+    /// Dark grey around the image: linear sRGB (0.08, 0.08, 0.09), encoded for
+    /// the layer without the gamut conversion. Near-neutral, so the sRGB → P3
+    /// shift is far below a 10-bit step.
+    private static let clearColor = MTLClearColor(red: encode(0.08), green: encode(0.08), blue: encode(0.09), alpha: 1)
+
+    /// sRGB transfer function, linear → encoded.
+    private static func encode(_ v: Double) -> Double {
+        v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055
+    }
+
+    init?() {
         // Pull the device from the shared texture cache so both layers
         // operate on the same MTLDevice (mandatory: textures from one
         // device can't be sampled by another).
@@ -90,7 +112,7 @@ final class CanvasRenderer {
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = vertexFn
         descriptor.fragmentFunction = fragmentFn
-        descriptor.colorAttachments[0].pixelFormat = layerPixelFormat
+        descriptor.colorAttachments[0].pixelFormat = Self.layerPixelFormat
         descriptor.colorAttachments[0].isBlendingEnabled = false
 
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor) else {
@@ -144,6 +166,8 @@ final class CanvasRenderer {
             baseTexture = cached.texture
             imagePixelSize = cached.pixelSize
             imageOrientation = cached.orientation
+            imageGammaEncoded = cached.gammaEncoded
+            imageDisplayP3 = cached.displayP3
             PerfTracker.mark("CanvasRenderer.setImage done (cache hit)")
             onTextureReady?(token, cached.pixelSize)
             return
@@ -175,23 +199,20 @@ final class CanvasRenderer {
                                               key: req.key,
                                               orientation: req.orientation)
             } catch {
-                // Fall back to a manual CGContext + replace upload. The
-                // result isn't inserted into the cache (the cache's
-                // own error path already returned nil), so a repeat
-                // visit will retry — acceptable for the rare CGImage
-                // format MTKTextureLoader rejects.
-                Log.canvas.error("MTLTextureCache.warm failed (\(String(describing: error), privacy: .public)); falling back to manual upload")
-                let device = cache.device
-                let texture = Self.manualUpload(cgImage: req.cgImage,
-                                                 device: device,
-                                                 commandQueue: queue)
+                // Fall back to the plain 8-bit redraw without mipmaps
+                // (level 0 only; the step most likely to have failed is
+                // skipped). The result isn't inserted into the cache, so
+                // a repeat visit will retry the cache's own path.
+                Log.canvas.error("MTLTextureCache.warm failed (\(String(describing: error), privacy: .public)); falling back to the redraw upload")
+                let uploaded = try? TextureUpload.makeTexture(req.cgImage, device: cache.device, queue: queue,
+                                                              allowDirect: false, mipmaps: false)
                 let isSwapped = req.orientation >= 5 && req.orientation <= 8
                 let pixelSize: CGSize = isSwapped
                     ? CGSize(width: req.cgImage.height, height: req.cgImage.width)
                     : CGSize(width: req.cgImage.width, height: req.cgImage.height)
-                entry = texture.map {
-                    MTLTextureCache.Entry(texture: $0, pixelSize: pixelSize,
-                                          orientation: req.orientation)
+                entry = uploaded.map {
+                    MTLTextureCache.Entry(texture: $0.texture, pixelSize: pixelSize, orientation: req.orientation,
+                                          gammaEncoded: $0.gammaEncoded, displayP3: $0.displayP3)
                 }
             }
 
@@ -221,66 +242,12 @@ final class CanvasRenderer {
                 self.baseTexture = entry.texture
                 self.imagePixelSize = entry.pixelSize
                 self.imageOrientation = entry.orientation
+                self.imageGammaEncoded = entry.gammaEncoded
+                self.imageDisplayP3 = entry.displayP3
                 PerfTracker.mark("CanvasRenderer.setImage done (async)")
                 self.onTextureReady?(req.token, entry.pixelSize)
             }
         }
-    }
-
-    /// Fallback path. Same algorithm as the original synchronous
-    /// `makeTexture` (CGContext rasterise → `replace` into MTLTexture →
-    /// mipmap blit) but runs off the main actor inside the detached
-    /// task that called us. Used only when MTKTextureLoader throws,
-    /// which can happen for unusual CGImage formats.
-    private nonisolated static func manualUpload(cgImage: CGImage,
-                                                  device: MTLDevice,
-                                                  commandQueue: MTLCommandQueue) -> MTLTexture?
-    {
-        let width = cgImage.width
-        let height = cgImage.height
-        let bytesPerRow = width * 4
-
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        let bitmapInfo: UInt32 = CGImageAlphaInfo.premultipliedFirst.rawValue
-                               | CGBitmapInfo.byteOrder32Little.rawValue
-
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ), let dataPtr = context.data else {
-            return nil
-        }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm_srgb,
-            width: width,
-            height: height,
-            mipmapped: true
-        )
-        descriptor.usage = [.shaderRead]
-        descriptor.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-
-        texture.replace(
-            region: MTLRegionMake2D(0, 0, width, height),
-            mipmapLevel: 0,
-            withBytes: dataPtr,
-            bytesPerRow: bytesPerRow
-        )
-
-        if let cmd = commandQueue.makeCommandBuffer(),
-           let blit = cmd.makeBlitCommandEncoder() {
-            blit.generateMipmaps(for: texture)
-            blit.endEncoding()
-            cmd.commit()
-        }
-        return texture
     }
 
     func setViewport(_ viewport: CanvasViewport) {
@@ -310,7 +277,7 @@ final class CanvasRenderer {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
+        pass.colorAttachments[0].clearColor = Self.clearColor
         pass.colorAttachments[0].storeAction = .store
 
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -326,7 +293,9 @@ final class CanvasRenderer {
         var fragmentUniforms = FragmentUniforms(
             showClipping: showClipping ? 1 : 0,
             showPeaking: showPeaking ? 1 : 0,
-            peakingThreshold: peakingThreshold
+            peakingThreshold: peakingThreshold,
+            linearize: imageGammaEncoded ? 1 : 0,
+            sourceP3: imageDisplayP3 ? 1 : 0
         )
         encoder.setFragmentBytes(&fragmentUniforms,
                                   length: MemoryLayout<FragmentUniforms>.stride,
@@ -347,7 +316,7 @@ final class CanvasRenderer {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
+        pass.colorAttachments[0].clearColor = Self.clearColor
         pass.colorAttachments[0].storeAction = .store
         guard let cmd = commandQueue.makeCommandBuffer(),
               let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }

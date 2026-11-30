@@ -5,7 +5,7 @@ import XCTest
 
 /// Tests the LRU + single-flight semantics of `MTLTextureCache`. The
 /// cache is a singleton in production (process-wide), so each test
-/// starts by `clear()`-ing it. Tests use a tiny CGImage so MTKTextureLoader
+/// starts by `clear()`-ing it. Tests use a tiny CGImage so the upload
 /// stays cheap.
 final class MTLTextureCacheTests: XCTestCase {
 
@@ -179,7 +179,7 @@ final class MTLTextureCacheTests: XCTestCase {
         DecodeKey(entryID: id, variant: .preview, decoder: .imageIO)
     }
 
-    /// 4×2 BGRA bitmap — minimal valid CGImage for MTKTextureLoader.
+    /// 4×2 BGRA bitmap — minimal valid CGImage for the uploader.
     private func tinyImage() -> CGImage {
         let width = 4
         let height = 2

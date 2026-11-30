@@ -8,9 +8,10 @@ import Metal
 /// On iOS, the Mac app's `RAWImageIODecoder` (CGImageSource with an empty
 /// RAW dictionary) returns only the ARW's embedded 1616×1080 JPEG, measured
 /// on the iPhone Duo in M2. `CIRAWFilter` is iOS's RAW engine; this renders
-/// its output at scale 1.0 into an 8-bit sRGB CGImage, the same format the
-/// shared canvas uploader produces, so the comparison stays like-for-like.
-/// The filter applies EXIF orientation itself, so the result is orientation 1.
+/// its output at scale 1.0 into packed 10-bit Display P3 (`CIFormat.RGB10`),
+/// the HIF's layout, which the shared canvas uploader copies to the GPU
+/// unchanged. The filter applies EXIF orientation itself, so the result is
+/// orientation 1.
 struct RAWCoreImageDecoder: ImageDecoder {
     /// One context for all decodes; intermediates aren't cached.
     static let context = CIContext(options: [.cacheIntermediates: false])
@@ -37,25 +38,27 @@ struct RAWCoreImageDecoder: ImageDecoder {
             throw DecodeError.sourceCreationFailed(url)
         }
         filter.scaleFactor = 1.0
-        guard let output = filter.outputImage, let srgb = CGColorSpace(name: CGColorSpace.sRGB) else {
+        guard let output = filter.outputImage, let p3 = CGColorSpace(name: CGColorSpace.displayP3) else {
             throw DecodeError.imageCreationFailed(url)
         }
-        // Render NOW into our own 8-bit BGRA buffer (the canvas uploader's
-        // format). `createCGImage` defers Core Image's work until the image
-        // is drawn, which hid the RAW processing inside the "upload" timing.
+        // Render NOW into our own buffer. `createCGImage` defers Core Image's
+        // work until the image is drawn, which hid the RAW processing inside
+        // the "upload" timing. RGB10 is one little-endian 32-bit word per
+        // pixel: red in bits 20–29, green 10–19, blue 0–9 (checked on a Mac).
         let extent = output.extent.integral
         let w = Int(extent.width), h = Int(extent.height), rowBytes = w * 4
         guard w > 0, h > 0 else { throw DecodeError.imageCreationFailed(url) }
         var pixels = Data(count: rowBytes * h)
         pixels.withUnsafeMutableBytes { raw in
             context.render(output, toBitmap: raw.baseAddress!, rowBytes: rowBytes, bounds: extent,
-                           format: .BGRA8, colorSpace: srgb)
+                           format: .RGB10, colorSpace: p3)
         }
         guard let provider = CGDataProvider(data: pixels as CFData),
-              let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
-                               space: srgb,
-                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
-                                   | CGBitmapInfo.byteOrder32Little.rawValue),
+              let cg = CGImage(width: w, height: h, bitsPerComponent: 10, bitsPerPixel: 32, bytesPerRow: rowBytes,
+                               space: p3,
+                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue
+                                   | CGBitmapInfo.byteOrder32Little.rawValue
+                                   | CGImagePixelFormatInfo.RGB101010.rawValue),
                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else {
             throw DecodeError.imageCreationFailed(url)

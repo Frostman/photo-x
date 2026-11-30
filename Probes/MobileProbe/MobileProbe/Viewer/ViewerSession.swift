@@ -550,7 +550,7 @@ final class ViewerSession {
     /// 8192 px limit, which aborts in Metal's texture validation. Scale
     /// down just enough so the viewer still runs there; real devices
     /// always get the full image. Flagged in the report.
-    private nonisolated static func fitForGPU(_ image: CGImage) -> (CGImage, Bool) {
+    nonisolated static func fitForGPU(_ image: CGImage) -> (CGImage, Bool) {
         let side = max(image.width, image.height)
         guard side > maxTextureSide else { return (image, false) }
         let scale = Double(maxTextureSide) / Double(side)
@@ -670,37 +670,19 @@ final class ViewerSession {
         }
     }
 
-    /// The shared canvas uploader's algorithm (MTLTextureCache.uploadTexture):
-    /// draw into an 8-bit sRGB BGRA context, copy into a mipmapped texture,
-    /// generate mipmaps. Used to time "decode then upload" without touching
-    /// the shared cache. The texture is discarded.
+    /// The shared canvas uploader (`TextureUpload.makeTexture`, as
+    /// `MTLTextureCache` calls it, mipmaps included). Used to time "decode
+    /// then upload" without touching the shared cache. The texture is
+    /// discarded.
     private nonisolated static func uploadLikeCanvas(_ image: CGImage) -> Bool {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
-              let (w, h, data) = bitmap8bit(image) else { return false }
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: w, height: h, mipmapped: true)
-        d.usage = [.shaderRead]
-        d.storageMode = .shared
-        guard let t = device.makeTexture(descriptor: d) else { return false }
-        data.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
-                                         withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
-        guard let cmd = queue.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() else { return false }
-        blit.generateMipmaps(for: t)
-        blit.endEncoding()
-        cmd.commit()
-        cmd.waitUntilCompleted()
-        return cmd.status == .completed
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return false }
+        return (try? TextureUpload.makeTexture(image, device: device, queue: queue)) != nil
     }
 
-    /// The canvas uploader's format: 8-bit BGRA, sRGB.
+    /// The redraw's 8-bit BGRA sRGB pixels (`TextureUpload.redrawBGRA8`).
     private nonisolated static func bitmap8bit(_ image: CGImage) -> (Int, Int, Data)? {
-        let w = image.width, h = image.height
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-                                      | CGBitmapInfo.byteOrder32Little.rawValue),
-              let base = ctx.data else { return nil }
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return (w, h, Data(bytes: base, count: w * h * 4))
+        guard let ctx = TextureUpload.redrawBGRA8(image), let base = ctx.data else { return nil }
+        return (image.width, image.height, Data(bytes: base, count: ctx.bytesPerRow * image.height))
     }
 
     // MARK: - Upload comparison

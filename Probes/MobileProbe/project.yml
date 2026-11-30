@@ -72,6 +72,8 @@ targets:
         group: PhotoXShared/Canvas
       - path: ../../PhotoX/Canvas/Shaders.metal
         group: PhotoXShared/Canvas
+      - path: ../../PhotoX/Canvas/TextureUpload.swift
+        group: PhotoXShared/Canvas
       - path: ../../PhotoX/Metadata/TIFFEXIFParser.swift
         group: PhotoXShared/Metadata
       - path: ../../PhotoX/Metadata/ImageIOMetadata.swift

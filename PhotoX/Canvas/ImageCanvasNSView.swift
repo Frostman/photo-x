@@ -50,8 +50,8 @@ final class ImageCanvasNSView: NSView {
 
     override func makeBackingLayer() -> CALayer {
         let metal = CAMetalLayer()
-        metal.pixelFormat = .bgra8Unorm_srgb
-        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metal.pixelFormat = CanvasRenderer.layerPixelFormat
+        metal.colorspace = CanvasRenderer.layerColorSpace
         metal.framebufferOnly = true
         metal.isOpaque = true
         metal.needsDisplayOnBoundsChange = true
@@ -63,7 +63,7 @@ final class ImageCanvasNSView: NSView {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
         if renderer == nil {
-            renderer = CanvasRenderer(layerPixelFormat: metalLayer.pixelFormat)
+            renderer = CanvasRenderer()
             if let renderer {
                 metalLayer.device = renderer.device
                 // Async texture loads call this back on the main actor
