@@ -221,9 +221,13 @@ final class ViewerSession {
         stats.save()
     }
 
-    /// One-way: only the < 1.0 → >= 1.0 crossing while HIF/JPG is showing.
+    /// Auto RAW fires only when zoom goes past 100 %. Double-tap lands on
+    /// exactly 1:1 and stays on HIF/JPG; the margin absorbs float rounding.
+    static let autoSwapAbove: CGFloat = 1.02
+
+    /// One-way: only the crossing above `autoSwapAbove` while HIF/JPG is showing.
     private func maybeAutoSwap(_ previous: CGFloat, _ current: CGFloat) {
-        guard autoSwapToRAW, previous > 0, previous < 1.0, current >= 1.0,
+        guard autoSwapToRAW, previous > 0, previous <= Self.autoSwapAbove, current > Self.autoSwapAbove,
               requestedVariant == .preview, hasRaw, testRunning == nil, !cancel.isSet else { return }
         stats.autoSwaps += 1
         setVariant(.raw)
