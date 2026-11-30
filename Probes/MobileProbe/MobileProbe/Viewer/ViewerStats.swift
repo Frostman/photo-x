@@ -51,8 +51,8 @@ struct ViewerStats: Codable, Sendable {
     /// layouts make the canvas uploader's CPU redraw expensive. Each list
     /// keeps the last `maxSamples`.
     var formats: [String: FormatTimes]?
-    /// HIF step 2 (Tests ▸ HIF upload comparison).
-    var hifUpload: HIFUploadComparison.Result?
+    /// Tests ▸ Upload comparison (HIF or JPG).
+    var uploadComparison: UploadComparison.Result?
     struct FormatTimes: Codable {
         var decodeMs: [Double] = []
         var uploadMs: [Double] = []
@@ -196,7 +196,7 @@ struct ViewerSummary: Codable, Sendable {
     var gridThumbPixels: String?
     var gridThumbFullDecodes: Int?
     var formats: [String: FormatSummary]?
-    var hifUpload: HIFUploadComparison.Result?
+    var uploadComparison: UploadComparison.Result?
     struct FormatSummary: Codable {
         var decodeMs: Stats
         var uploadMs: Stats
@@ -239,7 +239,7 @@ struct ViewerSummary: Codable, Sendable {
         gridThumbMs = s.gridThumbMs.map { Stats($0) }
         gridThumbPixels = s.gridThumbPixels
         gridThumbFullDecodes = s.gridThumbFullDecodes
-        hifUpload = s.hifUpload
+        uploadComparison = s.uploadComparison
         formats = s.formats?.mapValues { FormatSummary(decodeMs: Stats($0.decodeMs), uploadMs: Stats($0.uploadMs)) }
         downscaledForGPULimit = s.downscaledForGPULimit
         footprintPeakMB = s.footprintPeakMB

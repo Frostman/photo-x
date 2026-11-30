@@ -106,16 +106,15 @@ struct ProbeReport: Codable, Sendable {
             if let g = v.gridThumbMs {
                 lines.append("Grid thumbnails \(v.gridThumbPixels ?? "?"): \(p(g)) · full-image fallbacks \(v.gridThumbFullDecodes ?? 0)")
             }
-            if let h = v.hifUpload {
-                func r(_ name: String, _ x: HIFUploadComparison.Row?) -> String {
-                    guard let x else { return "\(name) not run" }
-                    if let e = x.error, x.uploadMs == nil { return "\(name) failed (\(e))" }
-                    let diff = x.maxDiff.map { " Δ\($0)" } ?? ""
-                    return "\(name) [\(x.layout ?? "?")] decode \(x.decodeMs ?? -1) + upload \(x.uploadMs ?? -1) ms (cold \(x.coldMs ?? -1))\(diff)"
+            if let c = v.uploadComparison {
+                func r(_ x: UploadComparison.Row) -> String {
+                    if let e = x.error, x.totalMs == nil { return "\(x.name) failed (\(e))" }
+                    let d = x.decodeMs.map { "\(Int($0.rounded()))" } ?? "?", u = x.uploadMs.map { "\(Int($0.rounded()))" } ?? "?"
+                    let t = x.totalMs.map { "\(Int($0.rounded()))" } ?? "?", f = x.firstMs.map { "\(Int($0.rounded()))" } ?? "?"
+                    return "\(x.name) [\(x.layout ?? "?")] \(d)+\(u)=\(t) ms (first \(f)) +\(x.peakDeltaMB ?? 0) MB\(x.maxDiff.map { " Δ\($0)" } ?? "")"
                 }
-                lines.append("HIF upload \(h.pixels ?? "?")\(h.croppedForGPULimit ? " (cropped to GPU limit, simulator)" : ""): "
-                    + [r("current", h.current), r("10-bit as is", h.native10bit), r("no float", h.noFloat),
-                       r("SDR", h.sdr), r("thumbnail API", h.thumbnailAPI)].joined(separator: " · "))
+                lines.append("Upload comparison \(c.format ?? "?") \(c.pixels ?? "?") (decode+upload, median of \(c.rounds))\(c.croppedForGPULimit ? " (cropped to GPU limit, simulator)" : ""): "
+                    + c.rows.map(r).joined(separator: " · "))
             }
             lines.append("T8 next photo: prefetched \(p(v.navHitMs)) · not prefetched \(p(v.navMissMs)) · RAW switch \(p(v.rawSwapMs)) · prefetch \(p(v.prefetchMs)) · auto-swaps \(v.autoSwaps)")
             lines.append("T9 memory while browsing (150 ms samples): peak \(v.footprintPeakMB ?? -1) MB, last \(v.footprintLastMB ?? -1) MB · min available \(v.availableMinMB ?? -1) MB · warnings \(v.memoryWarnings)")

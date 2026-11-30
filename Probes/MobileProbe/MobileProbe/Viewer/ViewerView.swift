@@ -128,9 +128,7 @@ struct ViewerView: View {
                         .disabled(session.testRunning != nil)
                         .accessibilityIdentifier("viewer.tests")
                         .confirmationDialog("Tests", isPresented: $showingTests, titleVisibility: .hidden) {
-                            if session.isHIF {
-                                Button("HIF upload comparison") { session.runHIFUploadComparison() }
-                            }
+                            Button("Upload comparison (HIF/JPG)") { session.runUploadComparison() }
                             if session.hasRaw {
                                 Button("RAW decoder comparison") { session.runRawComparison() }
                             }

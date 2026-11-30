@@ -703,31 +703,28 @@ final class ViewerSession {
         return (w, h, Data(bytes: base, count: w * h * 4))
     }
 
-    // MARK: - HIF upload comparison
+    // MARK: - Upload comparison
 
-    /// The current photo is a HIF (the comparison only makes sense for HEIF).
-    var isHIF: Bool {
-        ["hif", "heif", "heic"].contains(entry?.previewURL.pathExtension.lowercased() ?? "")
-    }
-
-    /// HIF step 2: times the current HIF through every decode and upload path
-    /// in `HIFUploadComparison` and checks they give the same pixels.
-    func runHIFUploadComparison() {
-        guard testRunning == nil, isHIF, let url = entry?.previewURL, !cancel.isSet, readyForTest() else { return }
-        testRunning = "Comparing HIF uploads…"
+    /// Times the current HIF/JPG through every decode and upload path in
+    /// `UploadComparison` and checks they give the same pixels.
+    func runUploadComparison() {
+        guard testRunning == nil, let url = entry?.previewURL, !cancel.isSet, readyForTest() else { return }
+        testRunning = "Comparing uploads (about 30 s)…"
         let cancel = self.cancel
         let maxSide = Self.maxTextureSide
         track { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                HIFUploadComparison.run(url: url, maxSide: maxSide, cancelled: { cancel.isSet })
+                UploadComparison.run(url: url, maxSide: maxSide, cancelled: { cancel.isSet })
             }.value
             guard let self else { return }
             self.sampleMemory()
-            self.stats.hifUpload = result
+            self.stats.uploadComparison = result
             self.stats.save()
             self.testRunning = nil
-            func t(_ r: HIFUploadComparison.Row?) -> String { r?.uploadMs.map { "\(Int($0)) ms" } ?? "–" }
-            self.message = "HIF upload: current \(t(result.current)) · 10-bit as is \(t(result.native10bit))"
+            let current = result.rows.first?.totalMs
+            let best = result.rows.filter { $0.totalMs != nil }.min { $0.totalMs! < $1.totalMs! }
+            self.message = "Upload comparison (\(result.format ?? "?")): current \(current.map { "\(Int($0)) ms" } ?? "–")"
+                + (best.map { " · fastest: \($0.name) \(Int($0.totalMs!)) ms" } ?? "")
         }
     }
 
