@@ -12,7 +12,10 @@ import Metal
 /// 3. The viewer's own decode + upload path (`PreviewDecoder` /
 ///    `RAWCoreImageDecoder`, then `TextureUpload`) on fixed files: the first
 ///    files of each kind by name.
-/// 4. The upload comparison on the first HIF and the first JPG by name.
+/// 4. RAW A/B: the first RAW files decoded and uploaded as 10-bit P3 (the
+///    viewer) and as 8-bit sRGB (before Stage 1), alternating which goes
+///    first.
+/// 5. The upload comparison on the first HIF and the first JPG by name.
 /// Read-only like everything else; no file names in the result.
 struct QuickBenchmark: Codable, Sendable {
     struct SampleCheck: Codable, Sendable {
@@ -31,6 +34,7 @@ struct QuickBenchmark: Codable, Sendable {
         /// "HIF", "JPG" or "RAW".
         var kind: String
         var files: Int
+        /// Every distinct size, in the order first seen ("8640x5760 / 6000x4000").
         var pixels: String?
         /// How the texture was made (`TextureUpload.Layout.name`, or "redraw").
         var layout: String?
@@ -46,8 +50,18 @@ struct QuickBenchmark: Codable, Sendable {
         var downscaled = false
     }
 
+    /// One RAW render in the A/B: decode (Core Image render) and upload.
+    struct RAWRow: Codable, Sendable {
+        var output: RAWCoreImageDecoder.Output
+        var layout: String?
+        var decodeMs: Stats
+        var uploadMs: Stats
+        var errors = 0
+    }
+
     var sample: SampleCheck?
     var pipeline: [Pipeline] = []
+    var rawComparison: [RAWRow] = []
     var uploadComparisons: [UploadComparison.Result] = []
     var thermalStart: String?
     var thermalEnd: String?
@@ -99,6 +113,7 @@ struct QuickBenchmark: Codable, Sendable {
             guard !files.isEmpty else { continue }
             var row = Pipeline(kind: kind, files: 0, decodeMs: Stats([]), uploadMs: Stats([]))
             var decodes: [Double] = [], uploads: [Double] = []
+            var sizes: [String] = []
             for (i, url) in files.enumerated() {
                 if cancel.isSet { break }
                 progress("Benchmark: \(kind) decode + upload \(i + 1)/\(files.count)…")
@@ -120,7 +135,9 @@ struct QuickBenchmark: Codable, Sendable {
                     continue
                 }
                 row.downscaled = row.downscaled || scaled
-                row.pixels = "\(decoded.cgImage.width)x\(decoded.cgImage.height)"
+                let size = "\(decoded.cgImage.width)x\(decoded.cgImage.height)"
+                if !sizes.contains(size) { sizes.append(size) }
+                row.pixels = sizes.joined(separator: " / ")
                 row.layout = TextureUpload.layout(for: image)?.name ?? "redraw"
                 decodes.append((t1 - t0) * 1000)
                 uploads.append((t2 - t1) * 1000)
@@ -134,7 +151,45 @@ struct QuickBenchmark: Codable, Sendable {
         return out
     }
 
-    /// Step 4: the upload comparison on the first HIF and the first JPG.
+    /// Step 4: each of the first RAW files rendered both ways, alternating
+    /// which output goes first so neither always gets the warmer caches.
+    static func rawComparison(_ urls: [URL], cancel: CancelFlag,
+                              progress: @escaping @Sendable (String) -> Void) async -> [RAWRow] {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return [] }
+        let files = Array(urls.filter { Self.kind(of: $0) == "RAW" }.prefix(pipelineCounts["RAW"] ?? 0))
+        guard !files.isEmpty else { return [] }
+        let outputs = RAWCoreImageDecoder.Output.allCases
+        var decodes: [RAWCoreImageDecoder.Output: [Double]] = [:]
+        var uploads: [RAWCoreImageDecoder.Output: [Double]] = [:]
+        var layouts: [RAWCoreImageDecoder.Output: String] = [:], errors: [RAWCoreImageDecoder.Output: Int] = [:]
+        for (i, url) in files.enumerated() {
+            for output in i.isMultiple(of: 2) ? outputs : outputs.reversed() {
+                if cancel.isSet { break }
+                progress("Benchmark: RAW A/B \(i + 1)/\(files.count)…")
+                let t0 = CFAbsoluteTimeGetCurrent()
+                guard let decoded = try? await RAWCoreImageDecoder(output: output).decode(url: url) else {
+                    errors[output, default: 0] += 1
+                    continue
+                }
+                let t1 = CFAbsoluteTimeGetCurrent()
+                let (image, _) = ViewerSession.fitForGPU(decoded.cgImage)
+                guard (try? TextureUpload.makeTexture(image, device: device, queue: queue)) != nil else {
+                    errors[output, default: 0] += 1
+                    continue
+                }
+                let t2 = CFAbsoluteTimeGetCurrent()
+                layouts[output] = TextureUpload.layout(for: image)?.name ?? "redraw"
+                decodes[output, default: []].append((t1 - t0) * 1000)
+                uploads[output, default: []].append((t2 - t1) * 1000)
+            }
+        }
+        return outputs.map {
+            RAWRow(output: $0, layout: layouts[$0], decodeMs: Stats(decodes[$0] ?? []),
+                   uploadMs: Stats(uploads[$0] ?? []), errors: errors[$0] ?? 0)
+        }
+    }
+
+    /// Step 5: the upload comparison on the first HIF and the first JPG.
     static func comparisons(_ urls: [URL], cancel: CancelFlag,
                             progress: @escaping @Sendable (String) -> Void) -> [UploadComparison.Result] {
         var out: [UploadComparison.Result] = []
@@ -155,6 +210,14 @@ struct QuickBenchmark: Codable, Sendable {
         lines.append("Benchmark · \(s) · \(seconds) s · thermal \(thermalStart ?? "?") → \(thermalEnd ?? "?")\(cancelled ? " · STOPPED early" : "")\(interrupted ? " · INTERRUPTED: app left the foreground, timings unreliable" : "")")
         for p in pipeline {
             lines.append("Bench \(p.kind) ×\(p.files) \(p.pixels ?? "?") [\(p.layout ?? "?")]: decode p50 \(p.decodeMs.p50) p95 \(p.decodeMs.p95) ms · upload p50 \(p.uploadMs.p50) p95 \(p.uploadMs.p95) ms · first \(p.firstMs.map { "\($0)" } ?? "?") ms\(p.errors > 0 ? " · \(p.errors) errors" : "")\(p.downscaled ? " · downscaled (simulator)" : "")")
+        }
+        if !rawComparison.isEmpty {
+            let rows = rawComparison.map { r in
+                let total = ((r.decodeMs.p50 + r.uploadMs.p50) * 100).rounded() / 100
+                return "\(r.output.rawValue) [\(r.layout ?? "?")] \(r.decodeMs.p50)+\(r.uploadMs.p50)=\(total) ms (n=\(r.decodeMs.n))"
+                    + (r.errors > 0 ? " · \(r.errors) errors" : "")
+            }
+            lines.append("Bench RAW A/B (decode+upload p50): " + rows.joined(separator: " · "))
         }
         for c in uploadComparisons { lines.append("Bench " + c.summaryLine) }
         return lines

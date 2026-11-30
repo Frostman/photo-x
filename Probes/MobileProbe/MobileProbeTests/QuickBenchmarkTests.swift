@@ -30,5 +30,13 @@ final class QuickBenchmarkTests: XCTestCase {
             XCTAssertEqual(row.files, min(QuickBenchmark.pipelineCounts[row.kind] ?? 0,
                                           urls.filter { QuickBenchmark.kind(of: $0) == row.kind }.count), row.kind)
         }
+
+        let raw = await QuickBenchmark.rawComparison(urls, cancel: CancelFlag(), progress: { _ in })
+        XCTAssertEqual(raw.map(\.output), [.rgb10P3, .bgra8SRGB])
+        for row in raw {
+            print("QUICK-BENCH RAW A/B \(row.output.rawValue) [\(row.layout ?? "?")] decode \(row.decodeMs.p50) upload \(row.uploadMs.p50)")
+            XCTAssertEqual(row.errors, 0, row.output.rawValue)
+            XCTAssertEqual(row.decodeMs.n, rows.first { $0.kind == "RAW" }?.files, row.output.rawValue)
+        }
     }
 }

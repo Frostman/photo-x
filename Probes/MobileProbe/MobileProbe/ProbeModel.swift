@@ -339,6 +339,11 @@ final class ProbeModel {
                 }.value
             }
             if !cancel.isSet {
+                bench.rawComparison = await Task.detached(priority: .userInitiated) {
+                    await QuickBenchmark.rawComparison(urls, cancel: cancel, progress: say)
+                }.value
+            }
+            if !cancel.isSet {
                 bench.uploadComparisons = await Task.detached(priority: .userInitiated) {
                     QuickBenchmark.comparisons(urls, cancel: cancel, progress: say)
                 }.value
