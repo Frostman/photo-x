@@ -27,14 +27,20 @@ final class ViewerLayoutTests: XCTestCase {
 
         // A photo, then back to the grid.
         second.tap()
-        XCTAssertTrue(app.staticTexts["viewer.counter"].waitForExistence(timeout: 15))
-        XCTAssertEqual(app.staticTexts["viewer.counter"].label, "2 / \(app.staticTexts["viewer.counter"].label.split(separator: "/").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? "")")
+        // The single-photo screen is hidden from accessibility under the grid,
+        // so these only exist once the grid is gone.
+        let counter = app.staticTexts["viewer.counter"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 15), "photo screen never appeared")
+        XCTAssertTrue(counter.label.hasPrefix("2 / "), "opened the wrong photo: \(counter.label)")
+        XCTAssertFalse(app.buttons["grid.cell.1"].exists, "grid still showing over the photo")
         sleep(3)   // decode
         shoot("photo", app)
 
         app.buttons["viewer.grid"].tap()
         XCTAssertTrue(app.buttons["grid.cell.1"].waitForExistence(timeout: 5), "Grid button didn't return to the grid")
+        XCTAssertFalse(counter.exists, "photo screen still reachable under the grid")
         app.buttons["viewer.done"].tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 15), "Done didn't close the viewer")
         XCUIDevice.shared.orientation = .portrait
     }
 

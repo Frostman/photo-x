@@ -31,10 +31,18 @@ final class GridThumbnails {
     private let onLoaded: (Loaded) -> Void
 
     private var cache: [String: CGImage] = [:]
+    /// Least recently used first.
     private var cacheOrder: [String] = []
+    /// Photos whose thumbnail failed: not retried every time the cell reappears.
+    private var failed: Set<String> = []
     private var pending: [(key: String, url: URL)] = []
-    private var waiters: [String: [CheckedContinuation<CGImage?, Never>]] = [:]
+    /// Per photo, each waiting cell with its own id, so one cell going away
+    /// doesn't answer another cell showing the same photo.
+    private var waiters: [String: [(id: UUID, c: CheckedContinuation<CGImage?, Never>)]] = [:]
     private var running = 0
+
+    /// A thumbnail load is reading the drive right now.
+    var isBusy: Bool { running > 0 }
 
     init(cancel: CancelFlag,
          track: @escaping (@escaping @MainActor () async -> Void) -> Void,
@@ -44,32 +52,49 @@ final class GridThumbnails {
         self.onLoaded = onLoaded
     }
 
-    func cached(_ entry: PhotoEntry) -> CGImage? { cache[entry.commonPath] }
+    func cached(_ entry: PhotoEntry) -> CGImage? {
+        let key = entry.commonPath
+        guard let hit = cache[key] else { return nil }
+        touch(key)
+        return hit
+    }
+
+    private func touch(_ key: String) {
+        if let i = cacheOrder.lastIndex(of: key) { cacheOrder.remove(at: i) }
+        cacheOrder.append(key)
+    }
 
     /// The thumbnail, loading it if needed. Returns nil if the cell went away
     /// before the load started, the viewer is closing, or every path failed.
     func image(for entry: PhotoEntry) async -> CGImage? {
         let key = entry.commonPath
-        if let hit = cache[key] { return hit }
-        guard !cancel.isSet else { return nil }
+        if let hit = cached(entry) { return hit }
+        guard !cancel.isSet, !failed.contains(key) else { return nil }
+        let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { c in
                 if waiters[key] == nil {
                     pending.append((key, entry.previewURL))
                 }
-                waiters[key, default: []].append(c)
+                waiters[key, default: []].append((id, c))
                 pump()
             }
         } onCancel: {
-            Task { @MainActor [weak self] in self?.drop(key) }
+            Task { @MainActor [weak self] in self?.drop(id, key) }
         }
     }
 
-    /// The cell went away: if its load hasn't started, remove it and answer nil.
-    private func drop(_ key: String) {
-        guard let i = pending.firstIndex(where: { $0.key == key }) else { return }
-        pending.remove(at: i)
-        for c in waiters.removeValue(forKey: key) ?? [] { c.resume(returning: nil) }
+    /// One cell went away: answer it nil. If no other cell waits for that
+    /// photo and its load hasn't started, take it off the queue.
+    private func drop(_ id: UUID, _ key: String) {
+        guard var list = waiters[key], let i = list.firstIndex(where: { $0.id == id }) else { return }
+        list.remove(at: i).c.resume(returning: nil)
+        if list.isEmpty {
+            waiters[key] = nil
+            pending.removeAll { $0.key == key }
+        } else {
+            waiters[key] = list
+        }
     }
 
     private func pump() {
@@ -87,7 +112,7 @@ final class GridThumbnails {
         }
         // Closing: answer everyone still waiting.
         if cancel.isSet {
-            for (key, _) in pending { for c in waiters.removeValue(forKey: key) ?? [] { c.resume(returning: nil) } }
+            for (key, _) in pending { for w in waiters.removeValue(forKey: key) ?? [] { w.c.resume(returning: nil) } }
             pending.removeAll()
         }
     }
@@ -96,13 +121,15 @@ final class GridThumbnails {
         running -= 1
         if let image = loaded.image {
             cache[key] = image
-            cacheOrder.append(key)
+            touch(key)
             if cacheOrder.count > Self.cacheLimit {
                 cache[cacheOrder.removeFirst()] = nil
             }
+        } else {
+            failed.insert(key)
         }
         onLoaded(loaded)
-        for c in waiters.removeValue(forKey: key) ?? [] { c.resume(returning: loaded.image) }
+        for w in waiters.removeValue(forKey: key) ?? [] { w.c.resume(returning: loaded.image) }
         pump()
     }
 }

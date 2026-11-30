@@ -80,7 +80,8 @@ final class FolderStore {
     private(set) var folders: [SavedFolder] = []
     private(set) var checks: [ReopenCheck] = []
 
-    private let url: URL = {
+    /// The saved-folder list in Application Support (never the picked folder).
+    private let storeURL: URL = {
         let dir = URL.applicationSupportDirectory.appending(path: "PhotoXProbe", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appending(path: "folders.json")
@@ -93,20 +94,20 @@ final class FolderStore {
     }
 
     init() {
-        guard let data = try? Data(contentsOf: url) else { return }
+        guard let data = try? Data(contentsOf: storeURL) else { return }
         if let s = try? JSONDecoder().decode(Stored.self, from: data) {
             folders = s.folders
             checks = s.checks
         } else {
             // A newer/older schema: keep the old data for inspection rather
             // than silently dropping saved folders and reboot-persistence data.
-            try? data.write(to: url.deletingPathExtension().appendingPathExtension("unreadable.json"))
+            try? data.write(to: storeURL.deletingPathExtension().appendingPathExtension("unreadable.json"))
         }
     }
 
     private func save() {
         let data = try? JSONEncoder().encode(Stored(folders: folders, checks: checks))
-        try? data?.write(to: url, options: .atomic)
+        try? data?.write(to: storeURL, options: .atomic)
     }
 
     /// Adds a folder from the picker. The caller holds security-scoped

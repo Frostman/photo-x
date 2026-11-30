@@ -15,7 +15,10 @@ struct ViewerView: View {
     /// Space kept clear at the bottom for the HIF/JPG | RAW bar.
     private static let bottomBarReserve: CGFloat = 72
 
-    private var cullingEnabled: Bool { !closing && session.testRunning == nil && session.entry != nil }
+    private var cullingEnabled: Bool { !closing && !session.showingGrid && session.testRunning == nil && session.entry != nil }
+    /// While the next photo decodes, the previous one is still on screen:
+    /// don't let a quick tap rate a photo the user hasn't seen yet.
+    private var cullingReady: Bool { cullingEnabled && !session.loading }
 
     var body: some View {
         ZStack {
@@ -39,7 +42,7 @@ struct ViewerView: View {
                 .padding(.bottom, Self.bottomBarReserve)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
-            .disabled(!cullingEnabled)
+            .disabled(!cullingReady)
             .opacity(cullingEnabled ? 1 : 0.4)
 
             if let flash = culling.flash { CullFlash(text: flash) }
@@ -50,7 +53,7 @@ struct ViewerView: View {
                         Label("Grid", systemImage: "square.grid.3x2")
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(closing || session.testRunning != nil)
+                    .disabled(closing)
                     .accessibilityIdentifier("viewer.grid")
                     Spacer()
                     if let badge = cullBadge {
@@ -119,6 +122,9 @@ struct ViewerView: View {
             }
             .padding()
         }
+        // Under the grid, the single-photo screen is out of reach for
+        // VoiceOver and keyboard focus too, not just covered.
+        .accessibilityHidden(session.showingGrid)
         .overlay {
             if session.showingGrid {
                 PhotoGridView(session: session, culling: culling, closing: closing) {

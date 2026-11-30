@@ -1,16 +1,19 @@
+import Darwin
 import XCTest
 @testable import PhotoXProbe
 
 /// The probe must never write in the folder it opens (CLAUDE.md invariant 5).
 ///
 /// 1. A source scan: every probe file and every shared PhotoX file the probe
-///    compiles is checked for file-writing APIs. Each hit must be on the
-///    allowlist below; all of those write inside the app's own container.
-///    A new write anywhere fails this test until it's reviewed and listed.
-/// 2. A behaviour check: every read path the probe has (the test runner, the
-///    HIF/JPG and RAW decoders, grid thumbnails, XMP reading) runs over the
-///    local `sample/` folder, and the folder must be byte-for-byte the same
-///    listing afterwards: same names, sizes and modification dates, no new files.
+///    compiles is checked for file-writing APIs. Each hit must be one of the
+///    allowlisted lines below, matched in full and exactly once; all of them
+///    write inside the app's own container. A new write anywhere fails this
+///    test until it's reviewed and listed.
+/// 2. A behaviour check: the probe's read paths (the test runner, the HIF/JPG
+///    and both RAW decoders, the direct-to-GPU RAW render, grid thumbnails,
+///    XMP reading) run over the local `sample/` folder. Afterwards every file
+///    and folder in it must have the same name, size, modification date,
+///    permissions and extended attributes, and nothing may appear or vanish.
 final class ReadOnlyGuardTests: XCTestCase {
     private static let repo = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()   // MobileProbeTests
@@ -20,66 +23,112 @@ final class ReadOnlyGuardTests: XCTestCase {
     private static let probe = repo.appending(path: "Probes/MobileProbe")
     private static let sample = repo.appending(path: "sample")
 
-    /// APIs that create, change or delete files.
+    /// APIs that create, change or delete files or their attributes.
     private static let writeAPI = try! NSRegularExpression(pattern: [
-        #"write\(to"#, #"\.write\("#, "createFile", "createDirectory", "removeItem", "moveItem",
-        "copyItem", "trashItem", "replaceItem", "setAttributes", "setResourceValue",
-        #"FileHandle\((forWriting|forUpdating)"#, "O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC",
-        #"fopen\("#, #"unlink\("#, #"rename\("#, #"mkdir\("#, "ftruncate", "NSFileCoordinator",
-        "UIDocument", "XMPSidecarWriter", "XMPWriteCoordinator", "CGImageDestination",
+        // Foundation
+        #"write\(to"#, #"\.write\("#, #"write[A-Za-z]*Representation"#, "writePropertyList", "writeJSONObject",
+        "createFile", "createDirectory", "removeItem", "moveItem", "copyItem", "linkItem", "trashItem",
+        "replaceItem", "createSymbolicLink", "setAttributes", "setResourceValue", "itemReplacementDirectory",
+        #"FileHandle\((forWriting|forUpdating)"#, "OutputStream", "NSFileCoordinator", "UIDocument",
+        // POSIX / Darwin
+        "O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND", #"\bopen\("#, #"\bopenat\("#, #"\bcreat\("#,
+        #"\bfopen\("#, #"\bp?write\("#, #"\bunlink(at)?\("#, #"\brename(at)?\("#, #"\bmkdir(at)?\("#,
+        #"\bf?truncate\("#, #"\bf?setxattr\("#, #"\bremovexattr\("#, #"\butimes\("#, #"\bf?chmod\("#,
+        #"\bf?chown\("#, #"\bcopyfile\("#, #"\bclonefile\("#, #"\bsymlink\("#, #"\blink\("#,
+        // Image I/O, Core Graphics, PhotoX writers
+        "CGImageDestination", "CGDataConsumer", "XMPSidecarWriter", "XMPWriteCoordinator",
     ].joined(separator: "|"))
 
-    /// (file name, text on the line). Every entry writes into the app's own
-    /// container: Application Support/PhotoXProbe or Documents/Reports.
-    private static let allowed: [(file: String, text: String)] = [
-        ("FolderStore.swift", "FileManager.default.createDirectory(at: dir"),          // Application Support/PhotoXProbe
-        ("FolderStore.swift", #"appendingPathExtension("unreadable.json")"#),          // backup of folders.json
-        ("FolderStore.swift", "try? data?.write(to: url, options: .atomic)"),          // folders.json
-        ("ViewerStats.swift", "createDirectory(at: Self.url.deletingLastPathComponent()"), // viewer-session.json's folder
-        ("ViewerStats.swift", "enc.encode(copy).write(to: Self.url"),                  // viewer-session.json
-        ("ProbeReport.swift", "FileManager.default.createDirectory(at: dir"),          // Documents/Reports
-        ("ProbeReport.swift", "report.pasteText.write(to: url"),                       // Documents/Reports/probe-….txt
-        ("ReadOnlyGuardTests.swift", ""),                                              // this file names the APIs
+    /// Allowed write lines: (file name, the whole trimmed line, the line
+    /// before it must contain this, or "" for no check). Each must occur
+    /// exactly once. All of them write into the app's own container.
+    private static let allowed: [(file: String, line: String, previous: String)] = [
+        // Application Support/PhotoXProbe/folders.json (+ a backup if it can't be read)
+        ("FolderStore.swift", "try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)",
+         "URL.applicationSupportDirectory"),
+        ("FolderStore.swift", #"try? data.write(to: storeURL.deletingPathExtension().appendingPathExtension("unreadable.json"))"#, ""),
+        ("FolderStore.swift", "try? data?.write(to: storeURL, options: .atomic)", ""),
+        // Application Support/PhotoXProbe/viewer-session.json
+        ("ViewerStats.swift", "try? FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)", ""),
+        ("ViewerStats.swift", "try? enc.encode(copy).write(to: Self.url, options: .atomic)", ""),
+        // Documents/Reports/probe-….txt
+        ("ProbeReport.swift", "try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)",
+         "URL.documentsDirectory"),
+        ("ProbeReport.swift", "try report.pasteText.write(to: url, atomically: true, encoding: .utf8)", ""),
+    ]
+    /// Where those files live; checked so an allowed line can't be pointed elsewhere.
+    private static let containerChecks: [(file: String, text: String)] = [
+        ("FolderStore.swift", #"URL.applicationSupportDirectory.appending(path: "PhotoXProbe""#),
+        ("ViewerStats.swift", #"URL.applicationSupportDirectory.appending(path: "PhotoXProbe/viewer-session.json")"#),
+        ("ProbeReport.swift", #"URL.documentsDirectory.appending(path: "Reports""#),
     ]
 
     func testSourcesWriteOnlyInsideTheAppContainer() throws {
         let files = try Self.auditedSources()
         XCTAssertGreaterThan(files.count, 40, "source list looks wrong: \(files.count) files")
         var unexpected: [String] = []
-        for file in files {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            for (n, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-                let s = String(line)
-                if s.trimmingCharacters(in: .whitespaces).hasPrefix("//") { continue }
-                guard Self.writeAPI.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil else { continue }
-                let name = file.lastPathComponent
-                if !Self.allowed.contains(where: { $0.file == name && ($0.text.isEmpty || s.contains($0.text)) }) {
-                    unexpected.append("\(name):\(n + 1): \(s.trimmingCharacters(in: .whitespaces))")
+        var seen = Array(repeating: 0, count: Self.allowed.count)
+        for file in files where file.lastPathComponent != "ReadOnlyGuardTests.swift" {
+            let name = file.lastPathComponent
+            let lines = try String(contentsOf: file, encoding: .utf8)
+                .split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            for (n, line) in lines.enumerated() {
+                if line.hasPrefix("//") || line.hasPrefix("///") { continue }
+                // `open(path, O_RDONLY)` is a read: drop that call before checking the rest of the line.
+                let checked = line.contains(", O_RDONLY)") ? line.replacingOccurrences(of: "open(", with: "") : line
+                guard Self.writeAPI.firstMatch(in: checked, range: NSRange(checked.startIndex..., in: checked)) != nil else { continue }
+                let previous = n > 0 ? lines[n - 1] : ""
+                if let i = Self.allowed.firstIndex(where: {
+                    $0.file == name && $0.line == line && ($0.previous.isEmpty || previous.contains($0.previous))
+                }) {
+                    seen[i] += 1
+                } else {
+                    unexpected.append("\(name):\(n + 1): \(line)")
                 }
             }
         }
         XCTAssertEqual(unexpected, [], "file writes that aren't on the read-only allowlist")
+        for (i, entry) in Self.allowed.enumerated() {
+            XCTAssertEqual(seen[i], 1, "allowlisted line should appear exactly once: \(entry.file): \(entry.line)")
+        }
+        for check in Self.containerChecks {
+            let file = try XCTUnwrap(files.first { $0.lastPathComponent == check.file }, check.file)
+            XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(check.text),
+                          "\(check.file) no longer keeps its file in the app container")
+        }
     }
 
     func testEveryReadPathLeavesTheFolderUntouched() async throws {
         guard FileManager.default.fileExists(atPath: Self.sample.path) else { throw XCTSkip("no sample/ in the repo") }
         let before = try Self.snapshot(Self.sample)
+        XCTAssertFalse(before.isEmpty)
 
         // Test runner (listing, header reads, full reads, metadata, XMP, thumbnails).
-        let golden = Golden.load(from: Self.repo.appending(path: "build/probe/golden/golden.json"))
-        if let golden {
-            _ = BenchmarkRunner(folder: Self.sample, folderHash: "guard", golden: golden) { _ in }.run()
-        }
+        let golden = try XCTUnwrap(Golden.load(from: Self.repo.appending(path: "build/probe/golden/golden.json")),
+                                   "no golden.json; run: just probe-golden")
+        _ = BenchmarkRunner(folder: Self.sample, folderHash: "guard", golden: golden) { _ in }.run()
+
         let names = try FileManager.default.contentsOfDirectory(atPath: Self.sample.path).sorted()
         let urls = names.map { Self.sample.appending(path: $0) }
         let previews = urls.filter { ["hif", "heif", "heic", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
-        // Grid thumbnails for every photo.
-        for url in previews { _ = ThumbnailLoader.loadInstrumented(from: url, maxPixelSize: 240) }
-        // Full decodes of one HIF/JPG and one RAW, as the viewer does them.
-        if let first = previews.first { _ = try await PreviewDecoder().decode(url: first) }
-        if let raw = urls.first(where: { $0.pathExtension.lowercased() == "arw" }) {
-            _ = try? await RAWCoreImageDecoder().decode(url: raw)
+        let raw = try XCTUnwrap(urls.first { $0.pathExtension.lowercased() == "arw" }, "no ARW in sample/")
+        let first = try XCTUnwrap(previews.first, "no HIF/JPG in sample/")
+
+        // Full decodes as the viewer does them, plus the comparison test's paths.
+        _ = try await PreviewDecoder().decode(url: first)
+        _ = try await RAWCoreImageDecoder().decode(url: raw)
+        _ = try await RAWImageIODecoder().decode(url: raw)
+        // The simulator's GPU may refuse the full-size texture; the file is read either way.
+        _ = try? await RAWCoreImageDecoder.renderToTexture(url: raw, maxSide: ViewerSession.maxTextureSide)
+
+        // Grid thumbnails through the grid's own queue, for every photo.
+        let cancel = CancelFlag()
+        let grid = await GridThumbnails(cancel: cancel, track: { body in Task { await body() } }, onLoaded: { _ in })
+        for url in previews {
+            let entry = PhotoEntry(rawURL: nil, previewURL: url, stem: url.deletingPathExtension().lastPathComponent)
+            _ = await grid.image(for: entry)
         }
+
         // XMP reading for every pair.
         for url in previews {
             _ = XMPSidecarReader.read(for: PhotoEntry(rawURL: nil, previewURL: url,
@@ -87,38 +136,60 @@ final class ReadOnlyGuardTests: XCTestCase {
         }
 
         let after = try Self.snapshot(Self.sample)
-        XCTAssertEqual(after.count, before.count, "files appeared or disappeared")
-        for (name, b) in before {
-            XCTAssertEqual(after[name], b, "\(name) changed")
+        XCTAssertEqual(Set(after.keys), Set(before.keys), "files appeared or disappeared")
+        for (path, b) in before {
+            XCTAssertEqual(after[path], b, "\(path) changed")
         }
     }
 
-    /// name → "size mtime" for every file, hidden ones included.
-    private static func snapshot(_ dir: URL) throws -> [String: String] {
-        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
-        let items = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)
+    /// Relative path → size, modification date, permissions and extended
+    /// attribute names, for the folder itself and everything under it
+    /// (hidden files included). A file created and deleted again still
+    /// changes the folder's own modification date.
+    private static func snapshot(_ root: URL) throws -> [String: String] {
         var out: [String: String] = [:]
-        for url in items {
-            let v = try url.resourceValues(forKeys: Set(keys))
-            out[url.lastPathComponent] = "\(v.fileSize ?? -1) \(v.contentModificationDate?.timeIntervalSince1970 ?? -1)"
+        func record(_ url: URL, _ rel: String) throws {
+            let a = try FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (a[.size] as? NSNumber)?.int64Value ?? -1
+            let mtime = (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
+            let perms = (a[.posixPermissions] as? NSNumber)?.intValue ?? -1
+            out[rel] = "\(size) \(mtime) \(String(perms, radix: 8)) [\(xattrNames(url).joined(separator: ","))]"
+        }
+        try record(root, ".")
+        let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+        while let url = e?.nextObject() as? URL {
+            try record(url, String(url.path.dropFirst(root.path.count + 1)))
         }
         return out
     }
 
+    private static func xattrNames(_ url: URL) -> [String] {
+        let size = listxattr(url.path, nil, 0, XATTR_NOFOLLOW)
+        guard size > 0 else { return [] }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard listxattr(url.path, &buffer, size, XATTR_NOFOLLOW) == size else { return ["?"] }
+        return buffer.split(separator: 0).map { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }.sorted()
+    }
+
     /// Every Swift file under Probes/MobileProbe plus the shared PhotoX files
-    /// that project.yml compiles in.
+    /// (or folders) that project.yml compiles in.
     private static func auditedSources() throws -> [URL] {
         var files: [URL] = []
-        if let e = FileManager.default.enumerator(at: probe, includingPropertiesForKeys: nil) {
+        func addSwift(under dir: URL) {
+            guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil) else { return }
             for case let url as URL in e where url.pathExtension == "swift" && !url.path.contains(".xcodeproj") {
                 files.append(url)
             }
         }
+        addSwift(under: probe)
         let yml = try String(contentsOf: probe.appending(path: "project.yml"), encoding: .utf8)
         for line in yml.split(separator: "\n") {
             let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.hasPrefix("- path: ../../"), t.hasSuffix(".swift") else { continue }
-            files.append(repo.appending(path: String(t.dropFirst("- path: ../../".count))))
+            guard t.hasPrefix("- path: ../../") else { continue }
+            let url = repo.appending(path: String(t.dropFirst("- path: ../../".count)))
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue { addSwift(under: url) } else if url.pathExtension == "swift" { files.append(url) }
         }
         return files
     }

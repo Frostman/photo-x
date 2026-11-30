@@ -184,26 +184,31 @@ final class ViewerSession {
         guard !cancel.isSet, testRunning == nil, entries.indices.contains(i) else { return }
         showingGrid = false
         canvas?.reclaimKeyboard()
-        if i == index, generation > 0 { return }   // already showing it
+        // Already showing it, or on its way. A failed or evicted photo is requested again.
+        if i == index, generation > 0, let entry,
+           loading || MTLTextureCache.shared.get(key(entry, displayedVariant)) != nil { return }
         index = i
         requestedVariant = .preview
         request(.first)
     }
 
-    /// Single photo → grid.
+    /// Single photo → grid. Allowed during a test, so Done (on the grid)
+    /// can always stop it and release the drive.
     func showGrid() {
-        guard testRunning == nil else { return }
         showingGrid = true
     }
 
     private func recordThumbnail(_ loaded: GridThumbnails.Loaded) {
+        guard let image = loaded.image else {
+            stats.error("grid thumbnail failed")
+            return
+        }
         var ms = stats.gridThumbMs ?? []
         ms.append(round2(loaded.ms))
         if ms.count > ViewerStats.maxSamples { ms.removeFirst(ms.count - ViewerStats.maxSamples) }
         stats.gridThumbMs = ms
         if loaded.fullDecode { stats.gridThumbFullDecodes = (stats.gridThumbFullDecodes ?? 0) + 1 }
-        if stats.gridThumbPixels == nil, let img = loaded.image { stats.gridThumbPixels = "\(img.width)x\(img.height)" }
-        if loaded.image == nil { stats.error("grid thumbnail failed") }
+        if stats.gridThumbPixels == nil { stats.gridThumbPixels = "\(image.width)x\(image.height)" }
     }
 
     func attach(_ canvas: CanvasUIView) {
@@ -240,14 +245,14 @@ final class ViewerSession {
 
     func step(_ delta: Int) {
         let next = index + delta
-        guard !cancel.isSet, testRunning == nil, entries.indices.contains(next) else { return }
+        guard !cancel.isSet, !showingGrid, testRunning == nil, entries.indices.contains(next) else { return }
         index = next
         requestedVariant = .preview // same as the Mac: every new photo starts on HIF/JPG
         request(.nav)
     }
 
     func setVariant(_ variant: ImageVariant) {
-        guard !cancel.isSet, testRunning == nil, variant != requestedVariant else { return }
+        guard !cancel.isSet, !showingGrid, testRunning == nil, variant != requestedVariant else { return }
         guard variant == .preview || hasRaw else { return }
         requestedVariant = variant
         request(variant == .raw ? .swap : .back)
@@ -326,7 +331,8 @@ final class ViewerSession {
         let decodeStart = clock.now
         displayDecodeCount += 1
         // A prefetch already running may be decoding this same file.
-        let overlapsPrefetch = prefetching
+        // A prefetch or grid thumbnail loads running now may read the same drive.
+        let overlapsPrefetch = prefetching || thumbnails.isBusy
         do {
             let decoded = req.variant == .raw
                 ? try await rawDecoder.decode(url: url)
@@ -341,7 +347,7 @@ final class ViewerSession {
             guard !cancel.isSet else { return }
             _ = try await MTLTextureCache.shared.warm(cgImage: image, key: k, orientation: decoded.orientation)
             let uploadedAt = clock.now
-            if !overlapsPrefetch, !prefetching {
+            if !overlapsPrefetch, !prefetching, !thumbnails.isBusy {
                 recordFormat(url, decoded, decodeMs: decodeMs, uploadMs: BenchmarkRunnerTime.ms(uploadedAt - decodedAt))
             }
             if req.variant == .raw {

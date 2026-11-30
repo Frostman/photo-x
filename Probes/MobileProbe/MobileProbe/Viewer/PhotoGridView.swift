@@ -43,13 +43,15 @@ struct PhotoGridView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(closing)
-                            .id(i)
                             .accessibilityIdentifier("grid.cell.\(i)")
                         }
                     }
                     .padding(4)
                 }
-                .onAppear { proxy.scrollTo(session.index, anchor: .center) }
+                .onAppear {
+                    // The ForEach id, which a lazy grid can resolve before the cell exists.
+                    if let entry = session.entry { proxy.scrollTo(entry.commonPath, anchor: .center) }
+                }
             }
         }
         .background(.black)
