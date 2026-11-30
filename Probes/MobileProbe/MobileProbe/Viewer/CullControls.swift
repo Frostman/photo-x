@@ -5,12 +5,13 @@ import SwiftUI
 /// can't rate a photo. A readout beside the track shows the stars while dragging.
 struct RatingSlider: View {
     let current: Int
+    /// Height of one of the six slots; the viewer fits it to the space it has.
+    var slot: CGFloat = 40
     let onCommit: (Int) -> Void
 
     @State private var dragValue: Int?
     @State private var moved = false
 
-    private static let slot: CGFloat = 40
     private static let values = [5, 4, 3, 2, 1, 0]   // top to bottom
     /// Below this, a touch counts as a tap and is ignored.
     private static let minDrag: CGFloat = 10
@@ -21,13 +22,13 @@ struct RatingSlider: View {
             ForEach(Self.values, id: \.self) { v in
                 ZStack {
                     if v == shown {
-                        Circle().fill(.white).frame(width: 34, height: 34)
+                        Circle().fill(.white).frame(width: min(34, slot - 4), height: min(34, slot - 4))
                     }
                     Text(v == 0 ? "⊘" : "\(v)")
                         .font(.callout.bold().monospacedDigit())
                         .foregroundStyle(v == shown ? .black : (v != 0 && v <= shown ? .yellow : .white.opacity(0.8)))
                 }
-                .frame(width: 48, height: Self.slot)
+                .frame(width: 48, height: slot)
             }
         }
         .background(.black.opacity(0.45), in: .capsule)
@@ -40,7 +41,7 @@ struct RatingSlider: View {
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .background(.black.opacity(0.7), in: .capsule)
                     .fixedSize()
-                    .offset(x: 58, y: CGFloat(Self.values.firstIndex(of: dragValue) ?? 0) * Self.slot + 4)
+                    .offset(x: 58, y: CGFloat(Self.values.firstIndex(of: dragValue) ?? 0) * slot + slot / 2 - 18)
                     .allowsHitTesting(false)
             }
         }
@@ -49,7 +50,7 @@ struct RatingSlider: View {
                 .onChanged { g in
                     if !moved, hypot(g.translation.width, g.translation.height) >= Self.minDrag { moved = true }
                     guard moved else { return }
-                    let i = min(max(Int(g.location.y / Self.slot), 0), Self.values.count - 1)
+                    let i = min(max(Int(g.location.y / slot), 0), Self.values.count - 1)
                     dragValue = Self.values[i]
                 }
                 .onEnded { _ in
@@ -75,10 +76,11 @@ struct RatingSlider: View {
 /// Right thumb: ✓ pick above, ✕ reject below. The one that's set is filled.
 struct FlagButtons: View {
     let current: DemoCulling.Flag?
+    var spacing: CGFloat = 56
     let onTap: (DemoCulling.Flag) -> Void
 
     var body: some View {
-        VStack(spacing: 56) {
+        VStack(spacing: spacing) {
             button("checkmark", .pick, tint: .green, id: "viewer.pick")
             button("xmark", .reject, tint: .red, id: "viewer.reject")
         }

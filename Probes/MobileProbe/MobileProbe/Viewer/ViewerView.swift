@@ -11,6 +11,8 @@ struct ViewerView: View {
     let onDone: () -> Void
     @State private var showingTests = false
     @State private var culling = DemoCulling()
+    /// Space kept clear at the bottom for the HIF/JPG | RAW bar.
+    private static let bottomBarReserve: CGFloat = 72
 
     private var cullingEnabled: Bool { !closing && session.testRunning == nil && session.entry != nil }
 
@@ -19,14 +21,22 @@ struct ViewerView: View {
             CanvasRepresentable(session: session)
                 .ignoresSafeArea()
 
-            // Over the canvas's edge-tap zones: the controls take their own
+            // Lower half only, above the bottom bar, where thumbs rest. Over
+            // the canvas's edge-tap zones: the controls take their own
             // touches, the rest of each edge still navigates.
-            HStack {
-                RatingSlider(current: culling.rating(for: session)) { culling.rate($0, in: session) }
-                Spacer()
-                FlagButtons(current: culling.flag(for: session)) { culling.toggle($0, in: session) }
+            GeometryReader { geo in
+                let room = max(geo.size.height / 2 - Self.bottomBarReserve, 0)
+                let slot = min(max(room / 6, 26), 40)
+                HStack(alignment: .bottom) {
+                    RatingSlider(current: culling.rating(for: session), slot: slot) { culling.rate($0, in: session) }
+                    Spacer()
+                    FlagButtons(current: culling.flag(for: session),
+                                spacing: min(max(room - 112, 12), 56)) { culling.toggle($0, in: session) }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, Self.bottomBarReserve)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
-            .padding(.horizontal, 12)
             .disabled(!cullingEnabled)
             .opacity(cullingEnabled ? 1 : 0.4)
 
