@@ -526,13 +526,10 @@ final class ViewerSession {
                     guard let t = device.makeTexture(descriptor: d) else { return nil }
                     data.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
                                                      withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
-                    if let cmd = queue.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() {
-                        blit.generateMipmaps(for: t)
-                        blit.endEncoding()
-                        cmd.commit()
-                        await cmd.completed()
-                    }
-                    return t
+                    guard let cmd = queue.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() else { return nil }
+                    blit.generateMipmaps(for: t)
+                    blit.endEncoding()
+                    return await GPUWait.commitAndWait(cmd) ? t : nil
                 }.value
                 guard let texture = made else { result.stoppedBy = "texture-failed"; break }
                 held.append(texture)
@@ -560,6 +557,27 @@ final class ViewerSession {
         }
     }
 
+    /// The shared canvas uploader's algorithm (MTLTextureCache.uploadTexture):
+    /// draw into an 8-bit sRGB BGRA context, copy into a mipmapped texture,
+    /// generate mipmaps. Used to time "decode then upload" without touching
+    /// the shared cache. The texture is discarded.
+    private nonisolated static func uploadLikeCanvas(_ image: CGImage) -> Bool {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+              let (w, h, data) = bitmap8bit(image) else { return false }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: w, height: h, mipmapped: true)
+        d.usage = [.shaderRead]
+        d.storageMode = .shared
+        guard let t = device.makeTexture(descriptor: d) else { return false }
+        data.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
+                                         withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
+        guard let cmd = queue.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() else { return false }
+        blit.generateMipmaps(for: t)
+        blit.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return cmd.status == .completed
+    }
+
     /// The canvas uploader's format: 8-bit BGRA, sRGB.
     private nonisolated static func bitmap8bit(_ image: CGImage) -> (Int, Int, Data)? {
         let w = image.width, h = image.height
@@ -585,32 +603,70 @@ final class ViewerSession {
             let support = RAWCoreImageDecoder.a1IISupport
             cmp.coreImageListsA1II = support.listed
             cmp.coreImageSonyModels = support.sonyModels
+            // Each path runs twice: the first pays cold costs (file read,
+            // Core Image warm-up), the second is the warm figure reported as
+            // `ms`; the first is kept as `coldMs`. Same order for all paths.
+            // 1–2: decode to an image, then the canvas uploader's work.
             for (name, decoder) in [("imageIO", self.rawImageIODecoder as any ImageDecoder),
                                     ("coreImage", self.rawDecoder as any ImageDecoder)] {
+                var row = ViewerStats.RawComparison.Decode()
+                for pass in 0 ..< 2 {
+                    guard !self.cancel.isSet else { break }
+                    let before = MemoryInfo.footprintMB
+                    self.resetTestPeak()
+                    let t = self.clock.now
+                    do {
+                        let d = try await decoder.decode(url: raw)
+                        let ms = self.round2(BenchmarkRunnerTime.ms(self.clock.now - t))
+                        let u = self.clock.now
+                        let fitted = await Task.detached { Self.fitForGPU(d.cgImage).0 }.value
+                        let uploaded = await Task.detached(operation: { Self.uploadLikeCanvas(fitted) }).value
+                        let uploadMs = self.round2(BenchmarkRunnerTime.ms(self.clock.now - u))
+                        self.sampleMemory()
+                        if pass == 0 {
+                            row.coldMs = ms
+                        } else {
+                            row.ms = ms
+                            row.uploadMs = uploaded ? uploadMs : nil
+                            row.pixels = "\(d.cgImage.width)x\(d.cgImage.height)"
+                            row.colorSpace = d.colorSpaceName
+                            row.bitsPerComponent = d.cgImage.bitsPerComponent
+                            row.peakDeltaMB = self.testPeakMB - before
+                            if !uploaded { row.error = "upload failed" }
+                        }
+                    } catch {
+                        row.error = FolderStore.describe(error)
+                        break
+                    }
+                }
+                if name == "imageIO" { cmp.imageIO = row } else { cmp.coreImage = row }
+            }
+            // 3: Core Image straight into a GPU texture (shared, warmed context).
+            var direct = ViewerStats.RawComparison.Decode()
+            for pass in 0 ..< 2 {
                 guard !self.cancel.isSet else { break }
                 let before = MemoryInfo.footprintMB
-                self.resetTestPeak()
-                let t = self.clock.now
                 do {
-                    let d = try await decoder.decode(url: raw)
-                    let ms = self.round2(BenchmarkRunnerTime.ms(self.clock.now - t))
-                    self.sampleMemory()
-                    let result = ViewerStats.RawComparison.Decode(
-                        pixels: "\(d.cgImage.width)x\(d.cgImage.height)", colorSpace: d.colorSpaceName,
-                        bitsPerComponent: d.cgImage.bitsPerComponent, ms: ms,
-                        peakDeltaMB: self.testPeakMB - before, error: nil)
-                    if name == "imageIO" { cmp.imageIO = result } else { cmp.coreImage = result }
+                    let r = try await RAWCoreImageDecoder.renderToTexture(url: raw, maxSide: Self.maxTextureSide)
+                    if pass == 0 {
+                        direct.coldMs = self.round2(r.ms)
+                    } else {
+                        direct.ms = self.round2(r.ms)
+                        direct.colorSpace = "CIRAWFilter→texture sRGB"
+                        direct.peakDeltaMB = r.footprintMB - before
+                    }
                 } catch {
-                    let failed = ViewerStats.RawComparison.Decode(pixels: nil, colorSpace: nil, bitsPerComponent: nil,
-                                                                  ms: nil, peakDeltaMB: nil,
-                                                                  error: FolderStore.describe(error))
-                    if name == "imageIO" { cmp.imageIO = failed } else { cmp.coreImage = failed }
+                    direct.error = (error as? RAWCoreImageDecoder.DirectRenderError) == .exceedsGPULimit
+                        ? "exceeds GPU texture limit (simulator)" : FolderStore.describe(error)
+                    break
                 }
             }
+            if !self.cancel.isSet { cmp.coreImageToTexture = direct }
             self.stats.rawComparison = cmp
             self.stats.save()
             self.testRunning = nil
-            self.message = "RAW: ImageIO \(cmp.imageIO?.pixels ?? "failed") · Core Image \(cmp.coreImage?.pixels ?? "failed")"
+            let directText = cmp.coreImageToTexture?.ms.map { "\(Int($0)) ms" } ?? "failed"
+            self.message = "RAW: ImageIO \(cmp.imageIO?.pixels ?? "failed") · Core Image \(cmp.coreImage?.pixels ?? "failed") · direct to GPU \(directText)"
         }
     }
 

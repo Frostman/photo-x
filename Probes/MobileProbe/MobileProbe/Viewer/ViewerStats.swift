@@ -90,10 +90,18 @@ struct ViewerStats: Codable, Sendable {
             var ms: Double?
             /// Peak footprint during the decode minus footprint before it.
             var peakDeltaMB: Int?
+            /// For "decode then upload" paths: the canvas uploader's CPU copy
+            /// + texture + mipmaps (same algorithm as MTLTextureCache).
+            var uploadMs: Double?
+            /// First of two runs (cold file read / Core Image warm-up);
+            /// `ms` is the second, warm run.
+            var coldMs: Double?
             var error: String?
         }
         var imageIO: Decode?
         var coreImage: Decode?
+        /// Core Image rendered straight into a GPU texture (no CGImage).
+        var coreImageToTexture: Decode?
         var coreImageListsA1II = false
         var coreImageSonyModels = 0
     }

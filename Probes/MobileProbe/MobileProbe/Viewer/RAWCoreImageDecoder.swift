@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import Metal
 
 /// Full-resolution RAW decode through Core Image's `CIRAWFilter`.
 ///
@@ -36,14 +37,86 @@ struct RAWCoreImageDecoder: ImageDecoder {
             throw DecodeError.sourceCreationFailed(url)
         }
         filter.scaleFactor = 1.0
-        guard let output = filter.outputImage,
-              let srgb = CGColorSpace(name: CGColorSpace.sRGB),
-              let cg = context.createCGImage(output, from: output.extent, format: .RGBA8, colorSpace: srgb)
+        guard let output = filter.outputImage, let srgb = CGColorSpace(name: CGColorSpace.sRGB) else {
+            throw DecodeError.imageCreationFailed(url)
+        }
+        // Render NOW into our own 8-bit BGRA buffer (the canvas uploader's
+        // format). `createCGImage` defers Core Image's work until the image
+        // is drawn, which hid the RAW processing inside the "upload" timing.
+        let extent = output.extent.integral
+        let w = Int(extent.width), h = Int(extent.height), rowBytes = w * 4
+        guard w > 0, h > 0 else { throw DecodeError.imageCreationFailed(url) }
+        var pixels = Data(count: rowBytes * h)
+        pixels.withUnsafeMutableBytes { raw in
+            context.render(output, toBitmap: raw.baseAddress!, rowBytes: rowBytes, bounds: extent,
+                           format: .BGRA8, colorSpace: srgb)
+        }
+        guard let provider = CGDataProvider(data: pixels as CFData),
+              let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
+                               space: srgb,
+                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                   | CGBitmapInfo.byteOrder32Little.rawValue),
+                               provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else {
             throw DecodeError.imageCreationFailed(url)
         }
         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
         return DecodedImage(cgImage: cg, orientation: 1, decodeMS: ms,
                             colorSpaceName: "CIRAWFilter→\(cg.colorSpace?.name as String? ?? "?")")
+    }
+
+    // MARK: - Direct to GPU (measurement only)
+
+    /// Renders the RAW straight into a mipmapped GPU texture with a Metal
+    /// Core Image context, skipping the CGImage and the CPU 8-bit copy. The
+    /// shared texture cache can only be filled from CGImages, so the viewer
+    /// can't display this yet; the comparison test times it to see whether
+    /// changing the shared cache would pay off. Returns (ms, texture MB).
+    /// One Metal device, queue and Core Image context for every direct render,
+    /// so the timing doesn't include context setup.
+    static let gpuDevice = MTLCreateSystemDefaultDevice()
+    static let gpuQueue = gpuDevice?.makeCommandQueue()
+    static let gpuContext: CIContext? = gpuDevice.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
+
+    /// Returns the render time and the app footprint right after the render
+    /// (the texture is still alive then).
+    static func renderToTexture(url: URL, maxSide: Int) async throws -> (ms: Double, footprintMB: Int) {
+        let start = CFAbsoluteTimeGetCurrent()
+        guard let device = gpuDevice, let queue = gpuQueue, let gpuContext,
+              let filter = CIRAWFilter(imageURL: url) else {
+            throw DecodeError.sourceCreationFailed(url)
+        }
+        defer { gpuContext.clearCaches() }
+        filter.scaleFactor = 1.0
+        guard let output = filter.outputImage, let srgb = CGColorSpace(name: CGColorSpace.sRGB) else {
+            throw DecodeError.imageCreationFailed(url)
+        }
+        let extent = output.extent.integral
+        let w = Int(extent.width), h = Int(extent.height)
+        guard max(w, h) <= maxSide else { throw DirectRenderError.exceedsGPULimit }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: true)
+        d.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        d.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: d), let cmd = queue.makeCommandBuffer() else {
+            throw DirectRenderError.textureFailed
+        }
+        // Core Image's origin is bottom-left; flipping doesn't change the
+        // cost, so the image is rendered as is.
+        gpuContext.render(output.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)),
+                          to: texture, commandBuffer: cmd, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                          colorSpace: srgb)
+        if let blit = cmd.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: texture)
+            blit.endEncoding()
+        }
+        guard await GPUWait.commitAndWait(cmd) else { throw DirectRenderError.gpuFailed }
+        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        return (ms, MemoryInfo.footprintMB)
+    }
+
+    enum DirectRenderError: Error {
+        case exceedsGPULimit
+        case textureFailed
+        case gpuFailed
     }
 }

@@ -106,9 +106,10 @@ struct ProbeReport: Codable, Sendable {
                 func d(_ x: ViewerStats.RawComparison.Decode?) -> String {
                     guard let x else { return "not run" }
                     if let e = x.error { return "failed (\(e))" }
-                    return "\(x.pixels ?? "?") \(x.bitsPerComponent ?? 0)-bit \(x.colorSpace ?? "?") in \(x.ms ?? 0) ms, peak +\(x.peakDeltaMB ?? 0) MB"
+                    let up = (x.uploadMs.map { " + upload \($0) ms" } ?? "") + (x.coldMs.map { " (cold \($0) ms)" } ?? "")
+                    return "\(x.pixels.map { "\($0) " } ?? "")\(x.bitsPerComponent.map { "\($0)-bit " } ?? "")\(x.colorSpace ?? "?") in \(x.ms ?? 0) ms\(up), peak +\(x.peakDeltaMB ?? 0) MB"
                 }
-                lines.append("RAW decoders: ImageIO \(d(c.imageIO)) · Core Image \(d(c.coreImage)) · Core Image lists A1 II: \(c.coreImageListsA1II ? "yes" : "no") (\(c.coreImageSonyModels) Sony ILCE models)")
+                lines.append("RAW decoders: ImageIO \(d(c.imageIO)) · Core Image \(d(c.coreImage)) · Core Image direct to GPU \(d(c.coreImageToTexture)) · Core Image lists A1 II: \(c.coreImageListsA1II ? "yes" : "no") (\(c.coreImageSonyModels) Sony ILCE models)")
             }
             if let m = v.memoryTest {
                 lines.append("T9b memory limit (\(m.unit ?? "cgimage")s, cache \(v.cacheCapacity ?? 4), entitlement \(m.entitlementRequested ? "requested" : "not requested")): \(m.framesHeld) × \(m.frameMB) MB · footprint peak \(m.footprintPeakMB) MB · available at start \(m.availableAtStartMB) MB, at stop \(m.availableAtStopMB) MB · stopped by \(m.stoppedBy)")
