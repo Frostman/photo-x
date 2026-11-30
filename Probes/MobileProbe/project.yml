@@ -62,6 +62,8 @@ targets:
         group: PhotoXShared/Decoders
       - path: ../../PhotoX/Decoders/JPEGEmbeddedThumbnail.swift
         group: PhotoXShared/Decoders
+      - path: ../../PhotoX/Filmstrip/ThumbnailLoader.swift
+        group: PhotoXShared/Filmstrip
       - path: ../../PhotoX/Canvas/CanvasRenderer.swift
         group: PhotoXShared/Canvas
       - path: ../../PhotoX/Canvas/CanvasViewport.swift

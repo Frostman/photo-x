@@ -35,6 +35,12 @@ struct ViewerStats: Codable, Sendable {
     var rawSwapMs: [Double] = []
     var autoSwaps = 0
     var prefetchMs: [Double] = []
+    /// Grid thumbnails (Mac filmstrip loader): read + decode per thumbnail.
+    /// Optional so sessions saved by older builds still decode.
+    var gridThumbMs: [Double]?
+    var gridThumbPixels: String?
+    /// Thumbnails that needed a full-image decode (no embedded thumbnail).
+    var gridThumbFullDecodes: Int?
     var hifPixels: String?
     var rawPixels: String?
     var hifColorSpace: String?
@@ -184,6 +190,9 @@ struct ViewerSummary: Codable, Sendable {
     var rawPixels: String?
     var hifColorSpace: String?
     var rawColorSpace: String?
+    var gridThumbMs: Stats?
+    var gridThumbPixels: String?
+    var gridThumbFullDecodes: Int?
     var formats: [String: FormatSummary]?
     struct FormatSummary: Codable {
         var decodeMs: Stats
@@ -224,6 +233,9 @@ struct ViewerSummary: Codable, Sendable {
         rawPixels = s.rawPixels
         hifColorSpace = s.hifColorSpace
         rawColorSpace = s.rawColorSpace
+        gridThumbMs = s.gridThumbMs.map { Stats($0) }
+        gridThumbPixels = s.gridThumbPixels
+        gridThumbFullDecodes = s.gridThumbFullDecodes
         formats = s.formats?.mapValues { FormatSummary(decodeMs: Stats($0.decodeMs), uploadMs: Stats($0.uploadMs)) }
         downscaledForGPULimit = s.downscaledForGPULimit
         footprintPeakMB = s.footprintPeakMB

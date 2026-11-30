@@ -18,6 +18,9 @@ final class DemoCulling {
     /// How long the choice shows before the next photo comes up.
     static let flashBeforeNext: Duration = .milliseconds(250)
 
+    /// -1 rejected, 0 none, 1–5 stars, for any photo (the grid's badges).
+    func rating(of entry: PhotoEntry) -> Int { ratings[entry.commonPath] ?? 0 }
+
     /// -1 rejected, 0 none, 1–5 stars.
     func rating(for session: ViewerSession) -> Int {
         session.entry.map { ratings[$0.commonPath] ?? 0 } ?? 0

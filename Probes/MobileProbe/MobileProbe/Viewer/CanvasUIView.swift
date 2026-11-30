@@ -29,6 +29,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// Whether `onSwipe` can move by this step now; an edge with nowhere
     /// to go leaves its taps to double-tap zoom.
     var canStep: ((_ step: Int) -> Bool)?
+    /// False while the grid covers the canvas: no key commands, no first responder.
+    var isInteractive: (() -> Bool)?
 
     private var lastPixelZoom: CGFloat = 0
     /// A pinch in progress or just finished: the finger left on the glass
@@ -99,6 +101,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     override var canBecomeFirstResponder: Bool { true }
 
     override var keyCommands: [UIKeyCommand]? {
+        guard isInteractive?() ?? true else { return [] }
         let commands = [
             UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [], action: #selector(keyNext)),
             UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [], action: #selector(keyPrevious)),
@@ -118,8 +121,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// Dialogs and sheets take first responder; take it back afterwards.
-    private func reclaimKeyboard() {
-        if window != nil, !isFirstResponder { becomeFirstResponder() }
+    func reclaimKeyboard() {
+        if window != nil, !isFirstResponder, isInteractive?() ?? true { becomeFirstResponder() }
     }
 
     // MARK: - Image + viewport

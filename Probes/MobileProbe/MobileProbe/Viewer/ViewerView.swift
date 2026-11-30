@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Full-screen viewer for M2. Swipe for next/previous, pinch to zoom,
+/// Full-screen viewer. Opens on a grid of the folder's photos; tapping one
+/// shows it full size, and "Grid" goes back. Swipe for next/previous, pinch to zoom,
 /// double-tap for fit ↔ 100 %, HIF/JPG | RAW switch. On an iPad keyboard:
 /// ← / → and X, like the Mac. Demo culling (in memory only): a star slider
 /// on the left, keep / reject on the right; each choice moves to the next photo.
@@ -45,10 +46,12 @@ struct ViewerView: View {
 
             VStack(spacing: 8) {
                 HStack {
-                    Button("Done") { culling.cancel(); onDone() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(closing)
-                        .accessibilityIdentifier("viewer.done")
+                    Button { culling.cancel(); session.showGrid() } label: {
+                        Label("Grid", systemImage: "square.grid.3x2")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(closing || session.testRunning != nil)
+                    .accessibilityIdentifier("viewer.grid")
                     Spacer()
                     if let badge = cullBadge {
                         Text(badge)
@@ -115,6 +118,14 @@ struct ViewerView: View {
                 .background(.black.opacity(0.5), in: .rect(cornerRadius: 12))
             }
             .padding()
+        }
+        .overlay {
+            if session.showingGrid {
+                PhotoGridView(session: session, culling: culling, closing: closing) {
+                    culling.cancel()
+                    onDone()
+                }
+            }
         }
         .background(.black)
         .onDisappear { culling.cancel() }

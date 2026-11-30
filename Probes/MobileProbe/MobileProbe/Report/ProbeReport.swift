@@ -103,6 +103,9 @@ struct ProbeReport: Codable, Sendable {
             for (layout, t) in (v.formats ?? [:]).sorted(by: { $0.key < $1.key }) {
                 lines.append("T8b \(layout): decode \(p(t.decodeMs)) · upload \(p(t.uploadMs))")
             }
+            if let g = v.gridThumbMs {
+                lines.append("Grid thumbnails \(v.gridThumbPixels ?? "?"): \(p(g)) · full-image fallbacks \(v.gridThumbFullDecodes ?? 0)")
+            }
             lines.append("T8 next photo: prefetched \(p(v.navHitMs)) · not prefetched \(p(v.navMissMs)) · RAW switch \(p(v.rawSwapMs)) · prefetch \(p(v.prefetchMs)) · auto-swaps \(v.autoSwaps)")
             lines.append("T9 memory while browsing (150 ms samples): peak \(v.footprintPeakMB ?? -1) MB, last \(v.footprintLastMB ?? -1) MB · min available \(v.availableMinMB ?? -1) MB · warnings \(v.memoryWarnings)")
             if let c = v.rawComparison {

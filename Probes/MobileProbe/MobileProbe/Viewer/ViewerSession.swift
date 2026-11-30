@@ -37,6 +37,14 @@ final class ViewerSession {
     private(set) var message: String?
     private(set) var testRunning: String?
     private(set) var stats: ViewerStats
+    /// The grid is showing (the viewer opens on it); the single-photo
+    /// canvas stays alive underneath but ignores keys.
+    private(set) var showingGrid = true
+    /// Grid thumbnails; loads are tracked like every other file read.
+    @ObservationIgnored private(set) lazy var thumbnails = GridThumbnails(
+        cancel: cancel,
+        track: { [weak self] body in self?.track(body) },
+        onLoaded: { [weak self] loaded in self?.recordThumbnail(loaded) })
 
     /// True while a display decode is running or queued.
     var loading: Bool { displayLoop != nil }
@@ -168,7 +176,34 @@ final class ViewerSession {
         stats.save()
         if listed.isEmpty { message = "No HIF/JPG files in this folder." }
         startMemorySampler()
-        if canvas != nil { request(.first) }
+    }
+
+    /// Grid → single photo at `i`. The first open counts as `.first`, later
+    /// ones as navigation that isn't a swipe (not in the T8 next-photo numbers).
+    func openPhoto(at i: Int) {
+        guard !cancel.isSet, testRunning == nil, entries.indices.contains(i) else { return }
+        showingGrid = false
+        canvas?.reclaimKeyboard()
+        if i == index, generation > 0 { return }   // already showing it
+        index = i
+        requestedVariant = .preview
+        request(.first)
+    }
+
+    /// Single photo → grid.
+    func showGrid() {
+        guard testRunning == nil else { return }
+        showingGrid = true
+    }
+
+    private func recordThumbnail(_ loaded: GridThumbnails.Loaded) {
+        var ms = stats.gridThumbMs ?? []
+        ms.append(round2(loaded.ms))
+        if ms.count > ViewerStats.maxSamples { ms.removeFirst(ms.count - ViewerStats.maxSamples) }
+        stats.gridThumbMs = ms
+        if loaded.fullDecode { stats.gridThumbFullDecodes = (stats.gridThumbFullDecodes ?? 0) + 1 }
+        if stats.gridThumbPixels == nil, let img = loaded.image { stats.gridThumbPixels = "\(img.width)x\(img.height)" }
+        if loaded.image == nil { stats.error("grid thumbnail failed") }
     }
 
     func attach(_ canvas: CanvasUIView) {
@@ -176,13 +211,13 @@ final class ViewerSession {
         canvas.onSwipe = { [weak self] step in self?.step(step) }
         canvas.onToggleVariant = { [weak self] in self?.toggleVariant() }
         canvas.onPixelZoomChanged = { [weak self] previous, current in self?.maybeAutoSwap(previous, current) }
+        canvas.isInteractive = { [weak self] in !(self?.showingGrid ?? true) }
         canvas.canStep = { [weak self] delta in
             guard let self else { return false }
             return !self.cancel.isSet && self.testRunning == nil && self.entries.indices.contains(self.index + delta)
         }
         let traits = canvas.traitCollection
         stats.displayGamut = traits.displayGamut == .P3 ? "P3" : (traits.displayGamut == .SRGB ? "sRGB" : "unspecified")
-        if !entries.isEmpty, displayLoop == nil, generation == 0 { request(.first) }
     }
 
     /// Stops everything that may touch the drive and waits for all of it.
@@ -494,7 +529,7 @@ final class ViewerSession {
         }
     }
 
-    private func track(_ body: @escaping @MainActor () async -> Void) {
+    fileprivate func track(_ body: @escaping @MainActor () async -> Void) {
         guard !cancel.isSet else { return }
         let id = UUID()
         work[id] = Task { [weak self] in
