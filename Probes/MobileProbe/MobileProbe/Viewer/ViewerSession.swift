@@ -1,0 +1,568 @@
+import CoreGraphics
+import Foundation
+import Metal
+import Observation
+import UIKit
+
+/// The M2 viewer: browses the picked folder with the shared PhotoX decoders,
+/// texture cache and renderer, and measures every image it shows.
+///
+/// Rules carried over from the Mac app:
+/// - HIF/JPG ↔ RAW switch; moving to another photo always goes back to
+///   HIF/JPG (`ViewerState.applyCurrentEntry`).
+/// - HEIF→RAW auto-swap only when pixel zoom crosses from < 1.0 to >= 1.0
+///   while HIF/JPG is showing; never back (CLAUDE.md). Off by default.
+/// - ±1 neighbours are prefetched as HIF/JPG textures.
+///
+/// Display pipeline: one decode in flight plus only the LATEST request
+/// (older ones are dropped before and after decoding). Each decode is
+/// uploaded with `MTLTextureCache.warm` inside its tracked task and then
+/// bound from the cache, so no file read or upload outlives `shutdown()`.
+/// Prefetch runs only while no display decode is running.
+///
+/// Read-only: decoders only read files.
+@MainActor
+@Observable
+final class ViewerSession {
+    let folderHash: String
+    private let folder: URL
+    private let cancel: CancelFlag
+
+    private(set) var entries: [PhotoEntry] = []
+    private(set) var index = 0
+    private(set) var requestedVariant: ImageVariant = .preview
+    private(set) var displayedVariant: ImageVariant = .preview
+    var autoSwapToRAW = false
+    private(set) var message: String?
+    private(set) var testRunning: String?
+    private(set) var stats: ViewerStats
+
+    /// True while a display decode is running or queued.
+    var loading: Bool { displayLoop != nil }
+
+    private weak var canvas: CanvasUIView?
+    private let previewDecoder = PreviewDecoder(bytesCache: nil)
+    private let rawDecoder = RAWImageIODecoder()
+    private let clock = ContinuousClock()
+
+    private struct Request {
+        let generation: Int
+        let entry: PhotoEntry
+        let variant: ImageVariant
+        let kind: Kind
+        let requestedAt: ContinuousClock.Instant
+    }
+
+    private enum Kind { case first, nav, swap, back }
+
+    private var generation = 0
+    private var latestRequest: Request?
+    private var displayLoop: Task<Void, Never>?
+    /// Every task that may read a file or upload; `shutdown()` awaits them all.
+    private var work: [UUID: Task<Void, Never>] = [:]
+    private var prefetching = false
+    private var memoryWarningFlag = false
+    private var inBackground = false
+    private var observers: [NSObjectProtocol] = []
+
+    /// Placeholder for cache-hit binds: the renderer binds the cached texture
+    /// and never reads this image.
+    private static let placeholder: CGImage = {
+        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        return ctx.makeImage()!
+    }()
+
+    /// Textures kept: current + RAW + ±1 neighbours.
+    static let textureCapacity = 4
+
+    /// Largest texture side the GPU accepts: 16384 on Apple family 3+
+    /// (every target device), 8192 in the simulator (Apple family 2).
+    nonisolated static let maxTextureSide: Int = {
+        // Same system default device the shared texture cache uses.
+        guard let device = MTLCreateSystemDefaultDevice() else { return 8192 }
+        return device.supportsFamily(.apple3) ? 16384 : 8192
+    }()
+
+    init(folder: URL, folderHash: String, cancel: CancelFlag) {
+        self.folder = folder
+        self.folderHash = folderHash
+        self.cancel = cancel
+        stats = ViewerStats(folderHash: folderHash, startedAt: .now, entries: 0, build: DeviceInfo.appVersion)
+        MTLTextureCache.shared.clear()
+        MTLTextureCache.shared.setCapacity(Self.textureCapacity)
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                        object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.memoryWarningFlag = true
+                self.stats.memoryWarnings += 1
+                self.stats.save()
+            }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                        object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.inBackground = true
+                self.stats.inBackground = true
+                self.stats.leftForegroundDuringTest = self.stats.leftForegroundDuringTest || self.testRunning != nil
+                self.sampleMemory()
+                self.stats.save()
+            }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                                        object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.inBackground = false
+                self.stats.inBackground = false
+                self.stats.save()
+            }
+        })
+    }
+
+    var entry: PhotoEntry? { entries.indices.contains(index) ? entries[index] : nil }
+    var counter: String { entries.isEmpty ? "–" : "\(index + 1) / \(entries.count)" }
+    var hasRaw: Bool { entry?.rawURL != nil }
+
+    // MARK: - Lifecycle
+
+    /// Lists the folder by name only (the cheapest method in T3b) and
+    /// pairs RAW with HIF/JPG like the Mac app.
+    func load() async {
+        let folder = self.folder
+        let listed = await Task.detached(priority: .userInitiated) { () -> [PhotoEntry] in
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            var raw: [String: URL] = [:], hif: [String: URL] = [:], jpg: [String: URL] = [:]
+            for name in names where !name.hasPrefix(".") {
+                let url = folder.appending(path: name, directoryHint: .notDirectory)
+                let stem = url.deletingPathExtension().lastPathComponent
+                switch url.pathExtension.lowercased() {
+                case "arw": raw[stem] = url
+                case "hif", "heif", "heic": hif[stem] = url
+                case "jpg", "jpeg": jpg[stem] = url
+                default: break
+                }
+            }
+            return Set(hif.keys).union(jpg.keys).sorted().compactMap { stem in
+                guard let preview = hif[stem] ?? jpg[stem] else { return nil }
+                return PhotoEntry(rawURL: raw[stem], previewURL: preview, stem: stem)
+            }
+        }.value
+        guard !cancel.isSet else { return }
+        entries = listed
+        stats.entries = listed.count
+        stats.save()
+        if listed.isEmpty { message = "No HIF/JPG files in this folder." }
+        startMemorySampler()
+        if canvas != nil { request(.first) }
+    }
+
+    func attach(_ canvas: CanvasUIView) {
+        self.canvas = canvas
+        canvas.onSwipe = { [weak self] step in self?.step(step) }
+        canvas.onPixelZoomChanged = { [weak self] previous, current in self?.maybeAutoSwap(previous, current) }
+        let traits = canvas.traitCollection
+        stats.displayGamut = traits.displayGamut == .P3 ? "P3" : (traits.displayGamut == .SRGB ? "sRGB" : "unspecified")
+        if !entries.isEmpty, displayLoop == nil, generation == 0 { request(.first) }
+    }
+
+    /// Stops everything that may touch the drive and waits for all of it.
+    /// Called after the activity's cancel flag is set, so nothing new starts.
+    func shutdown() async {
+        latestRequest = nil
+        while let next = work.first {
+            await next.value.value
+            work[next.key] = nil
+        }
+        MTLTextureCache.shared.clear()
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers.removeAll()
+        sampleMemory()
+        stats.open = false
+        stats.save()
+    }
+
+    // MARK: - Navigation and variants
+
+    func step(_ delta: Int) {
+        let next = index + delta
+        guard !cancel.isSet, testRunning == nil, entries.indices.contains(next) else { return }
+        index = next
+        requestedVariant = .preview // same as the Mac: every new photo starts on HIF/JPG
+        request(.nav)
+    }
+
+    func setVariant(_ variant: ImageVariant) {
+        guard !cancel.isSet, testRunning == nil, variant != requestedVariant else { return }
+        guard variant == .preview || hasRaw else { return }
+        requestedVariant = variant
+        request(variant == .raw ? .swap : .back)
+    }
+
+    func toggleVariant() { setVariant(requestedVariant == .preview ? .raw : .preview) }
+
+    /// One-way: only the < 1.0 → >= 1.0 crossing while HIF/JPG is showing.
+    private func maybeAutoSwap(_ previous: CGFloat, _ current: CGFloat) {
+        guard autoSwapToRAW, previous > 0, previous < 1.0, current >= 1.0,
+              requestedVariant == .preview, hasRaw, testRunning == nil, !cancel.isSet else { return }
+        stats.autoSwaps += 1
+        setVariant(.raw)
+    }
+
+    private func key(_ entry: PhotoEntry, _ variant: ImageVariant) -> DecodeKey {
+        DecodeKey(entryID: entry.commonPath, variant: variant, decoder: .imageIO)
+    }
+
+    // MARK: - Display pipeline
+
+    private func request(_ kind: Kind) {
+        guard let entry, !cancel.isSet else { return }
+        generation += 1
+        let req = Request(generation: generation, entry: entry, variant: requestedVariant, kind: kind,
+                          requestedAt: clock.now)
+        // Already uploaded (prefetched, or seen before): bind right away.
+        if MTLTextureCache.shared.get(key(entry, req.variant)) != nil {
+            latestRequest = nil
+            bind(req, hit: true, decodedAt: req.requestedAt, uploadedAt: req.requestedAt)
+            return
+        }
+        // Otherwise queue it; only the latest queued request survives.
+        latestRequest = req
+        guard displayLoop == nil else { return }
+        let id = UUID()
+        let loop = Task { [weak self] in
+            guard let self else { return }
+            while let next = self.latestRequest, !self.cancel.isSet {
+                self.latestRequest = nil
+                await self.process(next)
+            }
+            self.displayLoop = nil
+            self.work[id] = nil
+            if !self.cancel.isSet { self.prefetchNeighbours() }
+        }
+        displayLoop = loop
+        work[id] = loop
+    }
+
+    private func isCurrent(_ req: Request) -> Bool { req.generation == generation && !cancel.isSet }
+
+    private func process(_ req: Request) async {
+        guard isCurrent(req) else { return }
+        let k = key(req.entry, req.variant)
+        if MTLTextureCache.shared.get(k) != nil {
+            // It waited in the queue, so it isn't an instant prefetched nav.
+            bind(req, hit: false, decodedAt: clock.now, uploadedAt: clock.now)
+            return
+        }
+        guard let url = req.variant == .raw ? req.entry.rawURL : req.entry.previewURL else { return }
+        // Decode time starts here, not when the request was queued.
+        let decodeStart = clock.now
+        do {
+            let decoded = req.variant == .raw
+                ? try await rawDecoder.decode(url: url)
+                : try await previewDecoder.decode(url: url)
+            let decodedAt = clock.now
+            recordDecode(req.variant, decoded, BenchmarkRunnerTime.ms(decodedAt - decodeStart))
+            // A newer request arrived while decoding: drop this one.
+            guard isCurrent(req) else { return }
+            let (image, scaled) = await Task.detached { Self.fitForGPU(decoded.cgImage) }.value
+            if scaled { stats.downscaledForGPULimit = true }
+            guard !cancel.isSet else { return }
+            _ = try await MTLTextureCache.shared.warm(cgImage: image, key: k, orientation: decoded.orientation)
+            let uploadedAt = clock.now
+            if req.variant == .raw {
+                stats.rawUploadMs.append(round2(BenchmarkRunnerTime.ms(uploadedAt - decodedAt)))
+            } else {
+                stats.hifUploadMs.append(round2(BenchmarkRunnerTime.ms(uploadedAt - decodedAt)))
+            }
+            guard isCurrent(req) else { return }
+            bind(req, hit: false, decodedAt: decodedAt, uploadedAt: uploadedAt)
+        } catch {
+            stats.error("decode/upload \(req.variant.displayName): \(FolderStore.describe(error))")
+            if isCurrent(req) { message = "Couldn't show this \(req.variant.displayName) file." }
+        }
+    }
+
+    /// Binds a texture that is already in the cache (synchronous renderer
+    /// path) and records the request's timing.
+    private func bind(_ req: Request, hit: Bool, decodedAt: ContinuousClock.Instant,
+                      uploadedAt: ContinuousClock.Instant) {
+        guard let canvas, !cancel.isSet else { return }
+        let k = key(req.entry, req.variant)
+        // Check first: binding a missing key would upload the 1×1 placeholder.
+        guard MTLTextureCache.shared.get(k) != nil else {
+            stats.error("texture evicted before bind")
+            return
+        }
+        if req.kind == .nav || req.kind == .first { canvas.resetToFit() }
+        canvas.setImage(Self.placeholder, token: "\(req.generation)", orientation: 1, key: k)
+        displayedVariant = req.variant
+        message = nil
+        let total = round2(BenchmarkRunnerTime.ms(clock.now - req.requestedAt))
+        switch req.kind {
+        case .nav: if hit { stats.navHitMs.append(total) } else { stats.navMissMs.append(total) }
+        case .swap: stats.rawSwapMs.append(total)
+        case .first, .back: break
+        }
+        if stats.edrHeadroomPotential == nil, let screen = canvas.window?.windowScene?.screen {
+            stats.edrHeadroomPotential = (Double(screen.potentialEDRHeadroom) * 10).rounded() / 10
+        }
+        sampleMemory()
+        stats.save()
+        if displayLoop == nil, req.variant == .preview { prefetchNeighbours() }
+    }
+
+    private func recordDecode(_ variant: ImageVariant, _ decoded: DecodedImage, _ ms: Double) {
+        let pixels = "\(decoded.cgImage.width)x\(decoded.cgImage.height)"
+        if variant == .raw {
+            stats.rawDecodeMs.append(round2(ms))
+            stats.rawPixels = pixels
+            stats.rawColorSpace = decoded.colorSpaceName
+        } else {
+            stats.hifDecodeMs.append(round2(ms))
+            stats.hifPixels = pixels
+            stats.hifColorSpace = decoded.colorSpaceName
+        }
+    }
+
+    /// ±1 neighbours as HIF/JPG textures, one at a time, only while no
+    /// display decode is running (and never during a test). Tracked, so
+    /// `shutdown()` waits for it.
+    private func prefetchNeighbours() {
+        guard !prefetching, displayLoop == nil, testRunning == nil, !cancel.isSet else { return }
+        let around = index
+        let candidates = [around + 1, around - 1].filter { entries.indices.contains($0) }.map { entries[$0] }
+        guard !candidates.isEmpty else { return }
+        prefetching = true
+        track { [weak self] in
+            guard let self else { return }
+            defer {
+                self.prefetching = false
+                // Stepped aside because the user moved on: prefetch around
+                // the new photo once nothing else is running.
+                if self.index != around, self.displayLoop == nil, self.testRunning == nil, !self.cancel.isSet {
+                    self.prefetchNeighbours()
+                }
+            }
+            for neighbour in candidates {
+                // Yield to the user: stop if they navigated or a decode started.
+                guard !self.cancel.isSet, self.index == around, self.displayLoop == nil,
+                      self.testRunning == nil else { return }
+                let k = self.key(neighbour, .preview)
+                if MTLTextureCache.shared.get(k) != nil { continue }
+                let t0 = self.clock.now
+                do {
+                    let decoded = try await self.previewDecoder.decode(url: neighbour.previewURL)
+                    guard !self.cancel.isSet else { return }
+                    let (image, scaled) = await Task.detached { Self.fitForGPU(decoded.cgImage) }.value
+                    if scaled { self.stats.downscaledForGPULimit = true }
+                    guard !self.cancel.isSet else { return }
+                    _ = try await MTLTextureCache.shared.warm(cgImage: image, key: k, orientation: decoded.orientation)
+                    self.stats.prefetchMs.append(self.round2(BenchmarkRunnerTime.ms(self.clock.now - t0)))
+                } catch {
+                    self.stats.error("prefetch: \(FolderStore.describe(error))")
+                }
+            }
+        }
+    }
+
+    // MARK: - Memory sampling
+
+    /// Samples footprint every 150 ms while the viewer is open, so the
+    /// transient peak during decode + upload is caught.
+    private func startMemorySampler() {
+        track { [weak self] in
+            while let self, !self.cancel.isSet {
+                self.sampleMemory()
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
+
+    private var lastSavedPeakMB = 0
+
+    private func sampleMemory() {
+        let fp = MemoryInfo.footprintMB
+        stats.footprintPeakMB = max(stats.footprintPeakMB ?? fp, fp)
+        // Persist a rising peak right away: a kill mid-decode must not lose it.
+        if let peak = stats.footprintPeakMB, peak >= lastSavedPeakMB + 50 {
+            lastSavedPeakMB = peak
+            stats.save()
+        }
+        stats.footprintLastMB = fp
+        let avail = MemoryInfo.availableMB
+        if avail > 0 {
+            stats.availableMinMB = min(stats.availableMinMB ?? avail, avail)
+            stats.availableLastMB = avail
+        }
+    }
+
+    private func track(_ body: @escaping @MainActor () async -> Void) {
+        guard !cancel.isSet else { return }
+        let id = UUID()
+        work[id] = Task { [weak self] in
+            await body()
+            self?.work[id] = nil
+        }
+    }
+
+    private func round2(_ v: Double) -> Double { (v * 100).rounded() / 100 }
+
+    /// Simulator only: A1 II frames (8640 px) exceed the simulator GPU's
+    /// 8192 px limit, which aborts in Metal's texture validation. Scale
+    /// down just enough so the viewer still runs there; real devices
+    /// always get the full image. Flagged in the report.
+    private nonisolated static func fitForGPU(_ image: CGImage) -> (CGImage, Bool) {
+        let side = max(image.width, image.height)
+        guard side > maxTextureSide else { return (image, false) }
+        let scale = Double(maxTextureSide) / Double(side)
+        let w = Int(Double(image.width) * scale), h = Int(Double(image.height) * scale)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                      | CGBitmapInfo.byteOrder32Little.rawValue) else { return (image, false) }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (ctx.makeImage() ?? image, true)
+    }
+
+    // MARK: - T9b memory limit test
+
+    /// The simulator reports 0 MB available, so the floor check never trips
+    /// there; cap it so a simulator run can't eat the host Mac's memory.
+    #if targetEnvironment(simulator)
+    static let memoryTestMaxFrames = 4
+    #else
+    static let memoryTestMaxFrames = 40
+    #endif
+
+    /// Clears the texture cache, then holds decoded full-size HIF/JPG frames
+    /// until iOS sends a memory warning, or available memory would no longer
+    /// fit two more frames plus 150 MB, or `memoryTestMaxFrames` are held.
+    /// Progress is saved after every frame so a kill still leaves a result.
+    func runMemoryTest() {
+        guard testRunning == nil, let entry, !cancel.isSet else { return }
+        testRunning = "Memory test…"
+        memoryWarningFlag = false
+        MTLTextureCache.shared.clear()
+        let url = entry.previewURL
+        let startAvail = MemoryInfo.availableMB
+        track { [weak self] in
+            guard let self else { return }
+            var held: [CGImage] = []
+            var result = ViewerStats.MemoryTest(entitlementRequested: ProbeBuild.increasedMemoryLimitEntitlementRequested,
+                                                availableAtStartMB: startAvail, framesHeld: 0, frameMB: 0,
+                                                footprintAtStopMB: MemoryInfo.footprintMB,
+                                                availableAtStopMB: startAvail, stoppedBy: "running")
+            while true {
+                if self.cancel.isSet { result.stoppedBy = "stopped"; break }
+                if self.memoryWarningFlag { result.stoppedBy = "memory-warning"; break }
+                let avail = MemoryInfo.availableMB
+                // Stop while two more frames (plus decoder working memory)
+                // would still fit, so the test ends before jetsam does.
+                let needed = result.frameMB > 0 ? 2 * result.frameMB + 150 : 600
+                if avail > 0, avail < needed { result.stoppedBy = "available-floor"; break }
+                if held.count >= Self.memoryTestMaxFrames { result.stoppedBy = "limit-reached"; break }
+                do {
+                    let d = try await self.previewDecoder.decode(url: url)
+                    result.frameMB = d.cgImage.bytesPerRow * d.cgImage.height / 1_048_576
+                    held.append(d.cgImage)
+                } catch {
+                    self.stats.error("memory test decode: \(FolderStore.describe(error))")
+                    result.stoppedBy = "decode-failed"
+                    break
+                }
+                result.framesHeld = held.count
+                result.footprintAtStopMB = MemoryInfo.footprintMB
+                result.footprintPeakMB = max(result.footprintPeakMB, result.footprintAtStopMB)
+                result.availableAtStopMB = MemoryInfo.availableMB
+                self.testRunning = "Memory test: \(held.count) frames, \(result.footprintAtStopMB) MB used"
+                self.stats.memoryTest = result
+                self.stats.save()
+            }
+            result.footprintAtStopMB = MemoryInfo.footprintMB
+            result.footprintPeakMB = max(result.footprintPeakMB, result.footprintAtStopMB)
+            result.availableAtStopMB = MemoryInfo.availableMB
+            held.removeAll()
+            self.stats.memoryTest = result
+            self.stats.save()
+            self.testRunning = nil
+            self.message = "Memory test: \(result.framesHeld) frames held (\(result.stoppedBy))."
+            self.request(.back)
+        }
+    }
+
+    // MARK: - T10 thermal test
+
+    /// 5 minutes of back-to-back full HIF/JPG decodes (cycling through the
+    /// folder, not displayed), recording decode time and thermal state per
+    /// 30 s window. Stops after 10 decode failures in a row.
+    func runThermalTest() {
+        guard testRunning == nil, !entries.isEmpty, !cancel.isSet else { return }
+        testRunning = "Thermal test…"
+        let urls = entries.map(\.previewURL)
+        track { [weak self] in
+            guard let self else { return }
+            let start = self.clock.now
+            var windowStart = start
+            var window: [Double] = []
+            var result = ViewerStats.ThermalTest(seconds: 0, decodes: 0, decodeMsPerWindow: [], thermalPerWindow: [],
+                                                 stoppedBy: "running")
+            var i = 0, failuresInARow = 0
+            func closeWindow() {
+                guard !window.isEmpty else { return }
+                result.decodeMsPerWindow.append(Stats(window).p50)
+                result.thermalPerWindow.append(ProbeReport.thermalName(ProcessInfo.processInfo.thermalState))
+                window.removeAll()
+            }
+            while true {
+                if self.cancel.isSet { result.stoppedBy = "stopped"; break }
+                if BenchmarkRunnerTime.ms(self.clock.now - start) >= 300_000 { result.stoppedBy = "done"; break }
+                if failuresInARow >= 10 { result.stoppedBy = "decode-failed"; break }
+                let t = self.clock.now
+                do {
+                    _ = try await self.previewDecoder.decode(url: urls[i % urls.count])
+                    failuresInARow = 0
+                    window.append(BenchmarkRunnerTime.ms(self.clock.now - t))
+                    result.decodes += 1
+                } catch {
+                    failuresInARow += 1
+                    self.stats.error("thermal decode: \(FolderStore.describe(error))")
+                }
+                i += 1
+                if BenchmarkRunnerTime.ms(self.clock.now - windowStart) >= 30_000 {
+                    closeWindow()
+                    windowStart = self.clock.now
+                    result.seconds = (BenchmarkRunnerTime.ms(self.clock.now - start) / 100).rounded() / 10
+                    self.stats.thermalTest = result
+                    self.stats.save()
+                    self.testRunning = "Thermal test: \(Int(result.seconds)) s of 300 · \(result.thermalPerWindow.last ?? "?")"
+                }
+            }
+            closeWindow()
+            result.seconds = (BenchmarkRunnerTime.ms(self.clock.now - start) / 100).rounded() / 10
+            self.stats.thermalTest = result
+            self.stats.save()
+            self.testRunning = nil
+            self.message = "Thermal test \(result.stoppedBy) after \(Int(result.seconds)) s."
+        }
+    }
+}
+
+/// Build facts the report needs.
+enum ProbeBuild {
+    /// The project requests com.apple.developer.kernel.increased-memory-limit
+    /// (M2+). Whether the signed app actually carries it is checked on the
+    /// archive before upload; the "available at start" figures show the effect.
+    static let increasedMemoryLimitEntitlementRequested = true
+}
+
+/// `ms(_:)` lives at file scope in BenchmarkRunner.swift; this alias keeps
+/// call sites inside @MainActor types unambiguous.
+enum BenchmarkRunnerTime {
+    static func ms(_ d: Duration) -> Double { PhotoXProbe.ms(d) }
+}

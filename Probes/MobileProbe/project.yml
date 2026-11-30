@@ -98,7 +98,9 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: true
+          # One window: the probe's single-activity model and full-screen
+          # viewer assume one scene (Split View with other apps still works).
+          UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -116,6 +118,12 @@ targets:
         # `v0.<commit-count>.0-<sha9>`, shown in the app and in every report
         # so a pasted report says exactly which build produced it.
         GitDescribe: $(GIT_DESCRIBE)
+    # M2: measure whether the increased-memory-limit entitlement raises the
+    # app's memory ceiling (compare with M1 reports, built without it).
+    entitlements:
+      path: MobileProbe/PhotoXProbe.entitlements
+      properties:
+        com.apple.developer.kernel.increased-memory-limit: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoXProbe

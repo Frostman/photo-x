@@ -31,10 +31,16 @@ struct ProbeRootView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Folder \(folder.folderHash)").font(.headline.monospaced())
                             Text(volumeLine(folder.volume)).font(.caption).foregroundStyle(.secondary)
-                            Button("Run tests", systemImage: "play.fill") { model.run(folder) }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(model.busy || model.closing)
-                                .accessibilityIdentifier("probe.folder.\(index).run")
+                            HStack {
+                                Button("Run tests", systemImage: "play.fill") { model.run(folder) }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(model.busy || model.closing)
+                                    .accessibilityIdentifier("probe.folder.\(index).run")
+                                Button("Open viewer", systemImage: "photo") { model.openViewer(folder) }
+                                    .buttonStyle(.bordered)
+                                    .disabled(model.busy || model.closing)
+                                    .accessibilityIdentifier("probe.folder.\(index).viewer")
+                            }
                         }
                         .swipeActions { Button("Remove", role: .destructive) { model.remove(folder) } }
                     }
@@ -57,6 +63,11 @@ struct ProbeRootView: View {
                     LabeledContent("Golden data", value: model.goldenSummary).font(.caption)
                 }
 
+                if model.lastReport == nil, model.lastViewer != nil {
+                    Section {
+                        Button("Build report", systemImage: "doc.text") { model.buildReport() }
+                    }
+                }
                 if let report = model.lastReport {
                     Section("Report") {
                         Text(report.summary)
@@ -86,6 +97,11 @@ struct ProbeRootView: View {
                         } message: {
                             Text("Stops the running test or drive check and releases the drive so it's safe to unplug. The app stays open. Nothing is ever written to the drive.")
                         }
+                }
+            }
+            .fullScreenCover(isPresented: Binding(get: { model.viewer != nil }, set: { _ in })) {
+                if let session = model.viewer {
+                    ViewerView(session: session, closing: model.closing) { model.closeViewer() }
                 }
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in

@@ -1,0 +1,152 @@
+import Metal
+import QuartzCore
+import UIKit
+
+/// iOS host for the shared PhotoX `CanvasRenderer`: a CAMetalLayer-backed
+/// view with the Mac canvas's viewport rules (device pixels, +y up), pinch
+/// zoom around the fingers, pan when zoomed, double-tap fit ↔ 1:1 at the
+/// tap, and horizontal swipes for next/previous when at fit.
+@MainActor
+final class CanvasUIView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+
+    let renderer: CanvasRenderer
+    private(set) var viewport: CanvasViewport = .identity
+    private(set) var imagePixelSize: CGSize = .zero
+
+    /// Texture bound and on screen (token from `setImage`).
+    var onTextureReady: ((_ token: String) -> Void)?
+    /// Pixel zoom changed: (previous, current). 1.0 = one image pixel per device pixel.
+    var onPixelZoomChanged: ((_ previous: CGFloat, _ current: CGFloat) -> Void)?
+    /// +1 = next photo, -1 = previous.
+    var onSwipe: ((_ step: Int) -> Void)?
+
+    private var lastPixelZoom: CGFloat = 0
+    /// A pinch in progress or just finished: the finger left on the glass
+    /// afterwards must not count as a swipe.
+    private var pinching = false
+    private var pinchEndedAt: Date = .distantPast
+
+    /// nil when Metal / the shared renderer can't be created.
+    static func make() -> CanvasUIView? {
+        CanvasRenderer(layerPixelFormat: .bgra8Unorm_srgb).map(CanvasUIView.init(renderer:))
+    }
+
+    private init(renderer: CanvasRenderer) {
+        self.renderer = renderer
+        super.init(frame: .zero)
+        // Same layer setup as the Mac canvas (ImageCanvasNSView).
+        metalLayer.device = renderer.device
+        metalLayer.pixelFormat = .bgra8Unorm_srgb
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metalLayer.framebufferOnly = true
+        backgroundColor = .black
+        isMultipleTouchEnabled = true
+
+        renderer.onTextureReady = { [weak self] token, size in
+            guard let self else { return }
+            self.imagePixelSize = size
+            self.applyViewport(self.viewport)
+            self.onTextureReady?(token)
+        }
+
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        for g in [pinch, pan, doubleTap] as [UIGestureRecognizer] { addGestureRecognizer(g) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = window?.screen.scale ?? traitCollection.displayScale
+        let drawable = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        if drawable.width > 0, drawable.height > 0, metalLayer.drawableSize != drawable {
+            metalLayer.drawableSize = drawable
+        }
+        applyViewport(viewport)
+    }
+
+    // MARK: - Image + viewport
+
+    func setImage(_ cgImage: CGImage, token: String, orientation: Int, key: DecodeKey) {
+        renderer.setImage(cgImage, token: token, orientation: orientation, key: key)
+    }
+
+    var pixelZoom: CGFloat {
+        guard imagePixelSize.width > 0, metalLayer.drawableSize.width > 0 else { return 0 }
+        return viewport.pixelZoom(imagePixelSize: imagePixelSize, viewPixelSize: metalLayer.drawableSize)
+    }
+
+    func resetToFit() { applyViewport(.identity) }
+
+    /// Clamp, render, and report zoom changes (drives the one-way auto-swap).
+    private func applyViewport(_ vp: CanvasViewport) {
+        var v = vp
+        if imagePixelSize.width > 0, metalLayer.drawableSize.width > 0 {
+            v = vp.clampedOffset(imagePixelSize: imagePixelSize, viewPixelSize: metalLayer.drawableSize)
+        }
+        viewport = v
+        renderer.setViewport(v)
+        renderer.draw(in: metalLayer)
+        let pz = pixelZoom
+        if pz != lastPixelZoom {
+            let previous = lastPixelZoom
+            lastPixelZoom = pz
+            onPixelZoomChanged?(previous, pz)
+        }
+    }
+
+    // MARK: - Gestures (UIKit y-down points → device pixels, +y up)
+
+    private func devicePoint(_ p: CGPoint) -> CGPoint {
+        let s = metalLayer.drawableSize.width / max(bounds.width, 1)
+        return CGPoint(x: p.x * s, y: (bounds.height - p.y) * s)
+    }
+
+    @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
+        switch g.state {
+        case .began: pinching = true
+        case .ended, .cancelled, .failed: pinching = false; pinchEndedAt = Date()
+        default: break
+        }
+        guard g.state == .changed || g.state == .ended else { return }
+        let focal = devicePoint(g.location(in: self))
+        applyViewport(viewport.zoomed(by: g.scale, around: focal, viewSize: metalLayer.drawableSize))
+        g.scale = 1
+    }
+
+    @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+        let t = g.translation(in: self)
+        if viewport.scale > 1.001 {
+            // Zoomed in: pan the image.
+            let s = metalLayer.drawableSize.width / max(bounds.width, 1)
+            applyViewport(viewport.panned(by: CGPoint(x: t.x * s, y: -t.y * s)))
+            g.setTranslation(.zero, in: self)
+        } else if g.state == .ended, !pinching, Date().timeIntervalSince(pinchEndedAt) > 0.5,
+                  abs(t.x) > 60, abs(t.x) > abs(t.y) * 1.5 {
+            // At fit: a horizontal swipe moves to the next / previous photo.
+            onSwipe?(t.x < 0 ? 1 : -1)
+        }
+    }
+
+    /// Same rule as the Mac's double-click: from fit, zoom to 1:1 keeping the
+    /// tapped pixel under the finger; from 1:1 or closer, back to fit.
+    @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
+        let size = metalLayer.drawableSize
+        guard imagePixelSize.width > 0, size.width > 0 else { return }
+        if pixelZoom < 0.99 {
+            let fit = CanvasViewport.fitScale(imagePixelSize: imagePixelSize, viewPixelSize: size)
+            let factor = fit > 0 ? 1.0 / fit : 1.0
+            applyViewport(CanvasViewport.identity.zoomed(by: factor, around: devicePoint(g.location(in: self)),
+                                                         viewSize: size))
+        } else {
+            applyViewport(.identity)
+        }
+    }
+}

@@ -23,17 +23,21 @@ struct ProbeReport: Codable, Sendable {
     var run: RunResult?
     var reopenChecks: [ReopenCheck]
     var driveEvents: [DriveEvent] = []
+    var viewer: ViewerSummary?
+
+    nonisolated static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
+    }
 
     @MainActor
     static func device() -> Device {
-        let thermal: String
-        switch ProcessInfo.processInfo.thermalState {
-        case .nominal: thermal = "nominal"
-        case .fair: thermal = "fair"
-        case .serious: thermal = "serious"
-        case .critical: thermal = "critical"
-        @unknown default: thermal = "unknown"
-        }
+        let thermal = thermalName(ProcessInfo.processInfo.thermalState)
         return Device(
             model: DeviceInfo.modelIdentifier,
             os: DeviceInfo.osVersion,
@@ -88,6 +92,25 @@ struct ProbeReport: Codable, Sendable {
             if run.noCacheFailures > 0 { lines.append("F_NOCACHE failed on \(run.noCacheFailures) files: their reads may be cached") }
             if run.errorCount > 0 { lines.append("Errors: \(run.errorCount) (first \(run.errors.count) in JSON)") }
         }
+        if let v = viewer {
+            let ended = !v.endedUnexpectedly ? ""
+                : (v.endedInBackground ? " · ENDED IN BACKGROUND (iOS closed the suspended app)"
+                                       : " · ENDED UNEXPECTEDLY in foreground (likely memory)")
+            let when = ISO8601DateFormatter().string(from: v.startedAt)
+            lines.append("Viewer · \(when) · \(v.build) · folder \(v.folderHash) · \(v.entries) photos\(ended)\(v.downscaledForGPULimit ? " · DOWNSCALED for GPU texture limit (simulator)" : "")\(v.leftForegroundDuringTest ? " · app left foreground during a test" : "")")
+            lines.append("T8 HIF/JPG \(v.hifPixels ?? "?") \(v.hifColorSpace ?? "?"): read+decode \(p(v.hifDecodeMs)) · upload \(p(v.hifUploadMs))")
+            lines.append("T8 RAW \(v.rawPixels ?? "?") \(v.rawColorSpace ?? "?"): read+decode \(p(v.rawDecodeMs)) · upload \(p(v.rawUploadMs))")
+            lines.append("T8 next photo: prefetched \(p(v.navHitMs)) · not prefetched \(p(v.navMissMs)) · RAW switch \(p(v.rawSwapMs)) · prefetch \(p(v.prefetchMs)) · auto-swaps \(v.autoSwaps)")
+            lines.append("T9 memory while browsing (150 ms samples): peak \(v.footprintPeakMB ?? -1) MB, last \(v.footprintLastMB ?? -1) MB · min available \(v.availableMinMB ?? -1) MB · warnings \(v.memoryWarnings)")
+            if let m = v.memoryTest {
+                lines.append("T9b memory limit (entitlement \(m.entitlementRequested ? "requested" : "not requested")): \(m.framesHeld) × \(m.frameMB) MB frames · footprint peak \(m.footprintPeakMB) MB · available at start \(m.availableAtStartMB) MB, at stop \(m.availableAtStopMB) MB · stopped by \(m.stoppedBy)")
+            }
+            if let t = v.thermalTest {
+                lines.append("T10 thermal \(Int(t.seconds)) s, \(t.decodes) decodes (\(t.stoppedBy)): p50 per 30 s \(t.decodeMsPerWindow.map { "\(Int($0))" }.joined(separator: "/")) ms · \(t.thermalPerWindow.joined(separator: "/"))")
+            }
+            lines.append("T11 display gamut \(v.displayGamut ?? "?") · EDR headroom \(v.edrHeadroomPotential.map { String(format: "%.1f", $0) } ?? "?")")
+            if v.errorCount > 0 { lines.append("Viewer errors: \(v.errorCount) (first \(v.errors.count) in JSON)") }
+        }
         if !driveEvents.isEmpty {
             lines.append("T1 drive return: " + driveEvents.map { "\($0.folderHash) \($0.outcome) after \($0.afterSeconds) s" }.joined(separator: ", "))
         }
@@ -105,6 +128,11 @@ struct ProbeReport: Codable, Sendable {
         enc.dateEncodingStrategy = .iso8601
         let json = (try? enc.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         return summary + "\n\n```json\n" + json + "\n```\n"
+    }
+
+    /// "p50 X ms p95 Y ms (n=N)", or "– (n=0)" when nothing was measured.
+    private func p(_ s: Stats) -> String {
+        s.n == 0 ? "– (n=0)" : "p50 \(s.p50) ms p95 \(s.p95) ms (n=\(s.n))"
     }
 
     private func flag(_ b: Bool?) -> String { b.map { $0 ? "yes" : "no" } ?? "?" }

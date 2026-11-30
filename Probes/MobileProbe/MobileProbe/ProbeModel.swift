@@ -20,6 +20,14 @@ final class ProbeModel {
     private(set) var lastReport: ProbeReport?
     private(set) var copied = false
     private(set) var driveEvents: [DriveEvent] = []
+    /// The open viewer (M2); nil when closed. Its folder access is the
+    /// current activity, so Close and "safe to unplug" cover it too.
+    private(set) var viewer: ViewerSession?
+    /// Last viewer session, for the report.
+    private(set) var lastViewer: ViewerSummary?
+    /// Last finished M1 run, kept so later reports (viewer, reopen) still
+    /// include it.
+    private var lastRun: RunResult?
 
     /// What the current activity is doing (progress text), or nil when idle.
     private(set) var activityStatus: String?
@@ -48,6 +56,20 @@ final class ProbeModel {
 
     init() {
         refresh()
+        // A viewer session still marked open on disk means the app died
+        // while viewing. Record that once on the session itself, so later
+        // launches and reports keep saying so.
+        if var previous = ViewerStats.loadLast() {
+            if previous.open {
+                previous.open = false
+                previous.endedUnexpectedly = true
+                previous.save()
+                lastOutcome = previous.inBackground
+                    ? "The last viewer session ended while the app was in the background (iOS may close suspended apps). Its numbers are in the report."
+                    : "The last viewer session ended unexpectedly in the foreground (likely memory). Its numbers are in the report."
+            }
+            lastViewer = ViewerSummary(previous)
+        }
         NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -143,7 +165,7 @@ final class ProbeModel {
                 if check.result == "resolve-failed" { missing.append(folder) }
             }
             self.refresh()
-            self.lastReport = self.makeReport(run: nil)
+            self.lastReport = self.makeReport(run: self.lastRun)
             if cancel.isSet {
                 self.lastOutcome = "Stopped. Reopen check: " + results.joined(separator: ", ") + "."
                 return
@@ -153,7 +175,7 @@ final class ProbeModel {
                 return
             }
             await self.waitForDrives(missing, cancel: cancel)
-            self.lastReport = self.makeReport(run: nil)
+            self.lastReport = self.makeReport(run: self.lastRun)
         }
     }
 
@@ -195,6 +217,42 @@ final class ProbeModel {
         }
     }
 
+    /// M2: open the viewer on a folder. The folder stays open (one activity)
+    /// until Done or Close; then every read is awaited before release.
+    func openViewer(_ folder: SavedFolder) {
+        start("Opening viewer…") { cancel in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+                return
+            }
+            if cancel.isSet {
+                url.stopAccessingSecurityScopedResource()
+                self.lastOutcome = "Stopped before the viewer opened."
+                return
+            }
+            let session = ViewerSession(folder: url, folderHash: folder.folderHash, cancel: cancel)
+            self.viewer = session
+            self.progress("Viewer open · the drive is in use.")
+            UIApplication.shared.isIdleTimerDisabled = true
+            await session.load()
+            while !cancel.isSet { try? await Task.sleep(for: .milliseconds(200)) }
+            await session.shutdown()
+            UIApplication.shared.isIdleTimerDisabled = false
+            url.stopAccessingSecurityScopedResource()
+            self.lastViewer = ViewerSummary(session.stats)
+            self.viewer = nil
+            let report = self.makeReport(run: self.lastRun)
+            self.lastReport = report
+            ReportStore.save(report)
+            self.lastOutcome = "Viewer closed. Report saved."
+        }
+    }
+
+    /// Done in the viewer = Close: stop everything and release the drive.
+    func closeViewer() { closeFolder() }
+
     /// Tests 3–7 on one folder.
     func run(_ folder: SavedFolder) {
         start("Opening folder…") { cancel in
@@ -228,6 +286,7 @@ final class ProbeModel {
             UIApplication.shared.isIdleTimerDisabled = false
             self.runInProgress = false
             result.interrupted = self.leftForegroundDuringRun
+            self.lastRun = result
             let report = self.makeReport(run: result)
             self.lastReport = report
             ReportStore.save(report)
@@ -264,7 +323,13 @@ final class ProbeModel {
         }
         return ProbeReport(device: ProbeReport.device(),
                            golden: golden.map { "\($0.metadata.count) images · exiftool \($0.exiftoolVersion)" },
-                           run: run, reopenChecks: checks, driveEvents: Array(driveEvents.suffix(10)))
+                           run: run, reopenChecks: checks, driveEvents: Array(driveEvents.suffix(10)),
+                           viewer: lastViewer)
+    }
+
+    /// Report from saved state only (e.g. after an unexpected viewer end).
+    func buildReport() {
+        lastReport = makeReport(run: lastRun)
     }
 
     func copyReport() {
