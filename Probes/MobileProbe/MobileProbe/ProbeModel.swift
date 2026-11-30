@@ -28,6 +28,9 @@ final class ProbeModel {
     /// Last finished M1 run, kept so later reports (viewer, reopen) still
     /// include it.
     private var lastRun: RunResult?
+    /// Last one-click benchmark; dropped by a later plain run or viewer
+    /// session, so a report never mixes it with newer numbers.
+    private var lastBenchmark: QuickBenchmark?
 
     /// What the current activity is doing (progress text), or nil when idle.
     private(set) var activityStatus: String?
@@ -242,6 +245,7 @@ final class ProbeModel {
             UIApplication.shared.isIdleTimerDisabled = false
             url.stopAccessingSecurityScopedResource()
             self.lastViewer = ViewerSummary(session.stats)
+            self.lastBenchmark = nil
             self.viewer = nil
             let report = self.makeReport(run: self.lastRun)
             self.lastReport = report
@@ -268,25 +272,13 @@ final class ProbeModel {
                 self.lastOutcome = "Stopped before the test started."
                 return
             }
-            self.runsThisLaunch += 1
-            self.leftForegroundDuringRun = false
-            self.runInProgress = true
             // A run takes minutes; don't let auto-lock suspend it mid-way.
             UIApplication.shared.isIdleTimerDisabled = true
-            let runner = BenchmarkRunner(folder: url, folderHash: folder.folderHash, golden: self.golden,
-                                         runNumber: self.runsThisLaunch, cancel: cancel) { message in
-                // The model lives as long as the app; a strong capture is fine.
-                Task { @MainActor in self.progress(message) }
-            }
-            var result = await Task.detached(priority: .userInitiated) {
-                let r = runner.run()
-                url.stopAccessingSecurityScopedResource()
-                return r
-            }.value
+            let result = await self.runTests(url, folder, cancel)
+            url.stopAccessingSecurityScopedResource()
             UIApplication.shared.isIdleTimerDisabled = false
-            self.runInProgress = false
-            result.interrupted = self.leftForegroundDuringRun
             self.lastRun = result
+            self.lastBenchmark = nil
             let report = self.makeReport(run: result)
             self.lastReport = report
             ReportStore.save(report)
@@ -295,6 +287,81 @@ final class ProbeModel {
             } else {
                 self.lastOutcome = "Done in \(result.seconds) s. Report saved."
                     + (result.interrupted ? " The app left the foreground: timings are unreliable, run again." : "")
+            }
+        }
+    }
+
+    /// Tests 3–7 on an open folder.
+    private func runTests(_ url: URL, _ folder: SavedFolder, _ cancel: CancelFlag) async -> RunResult {
+        runsThisLaunch += 1
+        leftForegroundDuringRun = false
+        runInProgress = true
+        let runner = BenchmarkRunner(folder: url, folderHash: folder.folderHash, golden: golden,
+                                     runNumber: runsThisLaunch, cancel: cancel) { message in
+            // The model lives as long as the app; a strong capture is fine.
+            Task { @MainActor in self.progress(message) }
+        }
+        var result = await Task.detached(priority: .userInitiated) { runner.run() }.value
+        runInProgress = false
+        result.interrupted = leftForegroundDuringRun
+        return result
+    }
+
+    /// One click on the sample shoot: sample check, tests 3–7, the viewer's
+    /// decode + upload on fixed files, the upload comparison; then the report
+    /// is saved and copied. See `QuickBenchmark`.
+    func benchmark(_ folder: SavedFolder) {
+        start("Benchmark: opening folder…") { cancel in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+                return
+            }
+            UIApplication.shared.isIdleTimerDisabled = true
+            let started = Date()
+            var bench = QuickBenchmark(thermalStart: ProbeReport.thermalName(ProcessInfo.processInfo.thermalState))
+            let say: @Sendable (String) -> Void = { message in Task { @MainActor in self.progress(message) } }
+            self.progress("Benchmark: checking the sample…")
+            let golden = self.golden
+            let listed = await Task.detached { try? QuickBenchmark.sampleCheck(folder: url, golden: golden) }.value
+            bench.sample = listed?.0
+            let urls = listed?.1 ?? []
+            if !cancel.isSet {
+                self.lastRun = await self.runTests(url, folder, cancel)
+            }
+            // Keep watching for the app leaving the foreground (runTests
+            // reset the flag when it started).
+            self.runInProgress = true
+            if !cancel.isSet {
+                bench.pipeline = await Task.detached(priority: .userInitiated) {
+                    await QuickBenchmark.pipeline(urls, cancel: cancel, progress: say)
+                }.value
+            }
+            if !cancel.isSet {
+                bench.uploadComparisons = await Task.detached(priority: .userInitiated) {
+                    QuickBenchmark.comparisons(urls, cancel: cancel, progress: say)
+                }.value
+            }
+            url.stopAccessingSecurityScopedResource()
+            UIApplication.shared.isIdleTimerDisabled = false
+            self.runInProgress = false
+            bench.interrupted = self.leftForegroundDuringRun
+            bench.cancelled = cancel.isSet
+            bench.seconds = Int(Date().timeIntervalSince(started))
+            bench.thermalEnd = ProbeReport.thermalName(ProcessInfo.processInfo.thermalState)
+            self.lastBenchmark = bench
+            // This run's numbers only: an older viewer session would mix in.
+            self.lastViewer = nil
+            let report = self.makeReport(run: self.lastRun)
+            self.lastReport = report
+            ReportStore.save(report)
+            if bench.cancelled {
+                self.lastOutcome = "Benchmark stopped after \(bench.seconds) s. Partial report saved."
+            } else {
+                self.copyReport()
+                self.lastOutcome = "Benchmark done in \(bench.seconds) s. Report saved and copied."
+                    + (bench.interrupted ? " The app left the foreground: timings are unreliable, run again." : "")
             }
         }
     }
@@ -324,7 +391,7 @@ final class ProbeModel {
         return ProbeReport(device: ProbeReport.device(),
                            golden: golden.map { "\($0.metadata.count) images · exiftool \($0.exiftoolVersion)" },
                            run: run, reopenChecks: checks, driveEvents: Array(driveEvents.suffix(10)),
-                           viewer: lastViewer)
+                           viewer: lastViewer, benchmark: lastBenchmark)
     }
 
     /// Report from saved state only (e.g. after an unexpected viewer end).

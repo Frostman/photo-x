@@ -40,6 +40,10 @@ struct ProbeRootView: View {
                                     .buttonStyle(.bordered)
                                     .disabled(model.busy || model.closing)
                                     .accessibilityIdentifier("probe.folder.\(index).viewer")
+                                Button("Benchmark", systemImage: "speedometer") { model.benchmark(folder) }
+                                    .buttonStyle(.bordered)
+                                    .disabled(model.busy || model.closing)
+                                    .accessibilityIdentifier("probe.folder.\(index).benchmark")
                             }
                         }
                         .swipeActions { Button("Remove", role: .destructive) { model.remove(folder) } }
@@ -52,7 +56,7 @@ struct ProbeRootView: View {
                 } header: {
                     Text("Folders")
                 } footer: {
-                    Text("Pick the folder holding the sample shoot on the card or SSD. Use “Reopen saved folders” after relaunching, replugging, rebooting or sleeping. Nothing is written next to the photos.")
+                    Text("Pick the folder holding the sample shoot on the card or SSD. “Benchmark” runs every test on it in one go (a few minutes) and copies the report. Use “Reopen saved folders” after relaunching, replugging, rebooting or sleeping. Nothing is written next to the photos.")
                 }
 
                 Section("Status") {

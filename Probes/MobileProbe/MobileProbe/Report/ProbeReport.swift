@@ -24,6 +24,8 @@ struct ProbeReport: Codable, Sendable {
     var reopenChecks: [ReopenCheck]
     var driveEvents: [DriveEvent] = []
     var viewer: ViewerSummary?
+    /// The one-click benchmark (`QuickBenchmark`), when it's the latest run.
+    var benchmark: QuickBenchmark?
 
     nonisolated static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
         switch state {
@@ -50,6 +52,7 @@ struct ProbeReport: Codable, Sendable {
     var summary: String {
         var lines = ["PhotoX Probe report v\(version) · \(device.model) · iOS \(device.os) · \(device.build)"]
         lines.append("RAM \(device.ramGB) GB · app memory available \(device.appMemoryAvailableMB) MB · thermal \(device.thermal)")
+        if let benchmark { lines += benchmark.summaryLines }
         if let run {
             let v = run.volume
             lines.append("Folder \(run.folderHash) · \(v.fsType ?? "?")/\(v.fileSystem ?? "?") · removable \(flag(v.isRemovable)) · internal \(flag(v.isInternal)) · \(run.seconds) s · run #\(run.runNumber) this launch\(run.runNumber > 1 ? " (may be cache-warm)" : "")\(run.interrupted ? " · INTERRUPTED: app left the foreground, timings unreliable" : "")")
@@ -106,16 +109,7 @@ struct ProbeReport: Codable, Sendable {
             if let g = v.gridThumbMs {
                 lines.append("Grid thumbnails \(v.gridThumbPixels ?? "?"): \(p(g)) · full-image fallbacks \(v.gridThumbFullDecodes ?? 0)")
             }
-            if let c = v.uploadComparison {
-                func r(_ x: UploadComparison.Row) -> String {
-                    if let e = x.error, x.totalMs == nil { return "\(x.name) failed (\(e))" }
-                    let d = x.decodeMs.map { "\(Int($0.rounded()))" } ?? "?", u = x.uploadMs.map { "\(Int($0.rounded()))" } ?? "?"
-                    let t = x.totalMs.map { "\(Int($0.rounded()))" } ?? "?", f = x.firstMs.map { "\(Int($0.rounded()))" } ?? "?"
-                    return "\(x.name) [\(x.layout ?? "?")] \(d)+\(u)=\(t) ms (first \(f)) +\(x.peakDeltaMB ?? 0) MB\(x.maxDiff.map { " Δ\($0)" } ?? "")"
-                }
-                lines.append("Upload comparison \(c.format ?? "?") \(c.pixels ?? "?") (decode+upload, median of \(c.rounds))\(c.croppedForGPULimit ? " (cropped to GPU limit, simulator)" : ""): "
-                    + c.rows.map(r).joined(separator: " · "))
-            }
+            if let c = v.uploadComparison { lines.append(c.summaryLine) }
             lines.append("T8 next photo: prefetched \(p(v.navHitMs)) · not prefetched \(p(v.navMissMs)) · RAW switch \(p(v.rawSwapMs)) · prefetch \(p(v.prefetchMs)) · auto-swaps \(v.autoSwaps)")
             lines.append("T9 memory while browsing (150 ms samples): peak \(v.footprintPeakMB ?? -1) MB, last \(v.footprintLastMB ?? -1) MB · min available \(v.availableMinMB ?? -1) MB · warnings \(v.memoryWarnings)")
             if let c = v.rawComparison {
