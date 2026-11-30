@@ -42,7 +42,12 @@ final class ViewerSession {
 
     private weak var canvas: CanvasUIView?
     private let previewDecoder = PreviewDecoder(bytesCache: nil)
-    private let rawDecoder = RAWImageIODecoder()
+    /// iOS RAW: Core Image (full sensor resolution). The Mac's ImageIO path
+    /// is kept only for the comparison test (it returns the embedded JPEG).
+    private let rawDecoder = RAWCoreImageDecoder()
+    private let rawImageIODecoder = RAWImageIODecoder()
+    /// Photos kept on the GPU (current + RAW + neighbours); adjustable.
+    private(set) var cacheCapacity = ViewerSession.textureCapacity
     private let clock = ContinuousClock()
 
     private struct Request {
@@ -92,6 +97,7 @@ final class ViewerSession {
         stats = ViewerStats(folderHash: folderHash, startedAt: .now, entries: 0, build: DeviceInfo.appVersion)
         MTLTextureCache.shared.clear()
         MTLTextureCache.shared.setCapacity(Self.textureCapacity)
+        stats.cacheCapacity = Self.textureCapacity
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
                                         object: nil, queue: .main) { [weak self] _ in
@@ -164,6 +170,7 @@ final class ViewerSession {
     func attach(_ canvas: CanvasUIView) {
         self.canvas = canvas
         canvas.onSwipe = { [weak self] step in self?.step(step) }
+        canvas.onToggleVariant = { [weak self] in self?.toggleVariant() }
         canvas.onPixelZoomChanged = { [weak self] previous, current in self?.maybeAutoSwap(previous, current) }
         let traits = canvas.traitCollection
         stats.displayGamut = traits.displayGamut == .P3 ? "P3" : (traits.displayGamut == .SRGB ? "sRGB" : "unspecified")
@@ -204,6 +211,15 @@ final class ViewerSession {
     }
 
     func toggleVariant() { setVariant(requestedVariant == .preview ? .raw : .preview) }
+
+    /// How many full-size photos stay on the GPU (4 / 8 / 12).
+    func setCacheCapacity(_ n: Int) {
+        guard !cancel.isSet, testRunning == nil else { return }
+        cacheCapacity = n
+        MTLTextureCache.shared.setCapacity(n)
+        stats.cacheCapacity = n
+        stats.save()
+    }
 
     /// One-way: only the < 1.0 → >= 1.0 crossing while HIF/JPG is showing.
     private func maybeAutoSwap(_ previous: CGFloat, _ current: CGFloat) {
@@ -360,7 +376,8 @@ final class ViewerSession {
                     guard !self.cancel.isSet else { return }
                     let (image, scaled) = await Task.detached { Self.fitForGPU(decoded.cgImage) }.value
                     if scaled { self.stats.downscaledForGPULimit = true }
-                    guard !self.cancel.isSet else { return }
+                    // A test may have started meanwhile (memory test clears the cache).
+                    guard !self.cancel.isSet, self.testRunning == nil else { return }
                     _ = try await MTLTextureCache.shared.warm(cgImage: image, key: k, orientation: decoded.orientation)
                     self.stats.prefetchMs.append(self.round2(BenchmarkRunnerTime.ms(self.clock.now - t0)))
                 } catch {
@@ -384,9 +401,13 @@ final class ViewerSession {
     }
 
     private var lastSavedPeakMB = 0
+    /// Highest footprint since `resetTestPeak()`, for per-test peaks.
+    private var testPeakMB = 0
+    private func resetTestPeak() { testPeakMB = MemoryInfo.footprintMB }
 
     private func sampleMemory() {
         let fp = MemoryInfo.footprintMB
+        testPeakMB = max(testPeakMB, fp)
         stats.footprintPeakMB = max(stats.footprintPeakMB ?? fp, fp)
         // Persist a rising peak right away: a kill mid-decode must not lose it.
         if let peak = stats.footprintPeakMB, peak >= lastSavedPeakMB + 50 {
@@ -440,12 +461,25 @@ final class ViewerSession {
     static let memoryTestMaxFrames = 40
     #endif
 
-    /// Clears the texture cache, then holds decoded full-size HIF/JPG frames
-    /// until iOS sends a memory warning, or available memory would no longer
-    /// fit two more frames plus 150 MB, or `memoryTestMaxFrames` are held.
-    /// Progress is saved after every frame so a kill still leaves a result.
+    /// How many full-size photos the app can really keep on the GPU: renders
+    /// the current HIF/JPG once into the 8-bit buffer the canvas uses, then
+    /// creates mipmapped textures from it (exactly what the photo cache
+    /// holds) until iOS sends a memory warning, available memory would no
+    /// longer fit two more textures plus 150 MB, or the cap is reached.
+    /// Decoded CGImages aren't used: M2 showed iOS doesn't count them as
+    /// app memory until drawn. Progress is saved after every texture.
+    /// Tests wait until the current photo and its neighbours have loaded, so
+    /// a decode or prefetch can't overlap and skew the numbers.
+    private func readyForTest() -> Bool {
+        guard displayLoop == nil, !prefetching else {
+            message = "Wait until the photo has finished loading, then start the test."
+            return false
+        }
+        return true
+    }
+
     func runMemoryTest() {
-        guard testRunning == nil, let entry, !cancel.isSet else { return }
+        guard testRunning == nil, let entry, !cancel.isSet, readyForTest() else { return }
         testRunning = "Memory test…"
         memoryWarningFlag = false
         MTLTextureCache.shared.clear()
@@ -453,34 +487,64 @@ final class ViewerSession {
         let startAvail = MemoryInfo.availableMB
         track { [weak self] in
             guard let self else { return }
-            var held: [CGImage] = []
             var result = ViewerStats.MemoryTest(entitlementRequested: ProbeBuild.increasedMemoryLimitEntitlementRequested,
                                                 availableAtStartMB: startAvail, framesHeld: 0, frameMB: 0,
                                                 footprintAtStopMB: MemoryInfo.footprintMB,
                                                 availableAtStopMB: startAvail, stoppedBy: "running")
+            result.unit = "texture"
+            // Decode once, fit to the GPU limit (simulator), keep only the
+            // 8-bit buffer; the decoded image is released before the loop.
+            let pixels: (Int, Int, Data)? = await {
+                guard let decoded = try? await self.previewDecoder.decode(url: url) else { return nil }
+                return await Task.detached {
+                    Self.bitmap8bit(Self.fitForGPU(decoded.cgImage).0)
+                }.value
+            }()
+            guard let pixels, let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+                result.stoppedBy = "setup-failed"
+                self.stats.error("memory test setup failed")
+                self.stats.memoryTest = result
+                self.stats.save()
+                self.testRunning = nil
+                self.request(.back)
+                return
+            }
+            let (w, h, data) = pixels
+            var held: [MTLTexture] = []
             while true {
                 if self.cancel.isSet { result.stoppedBy = "stopped"; break }
                 if self.memoryWarningFlag { result.stoppedBy = "memory-warning"; break }
                 let avail = MemoryInfo.availableMB
-                // Stop while two more frames (plus decoder working memory)
-                // would still fit, so the test ends before jetsam does.
-                let needed = result.frameMB > 0 ? 2 * result.frameMB + 150 : 600
+                let needed = result.frameMB > 0 ? 2 * result.frameMB + 150 : 700
                 if avail > 0, avail < needed { result.stoppedBy = "available-floor"; break }
                 if held.count >= Self.memoryTestMaxFrames { result.stoppedBy = "limit-reached"; break }
-                do {
-                    let d = try await self.previewDecoder.decode(url: url)
-                    result.frameMB = d.cgImage.bytesPerRow * d.cgImage.height / 1_048_576
-                    held.append(d.cgImage)
-                } catch {
-                    self.stats.error("memory test decode: \(FolderStore.describe(error))")
-                    result.stoppedBy = "decode-failed"
-                    break
-                }
+                let made = await Task.detached { () async -> MTLTexture? in
+                    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: w, height: h,
+                                                                     mipmapped: true)
+                    d.usage = [.shaderRead]
+                    d.storageMode = .shared
+                    guard let t = device.makeTexture(descriptor: d) else { return nil }
+                    data.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
+                                                     withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
+                    if let cmd = queue.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() {
+                        blit.generateMipmaps(for: t)
+                        blit.endEncoding()
+                        cmd.commit()
+                        await cmd.completed()
+                    }
+                    return t
+                }.value
+                guard let texture = made else { result.stoppedBy = "texture-failed"; break }
+                held.append(texture)
+                // allocatedSize is 0 in the simulator; fall back to the computed
+                // size (8-bit BGRA + one third for mipmaps).
+                let computedMB = w * h * 4 * 4 / 3 / 1_048_576
+                result.frameMB = max(texture.allocatedSize / 1_048_576, computedMB)
                 result.framesHeld = held.count
                 result.footprintAtStopMB = MemoryInfo.footprintMB
                 result.footprintPeakMB = max(result.footprintPeakMB, result.footprintAtStopMB)
                 result.availableAtStopMB = MemoryInfo.availableMB
-                self.testRunning = "Memory test: \(held.count) frames, \(result.footprintAtStopMB) MB used"
+                self.testRunning = "Memory test: \(held.count) photos on the GPU, \(result.footprintAtStopMB) MB used"
                 self.stats.memoryTest = result
                 self.stats.save()
             }
@@ -491,8 +555,62 @@ final class ViewerSession {
             self.stats.memoryTest = result
             self.stats.save()
             self.testRunning = nil
-            self.message = "Memory test: \(result.framesHeld) frames held (\(result.stoppedBy))."
+            self.message = "Memory test: \(result.framesHeld) full-size photos fit on the GPU (\(result.stoppedBy))."
             self.request(.back)
+        }
+    }
+
+    /// The canvas uploader's format: 8-bit BGRA, sRGB.
+    private nonisolated static func bitmap8bit(_ image: CGImage) -> (Int, Int, Data)? {
+        let w = image.width, h = image.height
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                      | CGBitmapInfo.byteOrder32Little.rawValue),
+              let base = ctx.data else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (w, h, Data(bytes: base, count: w * h * 4))
+    }
+
+    // MARK: - RAW decoder comparison
+
+    /// Decodes the current photo's ARW with both decoders and records size,
+    /// colour space, time and memory, plus whether Core Image lists the A1 II.
+    func runRawComparison() {
+        guard testRunning == nil, let raw = entry?.rawURL, !cancel.isSet, readyForTest() else { return }
+        testRunning = "Comparing RAW decoders…"
+        track { [weak self] in
+            guard let self else { return }
+            var cmp = ViewerStats.RawComparison()
+            let support = RAWCoreImageDecoder.a1IISupport
+            cmp.coreImageListsA1II = support.listed
+            cmp.coreImageSonyModels = support.sonyModels
+            for (name, decoder) in [("imageIO", self.rawImageIODecoder as any ImageDecoder),
+                                    ("coreImage", self.rawDecoder as any ImageDecoder)] {
+                guard !self.cancel.isSet else { break }
+                let before = MemoryInfo.footprintMB
+                self.resetTestPeak()
+                let t = self.clock.now
+                do {
+                    let d = try await decoder.decode(url: raw)
+                    let ms = self.round2(BenchmarkRunnerTime.ms(self.clock.now - t))
+                    self.sampleMemory()
+                    let result = ViewerStats.RawComparison.Decode(
+                        pixels: "\(d.cgImage.width)x\(d.cgImage.height)", colorSpace: d.colorSpaceName,
+                        bitsPerComponent: d.cgImage.bitsPerComponent, ms: ms,
+                        peakDeltaMB: self.testPeakMB - before, error: nil)
+                    if name == "imageIO" { cmp.imageIO = result } else { cmp.coreImage = result }
+                } catch {
+                    let failed = ViewerStats.RawComparison.Decode(pixels: nil, colorSpace: nil, bitsPerComponent: nil,
+                                                                  ms: nil, peakDeltaMB: nil,
+                                                                  error: FolderStore.describe(error))
+                    if name == "imageIO" { cmp.imageIO = failed } else { cmp.coreImage = failed }
+                }
+            }
+            self.stats.rawComparison = cmp
+            self.stats.save()
+            self.testRunning = nil
+            self.message = "RAW: ImageIO \(cmp.imageIO?.pixels ?? "failed") · Core Image \(cmp.coreImage?.pixels ?? "failed")"
         }
     }
 

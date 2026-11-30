@@ -50,8 +50,13 @@ struct ViewerStats: Codable, Sendable {
     var availableLastMB: Int?
     var memoryWarnings = 0
 
+    /// Photos kept on the GPU during the session (last setting). Optional so
+    /// sessions saved by older builds still decode.
+    var cacheCapacity: Int?
+
     // T9b memory limit test, T10 thermal test (separate buttons).
     var memoryTest: MemoryTest?
+    var rawComparison: RawComparison?
     var thermalTest: ThermalTest?
 
     // T11 display facts.
@@ -63,6 +68,9 @@ struct ViewerStats: Codable, Sendable {
 
     struct MemoryTest: Codable, Sendable {
         var entitlementRequested: Bool
+        /// "texture" (M2.1+: full-size mipmapped GPU textures); nil = older
+        /// builds, which held CGImages. Optional so old sessions still decode.
+        var unit: String?
         var availableAtStartMB: Int
         var framesHeld: Int
         var frameMB: Int
@@ -72,6 +80,22 @@ struct ViewerStats: Codable, Sendable {
         var availableAtStopMB: Int
         /// "memory-warning", "available-floor", "limit-reached", "stopped", "running" (if killed)
         var stoppedBy: String
+    }
+
+    struct RawComparison: Codable, Sendable {
+        struct Decode: Codable, Sendable {
+            var pixels: String?
+            var colorSpace: String?
+            var bitsPerComponent: Int?
+            var ms: Double?
+            /// Peak footprint during the decode minus footprint before it.
+            var peakDeltaMB: Int?
+            var error: String?
+        }
+        var imageIO: Decode?
+        var coreImage: Decode?
+        var coreImageListsA1II = false
+        var coreImageSonyModels = 0
     }
 
     struct ThermalTest: Codable, Sendable {
@@ -148,6 +172,8 @@ struct ViewerSummary: Codable, Sendable {
     var availableMinMB: Int?
     var memoryWarnings: Int
     var memoryTest: ViewerStats.MemoryTest?
+    var rawComparison: ViewerStats.RawComparison?
+    var cacheCapacity: Int?
     var thermalTest: ViewerStats.ThermalTest?
     var displayGamut: String?
     var edrHeadroomPotential: Double?
@@ -181,6 +207,8 @@ struct ViewerSummary: Codable, Sendable {
         availableMinMB = s.availableMinMB
         memoryWarnings = s.memoryWarnings
         memoryTest = s.memoryTest
+        rawComparison = s.rawComparison
+        cacheCapacity = s.cacheCapacity
         thermalTest = s.thermalTest
         displayGamut = s.displayGamut
         edrHeadroomPotential = s.edrHeadroomPotential

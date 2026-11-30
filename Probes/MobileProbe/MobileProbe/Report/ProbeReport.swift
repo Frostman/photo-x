@@ -102,8 +102,16 @@ struct ProbeReport: Codable, Sendable {
             lines.append("T8 RAW \(v.rawPixels ?? "?") \(v.rawColorSpace ?? "?"): read+decode \(p(v.rawDecodeMs)) · upload \(p(v.rawUploadMs))")
             lines.append("T8 next photo: prefetched \(p(v.navHitMs)) · not prefetched \(p(v.navMissMs)) · RAW switch \(p(v.rawSwapMs)) · prefetch \(p(v.prefetchMs)) · auto-swaps \(v.autoSwaps)")
             lines.append("T9 memory while browsing (150 ms samples): peak \(v.footprintPeakMB ?? -1) MB, last \(v.footprintLastMB ?? -1) MB · min available \(v.availableMinMB ?? -1) MB · warnings \(v.memoryWarnings)")
+            if let c = v.rawComparison {
+                func d(_ x: ViewerStats.RawComparison.Decode?) -> String {
+                    guard let x else { return "not run" }
+                    if let e = x.error { return "failed (\(e))" }
+                    return "\(x.pixels ?? "?") \(x.bitsPerComponent ?? 0)-bit \(x.colorSpace ?? "?") in \(x.ms ?? 0) ms, peak +\(x.peakDeltaMB ?? 0) MB"
+                }
+                lines.append("RAW decoders: ImageIO \(d(c.imageIO)) · Core Image \(d(c.coreImage)) · Core Image lists A1 II: \(c.coreImageListsA1II ? "yes" : "no") (\(c.coreImageSonyModels) Sony ILCE models)")
+            }
             if let m = v.memoryTest {
-                lines.append("T9b memory limit (entitlement \(m.entitlementRequested ? "requested" : "not requested")): \(m.framesHeld) × \(m.frameMB) MB frames · footprint peak \(m.footprintPeakMB) MB · available at start \(m.availableAtStartMB) MB, at stop \(m.availableAtStopMB) MB · stopped by \(m.stoppedBy)")
+                lines.append("T9b memory limit (\(m.unit ?? "cgimage")s, cache \(v.cacheCapacity ?? 4), entitlement \(m.entitlementRequested ? "requested" : "not requested")): \(m.framesHeld) × \(m.frameMB) MB · footprint peak \(m.footprintPeakMB) MB · available at start \(m.availableAtStartMB) MB, at stop \(m.availableAtStopMB) MB · stopped by \(m.stoppedBy)")
             }
             if let t = v.thermalTest {
                 lines.append("T10 thermal \(Int(t.seconds)) s, \(t.decodes) decodes (\(t.stoppedBy)): p50 per 30 s \(t.decodeMsPerWindow.map { "\(Int($0))" }.joined(separator: "/")) ms · \(t.thermalPerWindow.joined(separator: "/"))")

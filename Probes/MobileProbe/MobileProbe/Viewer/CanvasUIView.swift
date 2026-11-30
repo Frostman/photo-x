@@ -19,8 +19,10 @@ final class CanvasUIView: UIView {
     var onTextureReady: ((_ token: String) -> Void)?
     /// Pixel zoom changed: (previous, current). 1.0 = one image pixel per device pixel.
     var onPixelZoomChanged: ((_ previous: CGFloat, _ current: CGFloat) -> Void)?
-    /// +1 = next photo, -1 = previous.
+    /// +1 = next photo, -1 = previous (swipe or ← / → on a keyboard).
     var onSwipe: ((_ step: Int) -> Void)?
+    /// X on a hardware keyboard: toggle HIF/JPG ↔ RAW, like the Mac.
+    var onToggleVariant: (() -> Void)?
 
     private var lastPixelZoom: CGFloat = 0
     /// A pinch in progress or just finished: the finger left on the glass
@@ -70,6 +72,38 @@ final class CanvasUIView: UIView {
             metalLayer.drawableSize = drawable
         }
         applyViewport(viewport)
+        reclaimKeyboard()
+    }
+
+    // MARK: - Hardware keyboard (← / → / X)
+
+    // Key commands on a first responder that isn't a text input: they repeat
+    // while held (like the Mac), match only unmodified keys (⌘X doesn't
+    // toggle), and never raise the on-screen keyboard.
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let commands = [
+            UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [], action: #selector(keyNext)),
+            UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [], action: #selector(keyPrevious)),
+            UIKeyCommand(input: "x", modifierFlags: [], action: #selector(keyToggle)),
+        ]
+        commands.forEach { $0.wantsPriorityOverSystemBehavior = true }
+        return commands
+    }
+
+    @objc private func keyNext() { onSwipe?(1) }
+    @objc private func keyPrevious() { onSwipe?(-1) }
+    @objc private func keyToggle() { onToggleVariant?() }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        reclaimKeyboard()
+    }
+
+    /// Dialogs and sheets take first responder; take it back afterwards.
+    private func reclaimKeyboard() {
+        if window != nil, !isFirstResponder { becomeFirstResponder() }
     }
 
     // MARK: - Image + viewport
@@ -107,6 +141,11 @@ final class CanvasUIView: UIView {
     private func devicePoint(_ p: CGPoint) -> CGPoint {
         let s = metalLayer.drawableSize.width / max(bounds.width, 1)
         return CGPoint(x: p.x * s, y: (bounds.height - p.y) * s)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        reclaimKeyboard()
+        super.touchesBegan(touches, with: event)
     }
 
     @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {

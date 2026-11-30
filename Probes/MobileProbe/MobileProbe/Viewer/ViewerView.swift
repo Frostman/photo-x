@@ -8,7 +8,7 @@ struct ViewerView: View {
     /// True after Done while everything stops and the drive is released.
     let closing: Bool
     let onDone: () -> Void
-    @FocusState private var keyboardFocus: Bool
+    @State private var showingTests = false
 
     var body: some View {
         ZStack {
@@ -59,12 +59,23 @@ struct ViewerView: View {
                         .toggleStyle(.button)
                         .accessibilityIdentifier("viewer.autoSwap")
 
-                    Menu("Tests") {
-                        Button("Memory limit test") { session.runMemoryTest() }
-                        Button("5-minute thermal test") { session.runThermalTest() }
-                    }
-                    .disabled(session.testRunning != nil)
-                    .accessibilityIdentifier("viewer.tests")
+                    // A plain dialog, not a Menu: the menu with a picker in it
+                    // became keyboard-searchable and raised the on-screen keyboard.
+                    Button("Tests") { showingTests = true }
+                        .disabled(session.testRunning != nil)
+                        .accessibilityIdentifier("viewer.tests")
+                        .confirmationDialog("Tests", isPresented: $showingTests, titleVisibility: .hidden) {
+                            if session.hasRaw {
+                                Button("RAW decoder comparison") { session.runRawComparison() }
+                            }
+                            Button("Memory limit test") { session.runMemoryTest() }
+                            Button("5-minute thermal test") { session.runThermalTest() }
+                            ForEach([4, 8, 12], id: \.self) { n in
+                                Button("Keep \(n) photos on the GPU\(session.cacheCapacity == n ? " ✓" : "")") {
+                                    session.setCacheCapacity(n)
+                                }
+                            }
+                        }
                 }
                 .padding(8)
                 .background(.black.opacity(0.5), in: .rect(cornerRadius: 12))
@@ -72,12 +83,9 @@ struct ViewerView: View {
             .padding()
         }
         .background(.black)
-        .focusable()
-        .focused($keyboardFocus)
-        .onAppear { keyboardFocus = true }
-        .onKeyPress(.leftArrow) { session.step(-1); return .handled }
-        .onKeyPress(.rightArrow) { session.step(1); return .handled }
-        .onKeyPress("x") { session.toggleVariant(); return .handled }
+        // Hardware keys (← / → / X) are handled by the canvas as a UIKit
+        // first responder: SwiftUI's focusable() made iOS show the on-screen
+        // keyboard over the viewer.
     }
 }
 
