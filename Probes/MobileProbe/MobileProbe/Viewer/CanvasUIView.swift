@@ -5,9 +5,10 @@ import UIKit
 /// iOS host for the shared PhotoX `CanvasRenderer`: a CAMetalLayer-backed
 /// view with the Mac canvas's viewport rules (device pixels, +y up), pinch
 /// zoom around the fingers, pan when zoomed, double-tap fit ↔ 1:1 at the
-/// tap, and horizontal swipes for next/previous when at fit.
+/// tap, and horizontal swipes or taps on the left / right edge for
+/// next/previous when at fit.
 @MainActor
-final class CanvasUIView: UIView {
+final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
@@ -19,7 +20,7 @@ final class CanvasUIView: UIView {
     var onTextureReady: ((_ token: String) -> Void)?
     /// Pixel zoom changed: (previous, current). 1.0 = one image pixel per device pixel.
     var onPixelZoomChanged: ((_ previous: CGFloat, _ current: CGFloat) -> Void)?
-    /// +1 = next photo, -1 = previous (swipe or ← / → on a keyboard).
+    /// +1 = next photo, -1 = previous (swipe, edge tap, or ← / → on a keyboard).
     var onSwipe: ((_ step: Int) -> Void)?
     /// X on a hardware keyboard: toggle HIF/JPG ↔ RAW, like the Mac.
     var onToggleVariant: (() -> Void)?
@@ -29,6 +30,10 @@ final class CanvasUIView: UIView {
     /// afterwards must not count as a swipe.
     private var pinching = false
     private var pinchEndedAt: Date = .distantPast
+    private weak var edgeTap: UITapGestureRecognizer?
+
+    /// Share of the width on each side where a tap at fit navigates.
+    static let edgeZoneFraction: CGFloat = 0.2
 
     /// nil when Metal / the shared renderer can't be created.
     static func make() -> CanvasUIView? {
@@ -58,7 +63,13 @@ final class CanvasUIView: UIView {
         pan.maximumNumberOfTouches = 1
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
-        for g in [pinch, pan, doubleTap] as [UIGestureRecognizer] { addGestureRecognizer(g) }
+        doubleTap.delegate = self
+        // Edge taps fire on the first tap, with no wait for a possible double
+        // tap: the zones split the view, so the two never compete.
+        let edgeTap = UITapGestureRecognizer(target: self, action: #selector(handleEdgeTap(_:)))
+        edgeTap.delegate = self
+        self.edgeTap = edgeTap
+        for g in [pinch, pan, doubleTap, edgeTap] as [UIGestureRecognizer] { addGestureRecognizer(g) }
     }
 
     @available(*, unavailable)
@@ -172,6 +183,26 @@ final class CanvasUIView: UIView {
             // At fit: a horizontal swipe moves to the next / previous photo.
             onSwipe?(t.x < 0 ? 1 : -1)
         }
+    }
+
+    /// -1 / +1 when `point` is in the left / right edge zone at fit, else nil.
+    /// Zoomed in, the whole view is for panning and double-tap.
+    private func edgeStep(at point: CGPoint) -> Int? {
+        guard viewport.scale <= 1.001, bounds.width > 0 else { return nil }
+        let zone = bounds.width * Self.edgeZoneFraction
+        if point.x < zone { return -1 }
+        if point.x > bounds.width - zone { return 1 }
+        return nil
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        let inEdge = edgeStep(at: touch.location(in: self)) != nil
+        return g === edgeTap ? inEdge : !inEdge
+    }
+
+    @objc private func handleEdgeTap(_ g: UITapGestureRecognizer) {
+        guard g.state == .ended, !pinching, let step = edgeStep(at: g.location(in: self)) else { return }
+        onSwipe?(step)
     }
 
     /// Same rule as the Mac's double-click: from fit, zoom to 1:1 keeping the
