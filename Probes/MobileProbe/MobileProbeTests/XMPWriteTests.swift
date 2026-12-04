@@ -226,6 +226,30 @@ final class XMPWriteTests: XCTestCase {
                        "swapped between the open check and the drive id")
         XCTAssertFalse(ProbeModel.writesAllowed(switchOn: true, saved: saved, now: VolumeIdentity(uuidHash: a), drive: nil))
         XCTAssertFalse(ProbeModel.writesAllowed(switchOn: true, saved: VolumeIdentity(), now: VolumeIdentity(), drive: onA))
+
+        // A network share with no volume UUID: its mount source identifies it.
+        let shareHash = privacyHash("//u@nas/photos")
+        let share = VolumeIdentity(mountHash: shareHash)
+        XCTAssertEqual(share.identity, "mnt:" + shareHash)
+        let onShare = XMPFileWrite.Drive(fsid: [3, 4], volume: "mnt://u@nas/photos")
+        let onOther = XMPFileWrite.Drive(fsid: [3, 4], volume: "mnt://u@nas/other")
+        XCTAssertTrue(ProbeModel.writesAllowed(switchOn: true, saved: share, now: share, drive: onShare))
+        XCTAssertFalse(ProbeModel.writesAllowed(switchOn: true, saved: share, now: share, drive: onOther))
+        XCTAssertFalse(ProbeModel.writesAllowed(switchOn: true, saved: share, now: VolumeIdentity(mountHash: privacyHash("//u@nas/other")), drive: onShare))
+        // Same share name but another NAS (different volume name): refused.
+        let shareSaved = VolumeIdentity(mountHash: shareHash, nameHash: "n1", capacityGB: 2199)
+        XCTAssertTrue(ProbeModel.writesAllowed(switchOn: true, saved: shareSaved, now: shareSaved, drive: onShare))
+        XCTAssertTrue(ProbeModel.writesAllowed(switchOn: true, saved: shareSaved,
+                                               now: VolumeIdentity(mountHash: shareHash, nameHash: "n1", capacityGB: 4000), drive: onShare),
+                      "a NAS's reported size drifts; not compared")
+        XCTAssertFalse(ProbeModel.writesAllowed(switchOn: true, saved: shareSaved,
+                                                now: VolumeIdentity(mountHash: shareHash, nameHash: "n2", capacityGB: 2199), drive: onShare))
+        // A card's UUID can never equal a share identity.
+        XCTAssertFalse(ProbeModel.writesAllowed(switchOn: true, saved: saved, now: VolumeIdentity(uuidHash: a), drive: onShare))
+        // Old saved folders (no mountHash in the JSON) still decode.
+        let old = try? JSONDecoder().decode(VolumeIdentity.self, from: Data(#"{"uuidHash":"abcd","fsType":"exfat"}"#.utf8))
+        XCTAssertEqual(old?.uuidHash, "abcd")
+        XCTAssertNil(old?.mountHash)
     }
 
     func testAnotherDriveIsRefused() throws {
@@ -371,6 +395,22 @@ final class XMPWriteTests: XCTestCase {
         XCTAssertEqual(out.ratings[good.commonPath], 5, "clamped to 5")
         XCTAssertEqual(out.unreadable, [broken.commonPath, half.commonPath])
         XCTAssertNil(out.ratings[none.commonPath])
+    }
+
+    func testRestoreLeavesSomeoneElsesXMPAlone() throws {
+        let dir = try scratch()
+        let a = dir.appending(path: "DSC00012.xmp"), b = dir.appending(path: "DSC00013.xmp")
+        let original = Data(Self.lightroom.utf8)
+        // Same name, different photo's data (another label): not the test's file.
+        let foreign = Data(Self.lightroom.replacingOccurrences(of: #"xmp:Label="Red""#, with: #"xmp:Label="Blue""#).utf8)
+        try foreign.write(to: a)
+        try foreign.write(to: b)
+        let back = XMPTest.restore(folder: dir, drive: try drive(dir), originals: ["DSC00012.xmp": original],
+                                   created: ["DSC00013.xmp"])
+        XCTAssertEqual(back.restored, 0)
+        XCTAssertFalse(back.errors.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: a), foreign)
+        XCTAssertEqual(try Data(contentsOf: b), foreign)
     }
 
     func testRestoreFixesAPartialFileTheTestCreated() throws {

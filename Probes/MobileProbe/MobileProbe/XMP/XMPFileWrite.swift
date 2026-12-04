@@ -42,11 +42,18 @@ enum XMPFileWrite {
     }
 
     /// The mounted volume a folder is on: the filesystem id (from the open
-    /// folder) and the volume UUID (read fresh, never from a URL cache).
-    /// Either can repeat on its own; together they tell two cards apart.
+    /// folder) and the volume UUID (read fresh, never from a URL cache), or
+    /// for a network share without a UUID its mount source
+    /// (`mnt://server/share`, same rule as `VolumeIdentity.shareSource`).
+    /// Either part can repeat on its own; together they tell volumes apart.
     struct Drive: Sendable, Equatable {
         let fsid: [Int32]
         let volume: String
+
+        /// Comparable with `VolumeIdentity.identity` (hashed the same way).
+        var identity: String {
+            volume.hasPrefix("mnt:") ? "mnt:" + privacyHash(String(volume.dropFirst(4))) : privacyHash(volume)
+        }
 
         static func of(_ folder: URL) -> Drive? {
             let fd = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY)
@@ -58,10 +65,16 @@ enum XMPFileWrite {
         fileprivate static func of(fd: Int32, folder: URL) -> Drive? {
             var s = statfs()
             guard fstatfs(fd, &s) == 0 else { return nil }
+            let fsid = [s.f_fsid.val.0, s.f_fsid.val.1]
             // A new URL object: resource values are cached per URL instance.
             let fresh = URL(fileURLWithPath: folder.path, isDirectory: true)
-            guard let uuid = try? fresh.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString else { return nil }
-            return Drive(fsid: [s.f_fsid.val.0, s.f_fsid.val.1], volume: uuid)
+            if let uuid = try? fresh.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString {
+                return Drive(fsid: fsid, volume: uuid)
+            }
+            // No UUID: only a network share, by its mount source (from this handle's mount).
+            guard s.f_flags & UInt32(MNT_LOCAL) == 0 else { return nil }
+            let source = withUnsafeBytes(of: &s.f_mntfromname) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+            return source.hasPrefix("//") ? Drive(fsid: fsid, volume: "mnt:" + source) : nil
         }
     }
 

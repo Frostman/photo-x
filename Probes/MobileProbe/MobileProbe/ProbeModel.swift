@@ -196,8 +196,10 @@ final class ProbeModel {
     /// saved volume.
     nonisolated static func writesAllowed(switchOn: Bool, saved: VolumeIdentity, now: VolumeIdentity?,
                                           drive: XMPFileWrite.Drive?) -> Bool {
-        guard switchOn, let id = saved.uuidHash, let drive else { return false }
-        return now?.uuidHash == id && privacyHash(drive.volume) == id
+        guard switchOn, let id = saved.identity, let drive, let now else { return false }
+        // A share is known by its name, not by the disk behind it: its volume
+        // name must match too (`sameVolume`).
+        return now.sameVolume(as: saved) && drive.identity == id
     }
 
     /// Keeps the app running briefly if it goes to the background mid-write,
@@ -228,7 +230,7 @@ final class ProbeModel {
     /// The saved folder an XMP test marker belongs to: same folder on the
     /// same volume (a re-picked folder gets a new id but matches).
     func folder(for marker: XMPTest.Marker) -> SavedFolder? {
-        folders.first { $0.folderHash == marker.folderHash && $0.volume.uuidHash == marker.volume }
+        folders.first { $0.folderHash == marker.folderHash && $0.volume.identity == marker.volume }
             ?? folders.first { $0.id == marker.folderID }
     }
 
@@ -284,7 +286,7 @@ final class ProbeModel {
             let fsType = check.volume?.fsType
             let known = self.knownSampleNames
             let out = await Task.detached(priority: .userInitiated) {
-                XMPTest.run(folder: url, folderID: folder.id, folderHash: folder.folderHash, volume: folder.volume.uuidHash,
+                XMPTest.run(folder: url, folderID: folder.id, folderHash: folder.folderHash, volume: folder.volume.identity,
                             known: known, fsType: fsType, drive: drive, cancel: cancel, progress: say)
             }.value
             self.xmpInterrupted = XMPTest.loadMarker()
@@ -578,13 +580,15 @@ final class ProbeModel {
             var note: String?
             if switchOn, !canWrite {
                 note = interrupted ? "XMP off: restore the unfinished XMP test first. Ratings stay in memory."
-                    : drive == nil ? "XMP off: this drive has no volume ID. Ratings stay in memory."
-                    : folder.volume.uuidHash != nil && check.volume?.uuidHash == folder.volume.uuidHash
-                        && privacyHash(drive!.volume) != folder.volume.uuidHash
+                    : folder.volume.identity == nil && folder.volume.isLocal == false
+                    ? "XMP off: this share was saved by an older build. Pick the folder again. Ratings stay in memory."
+                    : drive == nil ? "XMP off: this drive has no volume ID, or the folder couldn't be checked. Ratings stay in memory."
+                    : folder.volume.identity != nil && check.volume?.identity == folder.volume.identity
+                        && drive!.identity != folder.volume.identity
                     ? "XMP off: the drive changed while opening. Ratings stay in memory."
                     : "XMP off: not the drive this folder was saved from. Ratings stay in memory."
             }
-            let volume = folder.volume.uuidHash
+            let volume = folder.volume.identity
             writer?.onChange = { [weak writer] in
                 guard let writer else { return }
                 self.updateUnsaved(writer, folderHash: folder.folderHash, volume: volume)

@@ -329,6 +329,11 @@ enum XMPTest {
     /// Puts each XMP back: originals byte for byte; a sidecar the test
     /// created keeps no rating (it isn't deleted). Used at the end of the
     /// test and by "Restore originals" after an interrupted one.
+    ///
+    /// Only a file that still looks like the test's own is replaced: the
+    /// backup with a different rating and date (or a write cut short that
+    /// doesn't parse). Anything else, e.g. a same-named folder on another
+    /// share, is left alone and reported.
     static func restore(folder: URL, drive: XMPFileWrite.Drive, originals: [String: Data],
                         created: [String]) -> (restored: Int, created: Int, errors: [String]) {
         var restored = 0, createdCount = 0
@@ -338,6 +343,10 @@ enum XMPTest {
             let current: Data?
             do { current = try XMPFileWrite.read(url, drive: drive) } catch { errors.insert("couldn't read an XMP"); continue }
             if current == original { restored += 1; continue }
+            if let current, !isTestState(current, original: original) {
+                errors.insert("an XMP doesn't look like the test's (other values differ): left as it is")
+                continue
+            }
             let r = XMPFileWrite.write(original, to: url, method: .tempRename, drive: drive, replacing: current != nil)
             if r.ok, (try? XMPFileWrite.readBack(url, drive: drive)) == original { restored += 1 } else {
                 errors.insert(r.error ?? "read back differs")
@@ -350,6 +359,10 @@ enum XMPTest {
             guard let current else { restored += 1; continue }
             createdCount += 1
             if XMPEdit.readRating(current) == nil, XMPEdit.parses(current) { restored += 1; continue }
+            guard isTestState(current, original: nil) else {
+                errors.insert("an XMP doesn't look like the test's (other values differ): left as it is")
+                continue
+            }
             // A rating, or cut short mid-write (empty or partial, doesn't
             // parse): the test's own file gets the empty template.
             let empty = Data(XMPEdit.emptyTemplate(date: XMPEdit.stamp(.now)).utf8)
@@ -359,6 +372,13 @@ enum XMPTest {
             }
         }
         return (restored, createdCount, errors.sorted())
+    }
+
+    /// `current` differs from `original` (nil: a file the test created) only
+    /// in rating and date, or is a write cut short that doesn't parse.
+    private static func isTestState(_ current: Data, original: Data?) -> Bool {
+        guard XMPEdit.parses(current) else { return true }
+        return XMPEdit.problem(original: original, updated: current, rating: XMPEdit.readRating(current)) == nil
     }
 
     /// Keeps the newest `keep` backup folders (names are timestamps).

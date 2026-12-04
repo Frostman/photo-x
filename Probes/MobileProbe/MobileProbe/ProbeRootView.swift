@@ -254,7 +254,7 @@ struct ProbeRootView: View {
         if v.isRemovable == true { parts.append("removable") }
         if v.isInternal == true { parts.append("internal") }
         if let gb = v.capacityGB { parts.append("\(gb) GB") }
-        if let u = v.uuidHash { parts.append("vol \(u)") }
+        if let u = v.uuidHash { parts.append("vol \(u)") } else if let m = v.mountHash { parts.append("share \(m)") }
         return parts.joined(separator: " · ")
     }
 

@@ -19,6 +19,10 @@ struct VolumeIdentity: Codable, Sendable, Equatable {
     var isInternal: Bool?
     var isLocal: Bool?
     var uuidHash: String?
+    /// Network shares only (not local, mounted from `//server/share`): a
+    /// hash of that mount source. Files' SMB mounts have no volume UUID, so
+    /// this is what tells one share from another.
+    var mountHash: String?
     var nameHash: String?
     var capacityGB: Double?
 
@@ -35,8 +39,30 @@ struct VolumeIdentity: Codable, Sendable, Equatable {
             isInternal: v?.volumeIsInternal,
             isLocal: v?.volumeIsLocal,
             uuidHash: v?.volumeUUIDString.map(privacyHash),
+            mountHash: v?.volumeIsLocal == false ? shareSource(url).map(privacyHash) : nil,
             nameHash: v?.volumeName.map(privacyHash),
             capacityGB: v?.volumeTotalCapacity.map { (Double($0) / 1e9 * 10).rounded() / 10 })
+    }
+
+    /// What tells this volume apart from any other: the volume UUID, or for
+    /// a network share without one, its mount source (`mnt:` + hash).
+    var identity: String? { uuidHash ?? mountHash.map { "mnt:" + $0 } }
+
+    /// Same volume as `other`: same identity, and for a share (known only by
+    /// its name) the same volume name too. Size isn't compared: a NAS pool
+    /// without quotas reports a size that drifts.
+    func sameVolume(as other: VolumeIdentity) -> Bool {
+        guard let id = identity, id == other.identity else { return false }
+        return !id.hasPrefix("mnt:") || nameHash == other.nameHash
+    }
+
+    /// `//user@server/share` for a non-local mount; nil for anything else
+    /// (a local device path like /dev/disk4s1 is reused by the next card).
+    static func shareSource(_ url: URL) -> String? {
+        var s = statfs()
+        guard statfs(url.path, &s) == 0, s.f_flags & UInt32(MNT_LOCAL) == 0 else { return nil }
+        let source = withUnsafeBytes(of: &s.f_mntfromname) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+        return source.hasPrefix("//") ? source : nil
     }
 
     private static func fsTypeName(_ url: URL) -> String? {
@@ -123,11 +149,15 @@ final class FolderStore {
         let volume = VolumeIdentity.of(folder)
         // Re-picking the same folder on the same volume keeps its id (and its
         // Write XMP switch and XMP test records).
-        let id = folders.first { $0.folderHash == hash && $0.volume.uuidHash == volume.uuidHash }?.id ?? UUID()
+        // Only the same volume keeps the id (and its Write XMP switch).
+        let id = folders.first { $0.folderHash == hash && $0.volume.sameVolume(as: volume) }?.id ?? UUID()
         let saved = SavedFolder(id: id, folderHash: hash, bookmark: bookmark, addedAt: .now, volume: volume)
         // Same folder on the same volume replaces the old entry; two cards
         // with the same label and folder layout stay separate.
-        folders.removeAll { $0.folderHash == saved.folderHash && $0.volume.uuidHash == saved.volume.uuidHash }
+        folders.removeAll { $0.folderHash == saved.folderHash && $0.volume.identity == saved.volume.identity }
+        // The same share saved by a build without share identities (nil):
+        // replaced, with its Write XMP switch off.
+        folders.removeAll { $0.folderHash == saved.folderHash && $0.volume.identity == nil && $0.volume.isLocal == false }
         folders.insert(saved, at: 0)
         save()
         return saved

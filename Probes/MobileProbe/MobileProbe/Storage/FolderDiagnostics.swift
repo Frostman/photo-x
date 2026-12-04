@@ -73,8 +73,9 @@ struct FolderDiagnostics: Codable, Sendable {
                 if let b = v.allValues[key] as? Bool { d.volumeFacts[name] = b ? "yes" : "no" }
             }
         }
-        d.writes = d.volume.uuidHash == nil
-            ? "no volume ID: Write XMP is refused on this folder"
+        d.writes = d.volume.identity == nil
+            ? "no volume ID and not a network share: Write XMP is refused on this folder"
+            : d.volume.uuidHash == nil ? "network share, identified by its server and share: Write XMP can be turned on"
             : "volume ID present: Write XMP can be turned on"
 
         for after in [0, 1, 3] where !cancel.isSet {
@@ -199,7 +200,7 @@ struct FolderDiagnostics: Codable, Sendable {
     }
 
     var lines: [String] {
-        var out = ["Folder diagnostics (folder \(folderHash)): \(fsType ?? "?") · \(mountFlags.isEmpty ? "no flags" : mountFlags.joined(separator: ", ")) · mount \(mountSourceHash ?? "?") · vol \(volume.uuidHash ?? "none") · \(writes)"]
+        var out = ["Folder diagnostics (folder \(folderHash)): \(fsType ?? "?") · \(mountFlags.isEmpty ? "no flags" : mountFlags.joined(separator: ", ")) · mount \(mountSourceHash ?? "?") · vol \(volume.identity ?? "none") · \(writes)"]
         if !volumeFacts.isEmpty {
             out.append("  volume: " + volumeFacts.keys.sorted().map { "\($0) \(volumeFacts[$0]!)" }.joined(separator: ", "))
         }
