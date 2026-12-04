@@ -15,6 +15,9 @@ struct ProbeRootView: View {
     /// Folder waiting for "turn on Write XMP" to be confirmed.
     @State private var confirmWrite: SavedFolder?
     @State private var confirmClearUnsaved = false
+    /// Folder waiting for "Diagnose" (asks for an optional file name first).
+    @State private var diagnosing: SavedFolder?
+    @State private var lookupName = ""
     @State private var confirmDiscardTest = false
 
     var body: some View {
@@ -51,6 +54,13 @@ struct ProbeRootView: View {
                                     .disabled(model.busy || model.closing)
                                     .accessibilityIdentifier("probe.folder.\(index).benchmark")
                             }
+                            Button("Diagnose folder", systemImage: "stethoscope") {
+                                lookupName = ""
+                                diagnosing = folder
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(model.busy || model.closing)
+                            .accessibilityIdentifier("probe.folder.\(index).diagnose")
                             Toggle("Write XMP", isOn: Binding(
                                 get: { model.writable.contains(folder.id) },
                                 set: { on in if on { confirmWrite = folder } else { model.setWritable(folder, false) } }))
@@ -194,6 +204,18 @@ struct ProbeRootView: View {
                 }
             } message: {
                 Text("Ratings in the viewer and the XMP test will create and change <name>.xmp files next to the photos. Use a spare card or a copy, never a card with a shoot you need. Photos themselves are never changed.")
+            }
+            .alert("Diagnose folder", isPresented: Binding(get: { diagnosing != nil }, set: { if !$0 { diagnosing = nil } })) {
+                TextField("A file name to look up (optional)", text: $lookupName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Run") {
+                    if let folder = diagnosing { model.diagnose(folder, name: lookupName) }
+                    diagnosing = nil
+                }
+                Button("Cancel", role: .cancel) { diagnosing = nil }
+            } message: {
+                Text("Lists the folder every way iOS allows (read only) and records the mount. Optionally type one photo's file name, e.g. DSC01234.HIF, to check it can be opened directly. The report holds no names.")
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
                 if case .success(let url) = result { model.picked(url) }

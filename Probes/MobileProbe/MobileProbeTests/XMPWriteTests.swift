@@ -383,6 +383,35 @@ final class XMPWriteTests: XCTestCase {
         XCTAssertNil(XMPEdit.readRating(try Data(contentsOf: b)))
     }
 
+    func testFolderDiagnosticsSeeTheSampleEveryWay() throws {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.sample.path)) ?? []
+        guard let hif = names.first(where: { $0.uppercased().hasSuffix(".HIF") }) else { throw XCTSkip("no sample/") }
+        let d = FolderDiagnostics.run(folder: Self.sample, folderHash: "t", name: hif, cancel: CancelFlag())
+        print(d.lines.joined(separator: "\n"))
+        XCTAssertEqual(d.listings.count, FolderDiagnostics.methods.count * 3)
+        for l in d.listings {
+            XCTAssertNil(l.error, "\(l.method)")
+            XCTAssertEqual(l.entries, names.count, "\(l.method) +\(l.after)")
+        }
+        XCTAssertTrue(d.namedLookup?.contains("read 262144 bytes ok") == true, d.namedLookup ?? "")
+        XCTAssertFalse(d.lines.joined().contains(hif), "a file name leaked into the report")
+        let json = String(decoding: try JSONEncoder().encode(d), as: UTF8.self)
+        XCTAssertFalse(json.contains(hif), "a file name leaked into the saved report")
+        XCTAssertFalse(json.contains(Self.sample.path), "a path leaked into the saved report")
+        let dots = FolderDiagnostics.run(folder: Self.sample, folderHash: "t", name: "..", cancel: CancelFlag())
+        XCTAssertEqual(dots.namedLookup, "a file name in this folder, please")
+    }
+
+    func testKnownSampleNamesAreFoundOneByOne() throws {
+        let golden = try XCTUnwrap(Golden.load(from: Self.repo.appending(path: "build/probe/golden/golden.json")),
+                                   "no golden.json; run: just probe-golden")
+        let known = golden.metadata.keys.sorted() + golden.xmp.keys.sorted().map { $0 + ".xmp" }
+        let d = FolderDiagnostics.run(folder: Self.sample, folderHash: "t", name: nil, known: known, cancel: CancelFlag())
+        let line = try XCTUnwrap(d.knownLookups)
+        XCTAssertTrue(line.hasPrefix("\(golden.metadata.count)/\(golden.metadata.count) sample photos and \(golden.xmp.count)/\(golden.xmp.count) XMPs"), line)
+        XCTAssertTrue(line.hasSuffix("5/5 HIF heads read"), line)
+    }
+
     // MARK: - The whole XMP test, on a copy
 
     func testXMPTestOnACopyOfSamplePhotos() throws {
@@ -437,6 +466,14 @@ final class XMPWriteTests: XCTestCase {
                            try Data(contentsOf: Self.sample.appending(path: stem + ".xmp")))
         }
         XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: backups.path).filter { $0.hasSuffix(".xmp") }.count, 2)
+
+        // The path a share that lists empty takes: photos by known names.
+        let known = (Array(with) + Array(without)) + with.map { ($0 as NSString).deletingPathExtension + ".xmp" }
+        let byName = XMPTest.run(folder: dir, folderID: UUID(), folderHash: "test", known: known, byNameOnly: true,
+                                 fsType: "apfs", drive: try drive(dir), cancel: CancelFlag(), backupDir: backups) { _ in }
+        XCTAssertTrue(byName.result.byKnownNames)
+        XCTAssertEqual(byName.result.photos, 4)
+        XCTAssertTrue(byName.result.outcome.hasPrefix("all writes verified"), byName.result.outcome)
 
         let stored = XMPTest.Stored(result: r, folderID: UUID(), expected: out.expected, after: out.after)
         let again = XMPTest.recheck(folder: dir, drive: try drive(dir), stored: stored)

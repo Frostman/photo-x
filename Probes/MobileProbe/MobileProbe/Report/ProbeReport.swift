@@ -31,6 +31,8 @@ struct ProbeReport: Codable, Sendable {
     /// The last XMP write test, and the last viewer session's XMP writes.
     var xmpTest: XMPTest.Result?
     var xmpViewer: XMPViewerWrites?
+    /// The last "Diagnose folder" (listings, mount, volume facts).
+    var folderDiagnostics: FolderDiagnostics?
 
     nonisolated static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
         switch state {
@@ -59,6 +61,7 @@ struct ProbeReport: Codable, Sendable {
         lines.append("RAM \(device.ramGB) GB · app memory available \(device.appMemoryAvailableMB) MB · thermal \(device.thermal)")
         if let benchmark { lines += benchmark.summaryLines }
         if let m3 { lines += m3.lines }
+        if let folderDiagnostics { lines += folderDiagnostics.lines }
         if let xmpTest { lines += xmpTest.lines }
         if let x = xmpViewer {
             lines.append("Viewer XMP writes: \(x.written) written (p50 \(x.writeMs.p50) ms, max \(x.writeMs.max) ms), \(x.unchanged) unchanged, \(x.failed) FAILED"

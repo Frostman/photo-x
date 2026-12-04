@@ -24,6 +24,8 @@ final class ProbeModel {
     /// session's XMP writes, for the report.
     private(set) var xmpTest: XMPTest.Stored? = XMPTest.load()
     private(set) var lastViewerXMP: XMPViewerWrites?
+    /// Last "Diagnose folder" result, for the report.
+    private(set) var lastDiagnostics: FolderDiagnostics?
     /// Viewer ratings that couldn't be written (kept in the app's storage).
     private(set) var unsaved: [XMPUnsaved] = XMPUnsaved.load()
     /// An XMP test that didn't finish: its test ratings may still be on the card.
@@ -280,9 +282,10 @@ final class ProbeModel {
             }
             let say: @Sendable (String) -> Void = { message in Task { @MainActor in self.progress(message) } }
             let fsType = check.volume?.fsType
+            let known = self.knownSampleNames
             let out = await Task.detached(priority: .userInitiated) {
                 XMPTest.run(folder: url, folderID: folder.id, folderHash: folder.folderHash, volume: folder.volume.uuidHash,
-                            fsType: fsType, drive: drive, cancel: cancel, progress: say)
+                            known: known, fsType: fsType, drive: drive, cancel: cancel, progress: say)
             }.value
             self.xmpInterrupted = XMPTest.loadMarker()
             guard !out.expected.isEmpty || !out.result.rows.isEmpty else {
@@ -395,6 +398,37 @@ final class ProbeModel {
             XMPUnsaved(volume: volume, folderHash: folderHash, stem: $0.stem, rating: $0.rating, reason: $0.reason, at: .now)
         }
         XMPUnsaved.save(unsaved)
+    }
+
+    /// The sample shoot's file names from the bundled golden data (photos,
+    /// then `<stem>.xmp`), for folders that hold a copy of the sample.
+    var knownSampleNames: [String] {
+        guard let golden else { return [] }
+        return golden.metadata.keys.sorted() + golden.xmp.keys.sorted().map { $0 + ".xmp" }
+    }
+
+    /// Read-only facts about a folder that lists empty or won't take writes
+    /// (`FolderDiagnostics`). `name`: an optional file name to look up directly.
+    func diagnose(_ folder: SavedFolder, name: String?) {
+        let known = knownSampleNames
+        start("Diagnosing the folder…") { cancel in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+                return
+            }
+            let result = await Task.detached(priority: .userInitiated) {
+                FolderDiagnostics.run(folder: url, folderHash: folder.folderHash, name: name, known: known, cancel: cancel)
+            }.value
+            url.stopAccessingSecurityScopedResource()
+            self.lastDiagnostics = result
+            let report = self.makeReport(run: self.lastRun)
+            self.lastReport = report
+            ReportStore.save(report)
+            let best = result.listings.map(\.entries).max() ?? 0
+            self.lastOutcome = "Folder diagnosed: the best listing saw \(best) entries. Report saved."
+        }
     }
 
     func clearUnsaved() {
@@ -964,7 +998,7 @@ final class ProbeModel {
                            golden: golden.map { "\($0.metadata.count) images · exiftool \($0.exiftoolVersion)" },
                            run: run, reopenChecks: checks, driveEvents: Array(driveEvents.suffix(10)),
                            viewer: lastViewer, benchmark: lastBenchmark, m3: M3Summary(m3.state),
-                           xmpTest: xmpTest?.result, xmpViewer: lastViewerXMP)
+                           xmpTest: xmpTest?.result, xmpViewer: lastViewerXMP, folderDiagnostics: lastDiagnostics)
     }
 
     /// Report from saved state only (e.g. after an unexpected viewer end).

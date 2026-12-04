@@ -91,6 +91,8 @@ final class ReadOnlyGuardTests: XCTestCase {
         ("XMPTest.swift", "let r = XMPFileWrite.write(original, to: url, method: .tempRename, drive: drive, replacing: current != nil)", ""),
         ("XMPTest.swift", "let r = XMPFileWrite.write(updated, to: url, method: method, drive: drive, replacing: current != nil)", ""),
         ("XMPTest.swift", "let r = XMPFileWrite.write(empty, to: url, method: .tempRename, drive: drive, replacing: true)", ""),
+        // A coordinated READ of the picked folder (FolderDiagnostics): no write.
+        ("FolderDiagnostics.swift", "let coordinator = NSFileCoordinator(filePresenter: nil)", ""),
         // Application Support/PhotoXProbe/xmp-unsaved.json, xmp-test-in-flight.json, old backups
         ("XMPWriteQueue.swift", "try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)", ""),
         ("XMPWriteQueue.swift", "try? enc.encode(list).write(to: url, options: .atomic)", ""),
@@ -255,6 +257,9 @@ final class ReadOnlyGuardTests: XCTestCase {
         Task { try? await Task.sleep(for: .seconds(2)); stop.set() }
         _ = await M3Runner.pull(Array(m3Files.prefix(10)), cancel: stop, live: M3Runner.Live(),
                                 log: M3Log(directory: FileManager.default.temporaryDirectory.appending(path: "m3-guard")))
+
+        // Folder diagnostics: every listing method, a coordinated read, a named lookup.
+        _ = FolderDiagnostics.run(folder: Self.sample, folderHash: "guard", name: first.lastPathComponent, cancel: CancelFlag())
 
         // XMP reading for every pair.
         for url in previews {

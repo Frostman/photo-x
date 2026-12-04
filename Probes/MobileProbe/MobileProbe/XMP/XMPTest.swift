@@ -65,6 +65,10 @@ enum XMPTest {
         var fsType: String?
         var photos = 0
         var photosWithXMP = 0
+        /// The folder listed empty (a Samba share through Files), so photos
+        /// were found by the sample's known file names, and the folder check
+        /// covers only those names and the test's own temp names.
+        var byKnownNames = false
         var rows: [Row] = []
         var burst = "not run"
         var parallel = "not run"
@@ -153,21 +157,40 @@ enum XMPTest {
 
     // MARK: - Run
 
-    static func run(folder: URL, folderID: UUID, folderHash: String, volume: String? = nil, fsType: String?, drive: XMPFileWrite.Drive,
+    static func run(folder: URL, folderID: UUID, folderHash: String, volume: String? = nil, known: [String] = [],
+                    byNameOnly: Bool = false,
+                    fsType: String?, drive: XMPFileWrite.Drive,
                     cancel: CancelFlag, backupDir: URL = backupRoot, progress: (String) -> Void)
         -> (result: Result, expected: [String: String], after: [String: String]) {
         var result = Result(at: .now, folderHash: folderHash, fsType: fsType)
-        let photos = pick(in: folder)
+        // `byNameOnly`: tests use it to take the path an empty-listing share takes.
+        var photos = byNameOnly ? [] : pick(in: folder)
+        if photos.isEmpty, !known.isEmpty {
+            photos = pick(names: known.filter { exists(folder.appending(path: $0, directoryHint: .notDirectory)) }, in: folder)
+            result.byKnownNames = !photos.isEmpty
+        }
+        // Names checked one by one as well as listed: on a share that lists
+        // empty, these are what the before/after check can see.
+        let probe = known + photos.flatMap { p -> [String] in
+            let x = p.xmpURL.lastPathComponent
+            return [x, XMPFileWrite.tempName(for: p.xmpURL), "._" + x, "._" + XMPFileWrite.tempName(for: p.xmpURL)]
+        } + [".TemporaryItems"]
         guard !photos.isEmpty else {
             result.outcome = "no HIF/JPG photos in this folder"
             return (result, [:], [:])
         }
         result.photos = photos.count
-        let before = snapshot(folder)
+        let before = snapshot(folder, probe: probe)
         var originals: [String: Data] = [:]
         for p in photos {
             do {
-                if let data = try XMPFileWrite.read(p.xmpURL, drive: drive) { originals[p.xmpURL.lastPathComponent] = data }
+                if let data = try XMPFileWrite.read(p.xmpURL, drive: drive) {
+                    originals[p.xmpURL.lastPathComponent] = data
+                } else if exists(p.xmpURL) {
+                    // Seen by name but read as missing: never treat it as one the test creates.
+                    result.outcome = "an XMP is there but reads as missing; nothing written"
+                    return (result, [:], before)
+                }
             } catch {
                 result.outcome = "couldn't read an existing XMP; nothing written"
                 return (result, [:], before)
@@ -275,7 +298,7 @@ enum XMPTest {
             problems.insert("RESTORE FAILED: \(photos.count - back.restored) XMPs differ from their originals (use Restore originals)", at: 0)
         }
 
-        let after = snapshot(folder)
+        let after = snapshot(folder, probe: probe)
         let tested = Set(names)
         for name in Set(before.keys).symmetricDifference(after.keys) where !tested.contains(name) {
             result.unexpected[category(name), default: 0] += 1
@@ -410,7 +433,7 @@ enum XMPTest {
             guard let data else { check.missing += 1; continue }
             if sha256(data) == hash { check.matched += 1 } else { check.differing += 1 }
         }
-        let now = snapshot(folder)
+        let now = snapshot(folder, probe: Array(stored.after.keys))
         for name in Set(now.keys).symmetricDifference(stored.after.keys) where name != "." {
             check.changedSince[category(name), default: 0] += 1
         }
@@ -421,7 +444,10 @@ enum XMPTest {
 
     /// Up to 6 photos: those with an XMP first (half), then without.
     static func pick(in folder: URL) -> [PhotoEntry] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        pick(names: (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [], in: folder)
+    }
+
+    private static func pick(names: [String], in folder: URL) -> [PhotoEntry] {
         var raw: [String: URL] = [:], preview: [String: URL] = [:], xmp: Set<String> = []
         for name in names where !name.hasPrefix(".") {
             let url = folder.appending(path: name, directoryHint: .notDirectory)
@@ -443,8 +469,14 @@ enum XMPTest {
         return a + b
     }
 
-    /// Name → "size mtime [xattrs]" for the folder and everything directly in it.
-    static func snapshot(_ folder: URL) -> [String: String] {
+    static func exists(_ url: URL) -> Bool {
+        var s = stat()
+        return lstat(url.path, &s) == 0
+    }
+
+    /// Name → "size mtime [xattrs]" for the folder and everything directly
+    /// in it, plus any of `probe` (names looked up one by one) that exist.
+    static func snapshot(_ folder: URL, probe: [String] = []) -> [String: String] {
         var out: [String: String] = [:]
         func record(_ url: URL, _ name: String) {
             guard let a = try? FileManager.default.attributesOfItem(atPath: url.path) else { return }
@@ -455,6 +487,9 @@ enum XMPTest {
         record(folder, ".")
         for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
             record(folder.appending(path: name), name)
+        }
+        for name in probe where out[name] == nil {
+            record(folder.appending(path: name, directoryHint: .notDirectory), name)
         }
         return out
     }
@@ -500,7 +535,8 @@ private final class UnsafeRows: @unchecked Sendable {
 
 extension XMPTest.Result {
     var lines: [String] {
-        var out = ["XMP test (folder \(folderHash), \(fsType ?? "?")): \(outcome) · \(photos) photos, \(photosWithXMP) had an XMP"]
+        var out = ["XMP test (folder \(folderHash), \(fsType ?? "?")): \(outcome) · \(photos) photos, \(photosWithXMP) had an XMP"
+                   + (byKnownNames ? " · FOLDER LISTED EMPTY: photos found by the sample's file names; folder check covers known names only" : "")]
         for r in rows {
             var line = "  \(r.method.rawValue) + \(r.edit.rawValue): \(r.verified)/\(r.writes) verified"
             if r.failed > 0 { line += ", \(r.failed) failed" }
