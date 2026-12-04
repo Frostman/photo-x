@@ -107,8 +107,23 @@ final class ViewerSession {
         return device.supportsFamily(.apple3) ? 16384 : 8192
     }()
 
-    init(folder: URL, folderHash: String, cancel: CancelFlag) {
+    /// Set when the folder's Write XMP switch is on and the drive matches:
+    /// ratings are written to `<stem>.xmp` files. Nil = in memory only.
+    let xmpWriter: XMPWriteQueue?
+    /// Shown for the whole session when the folder's Write XMP switch is on
+    /// but nothing is written (another drive, or the last XMP test needs restoring).
+    let xmpNote: String?
+    /// With XMP writes on: the ratings already in the sidecars (by
+    /// `commonPath`) and the photos whose XMP couldn't be read. Culling waits
+    /// for `xmpLoaded`.
+    private(set) var xmpRatings: [String: Int] = [:]
+    private(set) var xmpUnreadable: Set<String> = []
+    private(set) var xmpLoaded = false
+
+    init(folder: URL, folderHash: String, cancel: CancelFlag, xmpWriter: XMPWriteQueue? = nil, xmpNote: String? = nil) {
         self.folder = folder
+        self.xmpWriter = xmpWriter
+        self.xmpNote = xmpNote
         self.folderHash = folderHash
         self.cancel = cancel
         stats = ViewerStats(folderHash: folderHash, startedAt: .now, entries: 0, build: DeviceInfo.appVersion)
@@ -148,6 +163,13 @@ final class ViewerSession {
     }
 
     var entry: PhotoEntry? { entries.indices.contains(index) ? entries[index] : nil }
+
+    /// Keeps the loaded ratings current with what's been rated since, so a
+    /// rebuilt viewer screen starts from them, not the ones read at open.
+    func noteXMPRating(_ rating: Int?, for path: String) { xmpRatings[path] = rating }
+
+    /// A line for the viewer's message area.
+    func show(_ text: String) { message = text }
     var counter: String { entries.isEmpty ? "–" : "\(index + 1) / \(entries.count)" }
     var hasRaw: Bool { entry?.rawURL != nil }
 
@@ -181,6 +203,17 @@ final class ViewerSession {
         stats.save()
         if listed.isEmpty { message = "No HIF/JPG files in this folder." }
         startMemorySampler()
+        if let drive = xmpWriter?.drive {
+            // Part of load, so Done waits for these reads before the drive is released.
+            let cancel = self.cancel
+            let out = await Task.detached(priority: .userInitiated) {
+                XMPWriteQueue.existingRatings(listed, drive: drive, cancel: cancel)
+            }.value
+            guard !cancel.isSet else { return }
+            xmpRatings = out.ratings
+            xmpUnreadable = out.unreadable
+        }
+        xmpLoaded = true
     }
 
     /// Grid → single photo at `i`. The first open counts as `.first`, later

@@ -28,6 +28,9 @@ struct ProbeReport: Codable, Sendable {
     var benchmark: QuickBenchmark?
     /// Tests 12–14 (`M3Log`), when anything M3 has happened.
     var m3: M3Summary?
+    /// The last XMP write test, and the last viewer session's XMP writes.
+    var xmpTest: XMPTest.Result?
+    var xmpViewer: XMPViewerWrites?
 
     nonisolated static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
         switch state {
@@ -56,6 +59,13 @@ struct ProbeReport: Codable, Sendable {
         lines.append("RAM \(device.ramGB) GB · app memory available \(device.appMemoryAvailableMB) MB · thermal \(device.thermal)")
         if let benchmark { lines += benchmark.summaryLines }
         if let m3 { lines += m3.lines }
+        if let xmpTest { lines += xmpTest.lines }
+        if let x = xmpViewer {
+            lines.append("Viewer XMP writes: \(x.written) written (p50 \(x.writeMs.p50) ms, max \(x.writeMs.max) ms), \(x.unchanged) unchanged, \(x.failed) FAILED"
+                         + (x.flushFallbacks > 0 ? " · F_FULLFSYNC unavailable \(x.flushFallbacks)×" : "")
+                         + (x.folderSyncFailures > 0 ? " · folder flush FAILED \(x.folderSyncFailures)×" : "")
+                         + (x.reasons.isEmpty ? "" : " · " + x.reasons.joined(separator: "; ")))
+        }
         if let run {
             let v = run.volume
             lines.append("Folder \(run.folderHash) · \(v.fsType ?? "?")/\(v.fileSystem ?? "?") · removable \(flag(v.isRemovable)) · internal \(flag(v.isInternal)) · \(run.seconds) s · run #\(run.runNumber) this launch\(run.runNumber > 1 ? " (may be cache-warm)" : "")\(run.interrupted ? " · INTERRUPTED: app left the foreground, timings unreliable" : "")")

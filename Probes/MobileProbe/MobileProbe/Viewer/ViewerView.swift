@@ -3,8 +3,9 @@ import SwiftUI
 /// Full-screen viewer. Opens on a grid of the folder's photos; tapping one
 /// shows it full size, and "Grid" goes back. Swipe for next/previous, pinch to zoom,
 /// double-tap for fit ↔ 100 %, HIF/JPG | RAW switch. On an iPad keyboard:
-/// ← / → and X, like the Mac. Demo culling (in memory only): a star slider
-/// on the left, keep / reject on the right; each choice moves to the next photo.
+/// ← / → and X, like the Mac. Culling: a star slider on the left, keep /
+/// reject on the right; each choice moves to the next photo. In memory only,
+/// or written to XMP files when the folder's Write XMP switch is on.
 struct ViewerView: View {
     let session: ViewerSession
     /// True after Done while everything stops and the drive is released.
@@ -18,7 +19,7 @@ struct ViewerView: View {
     private var cullingEnabled: Bool { !closing && !session.showingGrid && session.testRunning == nil && session.entry != nil }
     /// While the next photo decodes, the previous one is still on screen:
     /// don't let a quick tap rate a photo the user hasn't seen yet.
-    private var cullingReady: Bool { cullingEnabled && !session.loading }
+    private var cullingReady: Bool { cullingEnabled && !session.loading && session.xmpLoaded }
 
     var body: some View {
         ZStack {
@@ -42,6 +43,13 @@ struct ViewerView: View {
         }
         .background(.black)
         .onDisappear { culling.cancel() }
+        .onChange(of: session.xmpLoaded, initial: true) { culling.load(session) }
+        .overlay(alignment: .bottom) {
+            // Over the grid too: a failed write must stay visible.
+            if let writer = session.xmpWriter, !writer.failures.isEmpty {
+                XMPWriteBanner(writer: writer).padding(.bottom, 90).padding(.horizontal)
+            }
+        }
         // Hardware keys (← / → / X) are handled by the canvas as a UIKit
         // first responder: SwiftUI's focusable() made iOS show the on-screen
         // keyboard over the viewer.
@@ -97,6 +105,25 @@ struct ViewerView: View {
                         .foregroundStyle(.white)
                         .accessibilityIdentifier("viewer.shownVariant")
                 }
+                if session.xmpWriter != nil, !session.xmpLoaded {
+                    HStack {
+                        Label("Reading ratings from the XMP files…", systemImage: "hourglass")
+                            .font(.caption.bold()).foregroundStyle(.white)
+                        Spacer()
+                    }
+                } else if let writer = session.xmpWriter, writer.failures.isEmpty {
+                    XMPWriteBanner(writer: writer)
+                } else if let note = session.xmpNote {
+                    HStack {
+                        Text(note)
+                            .font(.caption.bold())
+                            .padding(6)
+                            .background(.orange, in: .rect(cornerRadius: 6))
+                            .foregroundStyle(.black)
+                            .accessibilityIdentifier("viewer.xmpOff")
+                        Spacer()
+                    }
+                }
                 Spacer()
                 if let text = closing ? "Stopping… releasing the drive. Don't unplug yet." : (session.testRunning ?? session.message) {
                     Text(text)
@@ -151,6 +178,37 @@ struct ViewerView: View {
     private var cullBadge: String? {
         let r = culling.rating(for: session)
         return r > 0 ? "★\(r)" : (r < 0 ? "✕" : nil)
+    }
+}
+
+/// Always visible while XMP writes are on: "XMP" when all is well, and a
+/// red line that stays until the failed photo is written successfully.
+private struct XMPWriteBanner: View {
+    let writer: XMPWriteQueue
+
+    var body: some View {
+        HStack {
+            if let last = writer.failures.last {
+                Text("XMP write failed for \(writer.failures.count) photo\(writer.failures.count == 1 ? "" : "s"): \(last.stem) · \(last.reason)")
+                    .font(.caption.bold())
+                    .padding(6)
+                    .background(.red, in: .rect(cornerRadius: 6))
+                    .foregroundStyle(.white)
+                    .accessibilityIdentifier("viewer.xmpFailed")
+            } else {
+                // Orange when a folder flush failed: written, but the last
+                // change may not survive a pull yet.
+                Label((writer.busy ? "Writing XMP…" : "XMP \(writer.written)")
+                      + (writer.folderSyncFailures > 0 ? " · folder flush failed \(writer.folderSyncFailures)×" : ""),
+                      systemImage: "square.and.pencil")
+                    .font(.caption.bold())
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(writer.folderSyncFailures > 0 ? Color.orange : Color.green.opacity(0.6), in: .capsule)
+                    .foregroundStyle(.white)
+                    .accessibilityIdentifier("viewer.xmpOn")
+            }
+            Spacer()
+        }
     }
 }
 

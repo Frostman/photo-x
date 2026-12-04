@@ -79,6 +79,8 @@ struct ReopenCheck: Codable, Sendable {
 final class FolderStore {
     private(set) var folders: [SavedFolder] = []
     private(set) var checks: [ReopenCheck] = []
+    /// Folders whose "Write XMP" switch is on (off for every new folder).
+    private(set) var writable: Set<UUID> = []
 
     /// The saved-folder list in Application Support (never the picked folder).
     private let storeURL: URL = {
@@ -91,6 +93,8 @@ final class FolderStore {
         var schema = 1
         var folders: [SavedFolder]
         var checks: [ReopenCheck]
+        /// Optional so files from earlier builds still decode.
+        var writable: [UUID]?
     }
 
     init() {
@@ -98,6 +102,7 @@ final class FolderStore {
         if let s = try? JSONDecoder().decode(Stored.self, from: data) {
             folders = s.folders
             checks = s.checks
+            writable = Set(s.writable ?? []).intersection(s.folders.map(\.id))
         } else {
             // A newer/older schema: keep the old data for inspection rather
             // than silently dropping saved folders and reboot-persistence data.
@@ -106,7 +111,7 @@ final class FolderStore {
     }
 
     private func save() {
-        let data = try? JSONEncoder().encode(Stored(folders: folders, checks: checks))
+        let data = try? JSONEncoder().encode(Stored(folders: folders, checks: checks, writable: writable.sorted { $0.uuidString < $1.uuidString }))
         try? data?.write(to: storeURL, options: .atomic)
     }
 
@@ -114,8 +119,12 @@ final class FolderStore {
     /// access while this runs.
     func add(_ folder: URL) throws -> SavedFolder {
         let bookmark = try folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-        let saved = SavedFolder(id: UUID(), folderHash: privacyHash(folder.path), bookmark: bookmark,
-                                addedAt: .now, volume: .of(folder))
+        let hash = privacyHash(folder.path)
+        let volume = VolumeIdentity.of(folder)
+        // Re-picking the same folder on the same volume keeps its id (and its
+        // Write XMP switch and XMP test records).
+        let id = folders.first { $0.folderHash == hash && $0.volume.uuidHash == volume.uuidHash }?.id ?? UUID()
+        let saved = SavedFolder(id: id, folderHash: hash, bookmark: bookmark, addedAt: .now, volume: volume)
         // Same folder on the same volume replaces the old entry; two cards
         // with the same label and folder layout stay separate.
         folders.removeAll { $0.folderHash == saved.folderHash && $0.volume.uuidHash == saved.volume.uuidHash }
@@ -126,6 +135,12 @@ final class FolderStore {
 
     func remove(_ id: UUID) {
         folders.removeAll { $0.id == id }
+        writable.remove(id)
+        save()
+    }
+
+    func setWritable(_ id: UUID, _ on: Bool) {
+        if on { writable.insert(id) } else { writable.remove(id) }
         save()
     }
 

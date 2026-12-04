@@ -18,6 +18,16 @@ final class ProbeModel {
 
     private(set) var folders: [SavedFolder] = []
     private(set) var reopenChecks: [ReopenCheck] = []
+    /// Folders whose "Write XMP" switch is on.
+    private(set) var writable: Set<UUID> = []
+    /// Last XMP test (kept in the app's storage) and the last viewer
+    /// session's XMP writes, for the report.
+    private(set) var xmpTest: XMPTest.Stored? = XMPTest.load()
+    private(set) var lastViewerXMP: XMPViewerWrites?
+    /// Viewer ratings that couldn't be written (kept in the app's storage).
+    private(set) var unsaved: [XMPUnsaved] = XMPUnsaved.load()
+    /// An XMP test that didn't finish: its test ratings may still be on the card.
+    private(set) var xmpInterrupted: XMPTest.Marker? = XMPTest.loadMarker()
     private(set) var lastReport: ProbeReport?
     private(set) var copied = false
     private(set) var driveEvents: [DriveEvent] = []
@@ -162,6 +172,234 @@ final class ProbeModel {
     private func refresh() {
         folders = store.folders
         reopenChecks = store.checks
+        writable = store.writable
+    }
+
+    // MARK: - XMP writes
+
+    /// The "Write XMP" switch. Off for every new folder.
+    func setWritable(_ folder: SavedFolder, _ on: Bool) {
+        guard !busy else {
+            lastOutcome = "Can't change Write XMP while the folder is open."
+            return
+        }
+        store.setWritable(folder.id, on)
+        refresh()
+    }
+
+    /// Writes are allowed only when the switch is on AND the folder opened
+    /// on the same drive it was saved from (a different card with the same
+    /// folder layout must never be written): the volume seen at open and
+    /// the `Drive` every later write is checked against must both be the
+    /// saved volume.
+    nonisolated static func writesAllowed(switchOn: Bool, saved: VolumeIdentity, now: VolumeIdentity?,
+                                          drive: XMPFileWrite.Drive?) -> Bool {
+        guard switchOn, let id = saved.uuidHash, let drive else { return false }
+        return now?.uuidHash == id && privacyHash(drive.volume) == id
+    }
+
+    /// Keeps the app running briefly if it goes to the background mid-write,
+    /// so a write (or the test's restore) isn't frozen halfway.
+    /// Ends once, whichever comes first: `end()` or iOS's expiry.
+    final class BackgroundTime: @unchecked Sendable {
+        private var id = UIBackgroundTaskIdentifier.invalid
+        private let lock = NSLock()
+
+        @MainActor init(_ name: String) {
+            let id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+                // Time's up: iOS suspends the app next; the write in flight is
+                // what the leftover-temp and restore paths are for.
+                MainActor.assumeIsolated { self?.end() }
+            }
+            lock.withLock { self.id = id }
+        }
+
+        @MainActor func end() {
+            let id = lock.withLock { () -> UIBackgroundTaskIdentifier in
+                defer { self.id = .invalid }
+                return self.id
+            }
+            if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+        }
+    }
+
+    /// The saved folder an XMP test marker belongs to: same folder on the
+    /// same volume (a re-picked folder gets a new id but matches).
+    func folder(for marker: XMPTest.Marker) -> SavedFolder? {
+        folders.first { $0.folderHash == marker.folderHash && $0.volume.uuidHash == marker.volume }
+            ?? folders.first { $0.id == marker.folderID }
+    }
+
+    /// True when `folder` is where an unfinished XMP test left test ratings.
+    private func hasInterruptedTest(_ folder: SavedFolder) -> Bool {
+        guard let marker = xmpInterrupted else { return false }
+        return self.folder(for: marker)?.id == folder.id
+    }
+
+    /// Forgets an unfinished XMP test without restoring (the owner restored
+    /// the card some other way, or doesn't care about it).
+    func discardInterruptedTest() {
+        guard !busy else { return }
+        XMPTest.clearMarker()
+        xmpInterrupted = nil
+        lastOutcome = "Forgot the unfinished XMP test; its backups stay in the app's storage."
+    }
+
+    /// The XMP test on a folder whose Write XMP switch is on.
+    func runXMPTest(_ folder: SavedFolder) {
+        guard xmpInterrupted == nil else {
+            lastOutcome = "The last XMP test didn't finish. Restore its originals first."
+            return
+        }
+        start("Opening folder for the XMP test…") { cancel in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+                return
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            let found = XMPFileWrite.Drive.of(url)
+            guard Self.writesAllowed(switchOn: self.writable.contains(folder.id), saved: folder.volume, now: check.volume,
+                                     drive: found), let drive = found else {
+                self.lastOutcome = self.writable.contains(folder.id)
+                    ? "Not the drive this folder was saved from: nothing written."
+                    : "Turn on Write XMP for this folder first."
+                return
+            }
+            UIApplication.shared.isIdleTimerDisabled = true
+            // Going Home stops the test at once, so the restore that always
+            // follows fits in the background time iOS gives.
+            let bg = BackgroundTime("XMP test")
+            let away = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in cancel.set() }
+            defer {
+                UIApplication.shared.isIdleTimerDisabled = false
+                NotificationCenter.default.removeObserver(away)
+                bg.end()
+            }
+            let say: @Sendable (String) -> Void = { message in Task { @MainActor in self.progress(message) } }
+            let fsType = check.volume?.fsType
+            let out = await Task.detached(priority: .userInitiated) {
+                XMPTest.run(folder: url, folderID: folder.id, folderHash: folder.folderHash, volume: folder.volume.uuidHash,
+                            fsType: fsType, drive: drive, cancel: cancel, progress: say)
+            }.value
+            self.xmpInterrupted = XMPTest.loadMarker()
+            guard !out.expected.isEmpty || !out.result.rows.isEmpty else {
+                // Nothing was written: keep the previous test for "Check again".
+                self.lastOutcome = "XMP test: \(out.result.outcome)."
+                return
+            }
+            let stored = XMPTest.Stored(result: out.result, folderID: folder.id, expected: out.expected, after: out.after)
+            XMPTest.save(stored)
+            self.xmpTest = stored
+            let report = self.makeReport(run: self.lastRun)
+            self.lastReport = report
+            ReportStore.save(report)
+            self.lastOutcome = "XMP test: \(out.result.outcome). Report saved."
+        }
+    }
+
+    /// Reads the last XMP test's files again (after a replug or relaunch).
+    func recheckXMPTest(_ folder: SavedFolder) {
+        guard let stored = xmpTest, stored.folderID == folder.id else {
+            lastOutcome = "No XMP test on this folder to check."
+            return
+        }
+        start("Checking the XMP test's files…") { _ in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result))."
+                return
+            }
+            let found = XMPFileWrite.Drive.of(url)
+            guard Self.writesAllowed(switchOn: true, saved: folder.volume, now: check.volume, drive: found),
+                  let drive = found else {
+                url.stopAccessingSecurityScopedResource()
+                self.lastOutcome = "Not the drive this folder was saved from: nothing checked."
+                return
+            }
+            let result = await Task.detached { XMPTest.recheck(folder: url, drive: drive, stored: stored) }.value
+            url.stopAccessingSecurityScopedResource()
+            var updated = stored
+            updated.result.recheck = result
+            XMPTest.save(updated)
+            self.xmpTest = updated
+            let report = self.makeReport(run: self.lastRun)
+            self.lastReport = report
+            ReportStore.save(report)
+            self.lastOutcome = "XMP files checked again: \(result.matched)/\(result.total) as expected."
+        }
+    }
+
+    /// After an interrupted XMP test: puts the backed-up originals back
+    /// (same drive only); a sidecar the test created keeps no rating.
+    func restoreXMPTest(_ folder: SavedFolder) {
+        guard let marker = xmpInterrupted, self.folder(for: marker)?.id == folder.id else { return }
+        start("Restoring the XMP test's originals…") { _ in
+            let (url, check) = await self.store.reopen(folder, list: false)
+            self.refresh()
+            guard let url else {
+                self.lastOutcome = "Folder didn't open (\(check.result)). Plug in the drive the test ran on."
+                return
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            let found = XMPFileWrite.Drive.of(url)
+            guard Self.writesAllowed(switchOn: true, saved: folder.volume, now: check.volume, drive: found),
+                  let drive = found else {
+                self.lastOutcome = "Not the drive the test ran on: nothing written."
+                return
+            }
+            let bg = BackgroundTime("XMP restore")
+            defer { bg.end() }
+            let dir = XMPTest.backupRoot.appending(path: marker.backup, directoryHint: .isDirectory)
+            var originals: [String: Data] = [:]
+            for name in marker.withOriginal {
+                guard let data = try? Data(contentsOf: dir.appending(path: name)) else {
+                    self.lastOutcome = "A backup is missing; nothing written."
+                    return
+                }
+                originals[name] = data
+            }
+            let back = await Task.detached {
+                XMPTest.restore(folder: url, drive: drive, originals: originals, created: marker.created)
+            }.value
+            let total = marker.withOriginal.count + marker.created.count
+            if back.restored == total {
+                XMPTest.clearMarker()
+                self.xmpInterrupted = nil
+                self.lastOutcome = "Restored: every XMP the test touched has its original back."
+            } else {
+                self.lastOutcome = "Restored \(back.restored) of \(total): \(back.errors.joined(separator: "; "))"
+            }
+        }
+    }
+
+    /// Saves the viewer's failures for this folder and drive: a photo
+    /// written in this session leaves the list, a failed one is (re)added,
+    /// and everything else from earlier sessions stays.
+    private func updateUnsaved(_ writer: XMPWriteQueue, folderHash: String, volume: String?) {
+        let mine = { (u: XMPUnsaved) in u.folderHash == folderHash && u.volume == volume }
+        let pending = writer.pending
+        let pendingStems = Set(pending.map(\.entry.stem))
+        let touched = Set(writer.failures.map(\.stem)).union(pendingStems)
+        unsaved.removeAll { mine($0) && (writer.succeeded.contains($0.stem) || touched.contains($0.stem)) }
+        // Queued or being written (the newest rating, over an older failure):
+        // listed until written, so a kill leaves a record.
+        unsaved += pending.map {
+            XMPUnsaved(volume: volume, folderHash: folderHash, stem: $0.entry.stem, rating: $0.rating,
+                       reason: "waiting to be written when the app stopped (it may have landed: check the photo)", at: .now)
+        }
+        unsaved += writer.failures.filter { !pendingStems.contains($0.stem) }.map {
+            XMPUnsaved(volume: volume, folderHash: folderHash, stem: $0.stem, rating: $0.rating, reason: $0.reason, at: .now)
+        }
+        XMPUnsaved.save(unsaved)
+    }
+
+    func clearUnsaved() {
+        unsaved = []
+        XMPUnsaved.save([])
     }
 
     /// Folder picked in the system picker (test 1 starts here).
@@ -297,13 +535,48 @@ final class ProbeModel {
                 self.lastOutcome = "Stopped before the viewer opened."
                 return
             }
-            let session = ViewerSession(folder: url, folderHash: folder.folderHash, cancel: cancel)
+            let switchOn = self.writable.contains(folder.id)
+            let drive = XMPFileWrite.Drive.of(url)
+            let interrupted = self.hasInterruptedTest(folder)
+            let canWrite = Self.writesAllowed(switchOn: switchOn, saved: folder.volume, now: check.volume, drive: drive)
+                && !interrupted
+            let writer = canWrite ? drive.map { XMPWriteQueue(drive: $0) } : nil
+            var note: String?
+            if switchOn, !canWrite {
+                note = interrupted ? "XMP off: restore the unfinished XMP test first. Ratings stay in memory."
+                    : drive == nil ? "XMP off: this drive has no volume ID. Ratings stay in memory."
+                    : folder.volume.uuidHash != nil && check.volume?.uuidHash == folder.volume.uuidHash
+                        && privacyHash(drive!.volume) != folder.volume.uuidHash
+                    ? "XMP off: the drive changed while opening. Ratings stay in memory."
+                    : "XMP off: not the drive this folder was saved from. Ratings stay in memory."
+            }
+            let volume = folder.volume.uuidHash
+            writer?.onChange = { [weak writer] in
+                guard let writer else { return }
+                self.updateUnsaved(writer, folderHash: folder.folderHash, volume: volume)
+            }
+            let session = ViewerSession(folder: url, folderHash: folder.folderHash, cancel: cancel,
+                                        xmpWriter: writer, xmpNote: note)
             self.viewer = session
-            self.progress("Viewer open · the drive is in use.")
+            self.progress(canWrite ? "Viewer open · ratings are written to XMP files." : "Viewer open · the drive is in use.")
             UIApplication.shared.isIdleTimerDisabled = true
             await session.load()
             while !cancel.isSet { try? await Task.sleep(for: .milliseconds(200)) }
             await session.shutdown()
+            // Every queued rating is on the card before access is released;
+            // failed ones are tried once more, and what still fails is kept.
+            var failedNote = ""
+            if let writer {
+                let bg = BackgroundTime("XMP writes")
+                await writer.finish()
+                bg.end()
+                self.lastViewerXMP = writer.summary
+                self.updateUnsaved(writer, folderHash: folder.folderHash, volume: volume)
+                if !writer.failures.isEmpty { failedNote += " \(writer.failures.count) RATINGS NOT SAVED to XMP: see the list." }
+                if writer.folderSyncFailures > 0 {
+                    failedNote += " Folder flush failed \(writer.folderSyncFailures)×: the last ratings may not survive pulling the card yet."
+                }
+            }
             UIApplication.shared.isIdleTimerDisabled = false
             url.stopAccessingSecurityScopedResource()
             self.lastViewer = ViewerSummary(session.stats)
@@ -312,7 +585,7 @@ final class ProbeModel {
             let report = self.makeReport(run: self.lastRun)
             self.lastReport = report
             ReportStore.save(report)
-            self.lastOutcome = "Viewer closed. Report saved."
+            self.lastOutcome = "Viewer closed. Report saved." + failedNote
         }
     }
 
@@ -690,7 +963,8 @@ final class ProbeModel {
         return ProbeReport(device: ProbeReport.device(),
                            golden: golden.map { "\($0.metadata.count) images · exiftool \($0.exiftoolVersion)" },
                            run: run, reopenChecks: checks, driveEvents: Array(driveEvents.suffix(10)),
-                           viewer: lastViewer, benchmark: lastBenchmark, m3: M3Summary(m3.state))
+                           viewer: lastViewer, benchmark: lastBenchmark, m3: M3Summary(m3.state),
+                           xmpTest: xmpTest?.result, xmpViewer: lastViewerXMP)
     }
 
     /// Report from saved state only (e.g. after an unexpected viewer end).

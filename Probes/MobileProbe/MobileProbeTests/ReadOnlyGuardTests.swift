@@ -2,13 +2,17 @@ import Darwin
 import XCTest
 @testable import PhotoXProbe
 
-/// The probe must never write in the folder it opens (CLAUDE.md invariant 5).
+/// The probe writes in the folder it opens only `<stem>.xmp` sidecars (and
+/// their own temp file), only through `XMPFileWrite`, and only when the
+/// folder's Write XMP switch is on (CLAUDE.md invariant 5).
 ///
-/// 1. A source scan: every probe file and every shared PhotoX file the probe
-///    compiles is checked for file-writing APIs. Each hit must be one of the
-///    allowlisted lines below, matched in full and exactly once; all of them
-///    write inside the app's own container. A new write anywhere fails this
-///    test until it's reviewed and listed.
+/// 1. A source scan: every probe app file and every shared PhotoX file the
+///    probe compiles is checked for file-writing APIs. Each hit must be one
+///    of the allowlisted lines below, matched in full and exactly once: all
+///    of them write inside the app's own container, except `XMPFileWrite`'s.
+///    A new write anywhere fails this test until it's reviewed and listed.
+///    Test targets aren't scanned (they don't ship; they write only into
+///    temporary folders).
 /// 2. A behaviour check: the probe's read paths (the test runner, the HIF/JPG
 ///    and both RAW decoders, the direct-to-GPU RAW render, grid thumbnails,
 ///    XMP reading) run over the local `sample/` folder. Afterwards every file
@@ -35,13 +39,16 @@ final class ReadOnlyGuardTests: XCTestCase {
         #"\bfopen\("#, #"\bp?write\("#, #"\bunlink(at)?\("#, #"\brename(at)?\("#, #"\bmkdir(at)?\("#,
         #"\bf?truncate\("#, #"\bf?setxattr\("#, #"\bremovexattr\("#, #"\butimes\("#, #"\bf?chmod\("#,
         #"\bf?chown\("#, #"\bcopyfile\("#, #"\bclonefile\("#, #"\bsymlink\("#, #"\blink\("#,
+        #"\brmdir\("#, #"\bf?write[v]?\("#, #"\bpwritev?\("#, #"\bremovefile\("#, #"\bf?chflags\("#,
+        #"\bf?utimes\("#, #"\butimensat\("#, #"\b(link|symlink)at\("#, #"FileWrapper"#, #"NSFileVersion"#, #"(?<!func )(?<![.\w])remove\("#, #"Darwin\.remove\("#, #"\brenamex?_np\("#, #"\brenameatx_np\("#, #"\bmkstemp"#, #"\bexchangedata\("#,
         // Image I/O, Core Graphics, PhotoX writers
         "CGImageDestination", "CGDataConsumer", "XMPSidecarWriter", "XMPWriteCoordinator",
     ].joined(separator: "|"))
 
     /// Allowed write lines: (file name, the whole trimmed line, the line
     /// before it must contain this, or "" for no check). Each must occur
-    /// exactly once. All of them write into the app's own container.
+    /// exactly once. All of them write into the app's own container, except
+    /// the XMP ones marked "NEXT TO THE PHOTOS".
     private static let allowed: [(file: String, line: String, previous: String)] = [
         // Application Support/PhotoXProbe/folders.json (+ a backup if it can't be read)
         ("FolderStore.swift", "try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)",
@@ -60,6 +67,37 @@ final class ReadOnlyGuardTests: XCTestCase {
         ("ProbeReport.swift", "try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)",
          "URL.documentsDirectory"),
         ("ProbeReport.swift", "try report.pasteText.write(to: url, atomically: true, encoding: .utf8)", ""),
+        // Application Support/PhotoXProbe/xmp-test.json and xmp-test-backup/ (original XMPs)
+        ("XMPTest.swift", "try? FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)", ""),
+        ("XMPTest.swift", "try? enc.encode(stored).write(to: storeURL, options: .atomic)", ""),
+        ("XMPTest.swift", "try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)",
+         "do {"),
+        ("XMPTest.swift", "for (name, data) in originals { try data.write(to: dir.appending(path: name)) }", ""),
+        // NEXT TO THE PHOTOS: `<stem>.xmp` and its temp file, nothing else.
+        // `write(_:to:method:drive:replacing:)` refuses any target that isn't a
+        // `<stem>.xmp`, and any folder no longer on the expected drive.
+        ("XMPFileWrite.swift", "static func write(_ data: Data, to xmp: URL, method: Method, drive: Drive, replacing: Bool) -> Result {", ""),
+        ("XMPFileWrite.swift", "let fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)", ""),
+        ("XMPFileWrite.swift", "} else if renameatx_np(dir, temp, dir, name, UInt32(RENAME_EXCL)) == 0 {", ""),
+        ("XMPFileWrite.swift", "renameat(dir, temp, dir, name) == 0 ? 0 : errno", ""),
+        ("XMPFileWrite.swift", "try data.write(to: xmp, options: .atomic)", ""),
+        ("XMPFileWrite.swift", "let flags = replacing ? O_WRONLY | O_TRUNC | O_NOFOLLOW : O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW", ""),
+        ("XMPFileWrite.swift", "let fd = openat(dir, name, flags, 0o644)", ""),
+        ("XMPFileWrite.swift", "let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)", ""),
+        ("XMPFileWrite.swift", "_ = unlinkat(dir, temp, 0)", ""),
+        // Every caller of XMPFileWrite: the viewer's queue and the XMP test
+        // (see testWritersAreOnlyReachedBehindTheDriveCheck).
+        ("XMPWriteQueue.swift", "let result = XMPFileWrite.write(updated, to: url, method: method, drive: drive, replacing: original != nil)", ""),
+        ("XMPTest.swift", "let r = XMPFileWrite.write(original, to: url, method: .tempRename, drive: drive, replacing: current != nil)", ""),
+        ("XMPTest.swift", "let r = XMPFileWrite.write(updated, to: url, method: method, drive: drive, replacing: current != nil)", ""),
+        ("XMPTest.swift", "let r = XMPFileWrite.write(empty, to: url, method: .tempRename, drive: drive, replacing: true)", ""),
+        // Application Support/PhotoXProbe/xmp-unsaved.json, xmp-test-in-flight.json, old backups
+        ("XMPWriteQueue.swift", "try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)", ""),
+        ("XMPWriteQueue.swift", "try? enc.encode(list).write(to: url, options: .atomic)", ""),
+        ("XMPWriteQueue.swift", #"try? data.write(to: url.deletingPathExtension().appendingPathExtension("unreadable.json"))"#, ""),
+        ("XMPTest.swift", "return (try? data.write(to: markerURL, options: .atomic)) != nil", ""),
+        ("XMPTest.swift", "try? FileManager.default.removeItem(at: markerURL)", ""),
+        ("XMPTest.swift", "try? FileManager.default.removeItem(at: root.appending(path: name, directoryHint: .isDirectory))", ""),
     ]
     /// Where those files live; checked so an allowed line can't be pointed elsewhere.
     private static let containerChecks: [(file: String, text: String)] = [
@@ -69,6 +107,12 @@ final class ReadOnlyGuardTests: XCTestCase {
         ("M3Log.swift", #"URL.applicationSupportDirectory.appending(path: "PhotoXProbe", directoryHint: .isDirectory)"#),
         ("M3Log.swift", #"markerURL = directory.appending(path: "m3-in-flight.txt")"#),
         ("M3Log.swift", #"private var url: URL { directory.appending(path: "m3.json") }"#),
+        ("XMPTest.swift", #"static let storeURL = URL.applicationSupportDirectory.appending(path: "PhotoXProbe/xmp-test.json")"#),
+        ("XMPTest.swift", #"static let backupRoot = URL.applicationSupportDirectory.appending(path: "PhotoXProbe/xmp-test-backup", directoryHint: .isDirectory)"#),
+        ("XMPTest.swift", "cancel: CancelFlag, backupDir: URL = backupRoot, progress: (String) -> Void)"),
+        ("XMPTest.swift", #"static let markerURL = URL.applicationSupportDirectory.appending(path: "PhotoXProbe/xmp-test-in-flight.json")"#),
+        ("XMPWriteQueue.swift", #"static let url = URL.applicationSupportDirectory.appending(path: "PhotoXProbe/xmp-unsaved.json")"#),
+        ("XMPFileWrite.swift", #"guard xmp.pathExtension.lowercased() == "xmp", !xmp.lastPathComponent.hasPrefix(".") else {"#),
     ]
 
     func testSourcesWriteOnlyInsideTheAppContainer() throws {
@@ -76,14 +120,16 @@ final class ReadOnlyGuardTests: XCTestCase {
         XCTAssertGreaterThan(files.count, 40, "source list looks wrong: \(files.count) files")
         var unexpected: [String] = []
         var seen = Array(repeating: 0, count: Self.allowed.count)
-        for file in files where file.lastPathComponent != "ReadOnlyGuardTests.swift" {
+        for file in files where !file.path.contains("/MobileProbeTests/") && !file.path.contains("/MobileProbeUITests/") {
             let name = file.lastPathComponent
             let lines = try String(contentsOf: file, encoding: .utf8)
                 .split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
             for (n, line) in lines.enumerated() {
                 if line.hasPrefix("//") || line.hasPrefix("///") { continue }
-                // `open(path, O_RDONLY)` is a read: drop that call before checking the rest of the line.
-                let checked = line.contains(", O_RDONLY)") ? line.replacingOccurrences(of: "open(", with: "") : line
+                // `open[at]([dir, ]path, O_RDONLY[ | O_DIRECTORY | O_NOFOLLOW])` is a read: drop that call
+                // before checking the rest of the line.
+                let checked = line.replacingOccurrences(of: #"open(at)?\(([^,()]+, )?[^,()]+, O_RDONLY( \| O_(DIRECTORY|NOFOLLOW))*\)"#,
+                                                        with: "READ", options: .regularExpression)
                 guard Self.writeAPI.firstMatch(in: checked, range: NSRange(checked.startIndex..., in: checked)) != nil else { continue }
                 let previous = n > 0 ? lines[n - 1] : ""
                 if let i = Self.allowed.firstIndex(where: {
@@ -103,6 +149,51 @@ final class ReadOnlyGuardTests: XCTestCase {
             let file = try XCTUnwrap(files.first { $0.lastPathComponent == check.file }, check.file)
             XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(check.text),
                           "\(check.file) no longer keeps its file in the app container")
+        }
+    }
+
+    /// Everything that can write next to the photos is reached only from
+    /// the expected files, and in ProbeModel only after the drive check
+    /// (`writesAllowed`) in the same function.
+    func testWritersAreOnlyReachedBehindTheDriveCheck() throws {
+        let rules: [(call: String, files: Set<String>)] = [
+            ("XMPFileWrite.write(", ["XMPWriteQueue.swift", "XMPTest.swift"]),
+            ("XMPWriteQueue.apply(", ["XMPBench.swift"]),
+            ("XMPWriteQueue(", ["ProbeModel.swift"]),
+            ("XMPTest.run(", ["ProbeModel.swift"]),
+            ("XMPTest.restore(", ["ProbeModel.swift"]),
+            ("XMPBench.run(", ["XMPTest.swift"]),
+        ]
+        for file in try Self.auditedSources()
+        where !file.path.contains("/MobileProbeTests/") && !file.path.contains("/MobileProbeUITests/") {
+            let name = file.lastPathComponent
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for rule in rules where text.contains(rule.call) {
+                XCTAssertTrue(rule.files.contains(name), "\(name) calls \(rule.call)")
+            }
+            guard name == "ProbeModel.swift" else { continue }
+            for call in ["XMPWriteQueue(", "XMPTest.run(", "XMPTest.restore("] {
+                var rest = text[...]
+                var found = 0
+                while let r = rest.range(of: call) {
+                    found += 1
+                    let before = text[..<r.lowerBound]
+                    let fn = before.range(of: "func ", options: .backwards).map { before[$0.lowerBound...] } ?? before
+                    XCTAssertTrue(fn.contains("Self.writesAllowed("), "\(call) in ProbeModel without the drive check")
+                    rest = text[r.upperBound...]
+                }
+                XCTAssertGreaterThan(found, 0, "\(call) not found in ProbeModel")
+            }
+        }
+    }
+
+    /// `XMPTest.run(backupDir:)` exists for tests; app code must use the
+    /// default (the app container) for the copies of original XMPs.
+    func testXMPTestBackupsStayInTheAppContainer() throws {
+        for file in try Self.auditedSources()
+        where !file.path.contains("/MobileProbeTests/") && file.lastPathComponent != "XMPTest.swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains("backupDir:"), "\(file.lastPathComponent) passes its own backup folder")
         }
     }
 

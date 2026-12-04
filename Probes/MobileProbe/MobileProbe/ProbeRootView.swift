@@ -2,8 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// M1 screen: device facts, picked folders (tests 1–2), "Run tests" on a
-/// folder (tests 3–7), and the report with Copy / Share. Read-only with
-/// respect to the photos: the probe never writes next to them.
+/// folder (tests 3–7), and the report with Copy / Share. Nothing is written
+/// next to the photos unless a folder's "Write XMP" switch is on; then only
+/// `<stem>.xmp` sidecars (viewer ratings, XMP test).
 struct ProbeRootView: View {
     @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.verticalSizeClass) private var vSize
@@ -11,6 +12,10 @@ struct ProbeRootView: View {
     @State private var picking = false
     @State private var confirmingClose = false
     @State private var windowSize: CGSize = .zero
+    /// Folder waiting for "turn on Write XMP" to be confirmed.
+    @State private var confirmWrite: SavedFolder?
+    @State private var confirmClearUnsaved = false
+    @State private var confirmDiscardTest = false
 
     var body: some View {
         NavigationStack {
@@ -46,6 +51,25 @@ struct ProbeRootView: View {
                                     .disabled(model.busy || model.closing)
                                     .accessibilityIdentifier("probe.folder.\(index).benchmark")
                             }
+                            Toggle("Write XMP", isOn: Binding(
+                                get: { model.writable.contains(folder.id) },
+                                set: { on in if on { confirmWrite = folder } else { model.setWritable(folder, false) } }))
+                                .disabled(model.busy || model.closing)
+                                .accessibilityIdentifier("probe.folder.\(index).writeXMP")
+                            if model.writable.contains(folder.id) {
+                                HStack {
+                                    Button("XMP test", systemImage: "square.and.pencil") { model.runXMPTest(folder) }
+                                        .buttonStyle(.bordered)
+                                        .disabled(model.busy || model.closing)
+                                        .accessibilityIdentifier("probe.folder.\(index).xmpTest")
+                                    if model.xmpTest?.folderID == folder.id {
+                                        Button("Check again", systemImage: "checkmark.arrow.trianglehead.counterclockwise") { model.recheckXMPTest(folder) }
+                                            .buttonStyle(.bordered)
+                                            .disabled(model.busy || model.closing)
+                                            .accessibilityIdentifier("probe.folder.\(index).xmpRecheck")
+                                    }
+                                }
+                            }
                         }
                         .swipeActions { Button("Remove", role: .destructive) { model.remove(folder) } }
                     }
@@ -57,7 +81,49 @@ struct ProbeRootView: View {
                 } header: {
                     Text("Folders")
                 } footer: {
-                    Text("Pick the folder holding the sample shoot on the card or SSD. “Benchmark” runs every test on it in one go (a few minutes) and copies the report. Use “Reopen saved folders” after relaunching, replugging, rebooting or sleeping. Nothing is written next to the photos.")
+                    Text("Pick the folder holding the sample shoot on the card or SSD. “Benchmark” runs every test on it in one go (a few minutes) and copies the report. Use “Reopen saved folders” after relaunching, replugging, rebooting or sleeping. Nothing is written next to the photos unless “Write XMP” is on: then viewer ratings and the XMP test write <name>.xmp files there. Use a spare card or a copy.")
+                }
+
+                if let marker = model.xmpInterrupted {
+                    Section("XMP test didn't finish") {
+                        Text("The XMP test on folder \(marker.folderHash) was cut short (\(marker.at.formatted(date: .abbreviated, time: .shortened))). Test ratings may still be in its XMP files. Plug in that drive and restore the originals.")
+                            .font(.callout)
+                        if let folder = model.folder(for: marker) {
+                            Button("Restore originals", systemImage: "arrow.uturn.backward") { model.restoreXMPTest(folder) }
+                                .disabled(model.busy || model.closing)
+                                .accessibilityIdentifier("probe.xmpRestore")
+                        } else {
+                            Text("That folder is no longer saved: pick it again to restore.").font(.caption)
+                        }
+                        Button("Forget it without restoring", role: .destructive) { confirmDiscardTest = true }
+                            .disabled(model.busy || model.closing)
+                            .accessibilityIdentifier("probe.xmpDiscard")
+                            .confirmationDialog("Forget the unfinished XMP test?", isPresented: $confirmDiscardTest, titleVisibility: .visible) {
+                                Button("Forget it", role: .destructive) { model.discardInterruptedTest() }
+                            } message: {
+                                Text("Its test ratings stay in the XMP files on the card. The original XMPs stay backed up in the app.")
+                            }
+                    }
+                }
+
+                if !model.unsaved.isEmpty {
+                    Section("Ratings not saved to XMP") {
+                        ForEach(model.unsaved) { u in
+                            VStack(alignment: .leading) {
+                                Text("\(u.stem) · \(u.rating.map { $0 < 0 ? "reject" : "★\($0)" } ?? "no rating") · folder \(u.folderHash)")
+                                    .font(.callout.monospaced())
+                                Text(u.reason).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("Clear list", systemImage: "xmark.circle") { confirmClearUnsaved = true }
+                            .accessibilityIdentifier("probe.unsavedClear")
+                            .confirmationDialog("Clear the list?", isPresented: $confirmClearUnsaved, titleVisibility: .visible) {
+                                Button("Clear", role: .destructive) { model.clearUnsaved() }
+                            } message: {
+                                Text("These ratings are not in any XMP file. Clearing forgets them.")
+                            }
+                    }
+                    .accessibilityIdentifier("probe.unsaved")
                 }
 
                 Section {
@@ -111,7 +177,7 @@ struct ProbeRootView: View {
                         .confirmationDialog("Stop and close the folder?", isPresented: $confirmingClose, titleVisibility: .visible) {
                             Button("Stop and close folder", role: .destructive) { model.closeFolder() }
                         } message: {
-                            Text("Stops the running test or drive check and releases the drive so it's safe to unplug. The app stays open. Nothing is ever written to the drive.")
+                            Text("Stops the running test or drive check and releases the drive so it's safe to unplug. The app stays open. Ratings already made are written first.")
                         }
                 }
             }
@@ -119,6 +185,15 @@ struct ProbeRootView: View {
                 if let session = model.viewer {
                     ViewerView(session: session, closing: model.closing) { model.closeViewer() }
                 }
+            }
+            .confirmationDialog("Write XMP files in this folder?", isPresented: Binding(
+                get: { confirmWrite != nil }, set: { if !$0 { confirmWrite = nil } }), titleVisibility: .visible) {
+                Button("Turn on Write XMP") {
+                    if let folder = confirmWrite { model.setWritable(folder, true) }
+                    confirmWrite = nil
+                }
+            } message: {
+                Text("Ratings in the viewer and the XMP test will create and change <name>.xmp files next to the photos. Use a spare card or a copy, never a card with a shoot you need. Photos themselves are never changed.")
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
                 if case .success(let url) = result { model.picked(url) }
