@@ -87,12 +87,20 @@ struct ViewerView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(closing)
+                    .fixedSize()
                     .accessibilityIdentifier("viewer.grid")
-                    Label(session.title, systemImage: session.symbol)
-                        .font(.caption.bold())
-                        .lineLimit(1)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .accessibilityIdentifier("viewer.folder")
+                    // The folder name gives way first when the bar is tight
+                    // (narrow window, loading spinner): shortened, then icon only.
+                    ViewThatFits(in: .horizontal) {
+                        Label(session.title, systemImage: session.symbol)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: session.symbol)
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(.white.opacity(0.85))
+                    .layoutPriority(-1)
+                    .accessibilityIdentifier("viewer.folder")
                     Spacer()
                     if let badge = cullBadge {
                         Text(badge)
@@ -104,6 +112,7 @@ struct ViewerView: View {
                     Text(session.counter)
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.white)
+                        .fixedSize()
                         .accessibilityIdentifier("viewer.counter")
                     Text(session.displayedVariant.displayName)
                         .font(.caption.bold())
