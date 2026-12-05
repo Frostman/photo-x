@@ -435,6 +435,9 @@ final class XMPWriteTests: XCTestCase {
         }
         XCTAssertTrue(d.namedLookup?.contains("read 262144 bytes ok") == true, d.namedLookup ?? "")
         XCTAssertFalse(d.lines.joined().contains(hif), "a file name leaked into the report")
+        XCTAssertEqual(FolderDiagnostics.shape("//user@nas.local/photos"), "//x@x.x/x")
+        XCTAssertEqual(FolderDiagnostics.shape("smb://Фото Архив/дом"), "x://x/x")
+        XCTAssertEqual(FolderDiagnostics.shape("/private/var/mobile/Library/LiveFiles/com.apple.x/ABC-1/share"), "/x/x/x/x/x/x.x.x/x/x")
         let json = String(decoding: try JSONEncoder().encode(d), as: UTF8.self)
         XCTAssertFalse(json.contains(hif), "a file name leaked into the saved report")
         XCTAssertFalse(json.contains(Self.sample.path), "a path leaked into the saved report")

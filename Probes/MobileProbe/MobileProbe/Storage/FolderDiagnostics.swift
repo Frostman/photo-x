@@ -33,6 +33,10 @@ struct FolderDiagnostics: Codable, Sendable {
     var mountFlags: [String] = []
     /// Hash of the mount source (server and share), to tell mounts apart.
     var mountSourceHash: String?
+    /// The mount source and mount point with every name replaced by `x`
+    /// (e.g. `//x@x/x`): their form, without the names.
+    var mountSourceShape: String?
+    var mountPointShape: String?
     /// What the volume says about itself (read-only, renaming support, …).
     var volumeFacts: [String: String] = [:]
     var listings: [Listing] = []
@@ -53,6 +57,9 @@ struct FolderDiagnostics: Codable, Sendable {
             d.fsType = withUnsafeBytes(of: &s.f_fstypename) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
             let source = withUnsafeBytes(of: &s.f_mntfromname) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
             d.mountSourceHash = privacyHash(source)
+            d.mountSourceShape = shape(source)
+            let point = withUnsafeBytes(of: &s.f_mntonname) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+            d.mountPointShape = shape(point)
             let flags: [(UInt32, String)] = [(UInt32(MNT_RDONLY), "read-only"), (UInt32(MNT_LOCAL), "local"),
                                              (UInt32(MNT_DONTBROWSE), "dont-browse"), (UInt32(MNT_JOURNALED), "journaled"),
                                              (UInt32(MNT_QUARANTINE), "quarantine"), (UInt32(MNT_NOSUID), "nosuid")]
@@ -199,8 +206,15 @@ struct FolderDiagnostics: Codable, Sendable {
         }
     }
 
+    /// Every run of characters other than the separators `/`, `:`, `@` and
+    /// `.` becomes `x` (any alphabet, spaces too). No names survive.
+    static func shape(_ s: String) -> String {
+        s.replacingOccurrences(of: #"[^/:@.]+"#, with: "x", options: .regularExpression)
+    }
+
     var lines: [String] {
         var out = ["Folder diagnostics (folder \(folderHash)): \(fsType ?? "?") · \(mountFlags.isEmpty ? "no flags" : mountFlags.joined(separator: ", ")) · mount \(mountSourceHash ?? "?") · vol \(volume.identity ?? "none") · \(writes)"]
+        out.append("  mount source \(mountSourceShape ?? "?") · mounted at \(mountPointShape ?? "?")")
         if !volumeFacts.isEmpty {
             out.append("  volume: " + volumeFacts.keys.sorted().map { "\($0) \(volumeFacts[$0]!)" }.joined(separator: ", "))
         }

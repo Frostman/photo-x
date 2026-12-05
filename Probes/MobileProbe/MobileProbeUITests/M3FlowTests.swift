@@ -17,7 +17,8 @@ final class M3FlowTests: XCTestCase {
             throw XCTSkip("no seeded folder in this simulator")
         }
         let link = app.buttons["probe.m3"]
-        for _ in 0 ..< 8 where !(link.exists && link.isHittable) { app.swipeUp() }
+        // Saved folders pile up across simulator runs: allow a long list.
+        for _ in 0 ..< 40 where !(link.exists && link.isHittable) { app.swipeUp() }
         link.tap()
         let status = app.staticTexts["m3.status"]
         XCTAssertTrue(status.waitForExistence(timeout: 5), "M3 screen never appeared")

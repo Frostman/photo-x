@@ -40,19 +40,10 @@ struct ProbeRootView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Folder \(folder.folderHash)").font(.headline.monospaced())
                             Text(volumeLine(folder.volume)).font(.caption).foregroundStyle(.secondary)
-                            HStack {
-                                Button("Run tests", systemImage: "play.fill") { model.run(folder) }
-                                    .buttonStyle(.borderedProminent)
-                                    .disabled(model.busy || model.closing)
-                                    .accessibilityIdentifier("probe.folder.\(index).run")
-                                Button("Open viewer", systemImage: "photo") { model.openViewer(folder) }
-                                    .buttonStyle(.bordered)
-                                    .disabled(model.busy || model.closing)
-                                    .accessibilityIdentifier("probe.folder.\(index).viewer")
-                                Button("Benchmark", systemImage: "speedometer") { model.benchmark(folder) }
-                                    .buttonStyle(.bordered)
-                                    .disabled(model.busy || model.closing)
-                                    .accessibilityIdentifier("probe.folder.\(index).benchmark")
+                            // One row when it fits, else stacked (the Duo's narrow outer screen).
+                            ViewThatFits(in: .horizontal) {
+                                HStack { folderButtons(folder, index) }
+                                VStack(alignment: .leading, spacing: 8) { folderButtons(folder, index) }
                             }
                             Button("Diagnose folder", systemImage: "stethoscope") {
                                 lookupName = ""
@@ -227,6 +218,25 @@ struct ProbeRootView: View {
         }
         .onChange(of: hSize) { reportLayout() }
         .onChange(of: vSize) { reportLayout() }
+    }
+
+    @ViewBuilder
+    private func folderButtons(_ folder: SavedFolder, _ index: Int) -> some View {
+        Button("Run tests", systemImage: "play.fill") { model.run(folder) }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.busy || model.closing)
+            .accessibilityIdentifier("probe.folder.\(index).run")
+            .fixedSize()
+        Button("Open viewer", systemImage: "photo") { model.openViewer(folder) }
+            .buttonStyle(.bordered)
+            .disabled(model.busy || model.closing)
+            .accessibilityIdentifier("probe.folder.\(index).viewer")
+            .fixedSize()
+        Button("Benchmark", systemImage: "speedometer") { model.benchmark(folder) }
+            .buttonStyle(.bordered)
+            .disabled(model.busy || model.closing)
+            .accessibilityIdentifier("probe.folder.\(index).benchmark")
+            .fixedSize()
     }
 
     /// Test 12: window size, size classes, screen and orientation, logged
