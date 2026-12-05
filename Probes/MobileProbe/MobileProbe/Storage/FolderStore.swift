@@ -48,6 +48,14 @@ struct VolumeIdentity: Codable, Sendable, Equatable {
     /// a network share without one, its mount source (`mnt:` + hash).
     var identity: String? { uuidHash ?? mountHash.map { "mnt:" + $0 } }
 
+    /// Where the folder lives, for an icon: a network share, a card or
+    /// USB drive, or the device's own storage.
+    var kind: (label: String, symbol: String) {
+        if isLocal == false { return ("network share", "network") }
+        if isRemovable == true || isInternal == false { return ("card or USB drive", "sdcard") }
+        return ("this device", "iphone")
+    }
+
     /// Same volume as `other`: same identity, and for a share (known only by
     /// its name) the same volume name too. Size isn't compared: a NAS pool
     /// without quotas reports a size that drifts.
@@ -104,6 +112,12 @@ struct SavedFolder: Codable, Sendable, Identifiable {
     let bookmark: Data
     let addedAt: Date
     var volume: VolumeIdentity
+    /// The folder's last two path components ("DCIM/100MSDCF"), shown on
+    /// screen only (never in a report). Nil for folders saved by older builds.
+    var displayName: String?
+
+    /// On-screen name: the folder's own name, or its hash for older entries.
+    var title: String { displayName ?? "Folder \(folderHash)" }
 }
 
 /// One reopen attempt (test 1), with the volume seen at that moment (test 2).
@@ -173,7 +187,9 @@ final class FolderStore {
         // Write XMP switch and XMP test records).
         // Only the same volume keeps the id (and its Write XMP switch).
         let id = folders.first { $0.folderHash == hash && $0.volume.sameVolume(as: volume) }?.id ?? UUID()
-        let saved = SavedFolder(id: id, folderHash: hash, bookmark: bookmark, addedAt: .now, volume: volume)
+        let name = folder.pathComponents.suffix(2).joined(separator: "/")
+        let saved = SavedFolder(id: id, folderHash: hash, bookmark: bookmark, addedAt: .now, volume: volume,
+                                displayName: name.isEmpty ? nil : name)
         // Same folder on the same volume replaces the old entry; two cards
         // with the same label and folder layout stay separate.
         folders.removeAll { $0.folderHash == saved.folderHash && $0.volume.identity == saved.volume.identity }

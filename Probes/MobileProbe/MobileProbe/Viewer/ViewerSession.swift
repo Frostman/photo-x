@@ -127,8 +127,15 @@ final class ViewerSession {
     private(set) var xmpUnreadable: Set<String> = []
     private(set) var xmpLoaded = false
 
-    init(folder: URL, folderHash: String, cancel: CancelFlag, xmpWriter: XMPWriteQueue? = nil, xmpNote: String? = nil) {
+    /// The folder's on-screen name and where it lives (icon), for the top bars.
+    let title: String
+    let symbol: String
+
+    init(folder: URL, folderHash: String, cancel: CancelFlag, xmpWriter: XMPWriteQueue? = nil, xmpNote: String? = nil,
+         title: String = "", symbol: String = "folder") {
         self.folder = folder
+        self.title = title.isEmpty ? "Folder \(folderHash)" : title
+        self.symbol = symbol
         self.xmpWriter = xmpWriter
         self.xmpNote = xmpNote
         self.folderHash = folderHash

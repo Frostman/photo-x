@@ -43,13 +43,29 @@ struct ProbeRootView: View {
                 .accessibilityIdentifier("probe.device")
 
                 Section {
+                    // Picking touches no drive: allowed while viewers are open.
                     Button("Pick a folder…", systemImage: "folder.badge.plus") { picking = true }
-                        .disabled(model.busy || model.closing)
+                        .disabled(model.activityRunning || model.closing)
                         .accessibilityIdentifier("probe.pick")
                     ForEach(Array(model.folders.enumerated()), id: \.element.id) { index, folder in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Folder \(folder.folderHash)").font(.headline.monospaced())
-                            Text(volumeLine(folder.volume)).font(.caption).foregroundStyle(.secondary)
+                            HStack {
+                                Label(folder.title, systemImage: folder.volume.kind.symbol)
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                    .accessibilityLabel("\(folder.title), \(folder.volume.kind.label)")
+                                if let w = model.windowShowing(folder) {
+                                    Text(w == model.windowNumber(windowID) ? "open here" : "open in window \(w)")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(.blue.opacity(0.2), in: .capsule)
+                                        .accessibilityIdentifier("probe.folder.\(index).openIn")
+                                }
+                            }
+                            // Where it lives, then the hash the reports use (when the title isn't already it).
+                            Text(([folder.volume.kind.label] + (folder.displayName == nil ? [] : ["folder \(folder.folderHash)"])
+                                  + [volumeLine(folder.volume)]).joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
                             // One row on wide screens, stacked on narrow ones (the Duo's outer screen).
                             if hSize == .compact {
                                 VStack(alignment: .leading, spacing: 8) { folderButtons(folder, index) }
@@ -154,7 +170,7 @@ struct ProbeRootView: View {
                     Section("Viewers in other windows") {
                         ForEach(others, id: \.id) { other in
                             HStack {
-                                Text("Folder \(other.folderHash)").font(.callout.monospaced())
+                                Label(other.title, systemImage: other.symbol).font(.callout).lineLimit(1)
                                 Spacer()
                                 if model.viewer(in: windowID) == nil {
                                     Button("Show here") { model.moveViewer(other.id, to: windowID) }
@@ -175,6 +191,9 @@ struct ProbeRootView: View {
                     .accessibilityIdentifier("probe.newWindow")
                     LabeledContent("Windows open", value: "\(model.openWindows.count) · this is window \(model.windowNumber(windowID))")
                         .font(.caption)
+                    if let session = model.viewer(in: windowID) {
+                        Label("This window is viewing \(session.title)", systemImage: session.symbol).font(.caption)
+                    }
                 } header: {
                     Text("Windows")
                 } footer: {

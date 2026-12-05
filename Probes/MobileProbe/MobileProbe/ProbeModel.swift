@@ -487,8 +487,10 @@ final class ProbeModel {
     }
 
     /// Folder picked in the system picker (test 1 starts here).
+    /// Picking touches no drive, so it works while viewers are open; only a
+    /// running test or check (which reads the saved list) blocks it.
     func picked(_ url: URL) {
-        guard !busy else {
+        guard activity == nil else {
             lastOutcome = "A test or check was running, so the picked folder wasn't saved. Pick it again."
             return
         }
@@ -504,8 +506,8 @@ final class ProbeModel {
     }
 
     func remove(_ folder: SavedFolder) {
-        guard !busy else {
-            lastOutcome = "Can't remove a folder while a test or check is running."
+        guard activity == nil, !viewerFolders.values.contains(folder.id) else {
+            lastOutcome = "Can't remove a folder while a test runs or it's open in a viewer."
             return
         }
         store.remove(folder.id)
@@ -634,6 +636,12 @@ final class ProbeModel {
         viewerTasks[id] = (task, cancel)
     }
 
+    /// The window (1-based) whose viewer has `folder` open, if any.
+    func windowShowing(_ folder: SavedFolder) -> Int? {
+        guard let id = viewerFolders.first(where: { $0.value == folder.id })?.key, let window = windowOf[id] else { return nil }
+        return windowNumber(window)
+    }
+
     /// The viewer shown in `window`, if any.
     func viewerID(in window: UUID) -> UUID? { windowOf.first { $0.value == window }?.key }
     func viewer(in window: UUID) -> ViewerSession? { viewerID(in: window).flatMap { viewers[$0] } }
@@ -648,10 +656,13 @@ final class ProbeModel {
 
     /// Viewers whose window isn't this one, for the main screen: a window
     /// that went away leaves its viewer reachable from another.
-    func otherViewers(than window: UUID) -> [(id: UUID, folderHash: String)] {
-        viewers.filter { windowOf[$0.key] != window }.map { ($0.key, $0.value.folderHash) }
-            .sorted { $0.folderHash < $1.folderHash }
+    func otherViewers(than window: UUID) -> [(id: UUID, title: String, symbol: String)] {
+        viewers.filter { windowOf[$0.key] != window }.map { ($0.key, $0.value.title, $0.value.symbol) }
+            .sorted { $0.title < $1.title }
     }
+
+    /// A test or check is running (viewers don't count).
+    var activityRunning: Bool { activity != nil }
 
     /// Shows viewer `id` in `window` (which must have none).
     func moveViewer(_ id: UUID, to window: UUID) {
@@ -695,7 +706,8 @@ final class ProbeModel {
             self.updateUnsaved(writer, folderHash: folder.folderHash, volume: volume)
         }
         let session = ViewerSession(folder: url, folderHash: folder.folderHash, cancel: cancel,
-                                    xmpWriter: writer, xmpNote: note)
+                                    xmpWriter: writer, xmpNote: note,
+                                    title: folder.title, symbol: folder.volume.kind.symbol)
         self.viewers[id] = session
         self.viewerStatus[id] = canWrite ? "ratings are written to XMP files" : "the drive is in use"
         UIApplication.shared.isIdleTimerDisabled = true

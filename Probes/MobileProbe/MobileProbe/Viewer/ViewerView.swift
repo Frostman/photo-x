@@ -88,6 +88,11 @@ struct ViewerView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(closing)
                     .accessibilityIdentifier("viewer.grid")
+                    Label(session.title, systemImage: session.symbol)
+                        .font(.caption.bold())
+                        .lineLimit(1)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .accessibilityIdentifier("viewer.folder")
                     Spacer()
                     if let badge = cullBadge {
                         Text(badge)
