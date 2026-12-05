@@ -40,10 +40,11 @@ struct ProbeRootView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Folder \(folder.folderHash)").font(.headline.monospaced())
                             Text(volumeLine(folder.volume)).font(.caption).foregroundStyle(.secondary)
-                            // One row when it fits, else stacked (the Duo's narrow outer screen).
-                            ViewThatFits(in: .horizontal) {
-                                HStack { folderButtons(folder, index) }
+                            // One row on wide screens, stacked on narrow ones (the Duo's outer screen).
+                            if hSize == .compact {
                                 VStack(alignment: .leading, spacing: 8) { folderButtons(folder, index) }
+                            } else {
+                                HStack { folderButtons(folder, index) }
                             }
                             Button("Diagnose folder", systemImage: "stethoscope") {
                                 lookupName = ""
@@ -226,17 +227,14 @@ struct ProbeRootView: View {
             .buttonStyle(.borderedProminent)
             .disabled(model.busy || model.closing)
             .accessibilityIdentifier("probe.folder.\(index).run")
-            .fixedSize()
         Button("Open viewer", systemImage: "photo") { model.openViewer(folder) }
             .buttonStyle(.bordered)
             .disabled(model.busy || model.closing)
             .accessibilityIdentifier("probe.folder.\(index).viewer")
-            .fixedSize()
         Button("Benchmark", systemImage: "speedometer") { model.benchmark(folder) }
             .buttonStyle(.bordered)
             .disabled(model.busy || model.closing)
             .accessibilityIdentifier("probe.folder.\(index).benchmark")
-            .fixedSize()
     }
 
     /// Test 12: window size, size classes, screen and orientation, logged

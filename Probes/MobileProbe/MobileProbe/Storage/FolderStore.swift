@@ -62,7 +62,29 @@ struct VolumeIdentity: Codable, Sendable, Equatable {
         var s = statfs()
         guard statfs(url.path, &s) == 0, s.f_flags & UInt32(MNT_LOCAL) == 0 else { return nil }
         let source = withUnsafeBytes(of: &s.f_mntfromname) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
-        return source.hasPrefix("//") ? source : nil
+        return isShareSource(source) ? source : nil
+    }
+
+    /// A network share's mount source: `//user@server/share` (macOS style)
+    /// or `scheme://[user@]server/share` (what the iOS Files app's SMB
+    /// client reports). Only ever used for mounts without MNT_LOCAL; cards
+    /// and USB drives are local and have a volume UUID.
+    ///
+    /// The source must look like a network address, not a device: a known
+    /// share scheme or a `user@` part, and never a `diskN…` host (a card's
+    /// lifs source is `scheme://diskNsM/LABEL`-like and has no `user@`).
+    static func isShareSource(_ source: String) -> Bool {
+        let parts = source.hasPrefix("//")
+            ? source.dropFirst(2).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            : (source.range(of: "://").map { source[$0.upperBound...] } ?? "")
+                .split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return false }
+        let authority = String(parts[0])
+        let host = authority.split(separator: "@").last.map(String.init) ?? authority
+        if host.range(of: #"^disk[0-9]+(s[0-9]+)*$"#, options: .regularExpression) != nil { return false }
+        if source.hasPrefix("//") { return true }
+        let scheme = source.prefix { $0 != ":" }.lowercased()
+        return ["smb", "cifs", "afp", "nfs"].contains(scheme) || authority.contains("@")
     }
 
     private static func fsTypeName(_ url: URL) -> String? {

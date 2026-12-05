@@ -44,7 +44,7 @@ enum XMPFileWrite {
     /// The mounted volume a folder is on: the filesystem id (from the open
     /// folder) and the volume UUID (read fresh, never from a URL cache), or
     /// for a network share without a UUID its mount source
-    /// (`mnt://server/share`, same rule as `VolumeIdentity.shareSource`).
+    /// (`mnt:` + source, same rule as `VolumeIdentity.isShareSource`).
     /// Either part can repeat on its own; together they tell volumes apart.
     struct Drive: Sendable, Equatable {
         let fsid: [Int32]
@@ -71,10 +71,12 @@ enum XMPFileWrite {
             if let uuid = try? fresh.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString {
                 return Drive(fsid: fsid, volume: uuid)
             }
-            // No UUID: only a network share, by its mount source (from this handle's mount).
-            guard s.f_flags & UInt32(MNT_LOCAL) == 0 else { return nil }
+            // No UUID: only a network share, by its mount source (from this handle's mount),
+            // with the same "not local" checks the saved folder went through.
+            guard s.f_flags & UInt32(MNT_LOCAL) == 0,
+                  (try? fresh.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == false else { return nil }
             let source = withUnsafeBytes(of: &s.f_mntfromname) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
-            return source.hasPrefix("//") ? Drive(fsid: fsid, volume: "mnt:" + source) : nil
+            return VolumeIdentity.isShareSource(source) ? Drive(fsid: fsid, volume: "mnt:" + source) : nil
         }
     }
 

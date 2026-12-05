@@ -246,6 +246,20 @@ final class XMPWriteTests: XCTestCase {
                                                 now: VolumeIdentity(mountHash: shareHash, nameHash: "n2", capacityGB: 2199), drive: onShare))
         // A card's UUID can never equal a share identity.
         XCTAssertFalse(ProbeModel.writesAllowed(switchOn: true, saved: saved, now: VolumeIdentity(uuidHash: a), drive: onShare))
+        // Share sources: macOS style and what iOS Files reports; not device or plain paths.
+        XCTAssertTrue(VolumeIdentity.isShareSource("//u@nas/photos"))
+        XCTAssertTrue(VolumeIdentity.isShareSource("smb://u@nas.home.lan/photos"))
+        XCTAssertTrue(VolumeIdentity.isShareSource("smb://10.0.0.2/photos"))
+        XCTAssertFalse(VolumeIdentity.isShareSource("/dev/disk5s1"))
+        XCTAssertFalse(VolumeIdentity.isShareSource("smb://nas"))
+        XCTAssertFalse(VolumeIdentity.isShareSource("smb://nas/"))
+        XCTAssertFalse(VolumeIdentity.isShareSource(""))
+        // Card-shaped lifs sources: never a share.
+        XCTAssertFalse(VolumeIdentity.isShareSource("lifs://disk5s1/Untitled"))
+        XCTAssertFalse(VolumeIdentity.isShareSource("exfat://disk4/LABEL"))
+        XCTAssertFalse(VolumeIdentity.isShareSource("lifs://msdos/LABEL"))
+        XCTAssertFalse(VolumeIdentity.isShareSource("smb://u@disk4s1/x"))
+
         // Old saved folders (no mountHash in the JSON) still decode.
         let old = try? JSONDecoder().decode(VolumeIdentity.self, from: Data(#"{"uuidHash":"abcd","fsType":"exfat"}"#.utf8))
         XCTAssertEqual(old?.uuidHash, "abcd")
