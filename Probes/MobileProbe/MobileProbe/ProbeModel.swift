@@ -33,9 +33,22 @@ final class ProbeModel {
     private(set) var lastReport: ProbeReport?
     private(set) var copied = false
     private(set) var driveEvents: [DriveEvent] = []
-    /// The open viewer (M2); nil when closed. Its folder access is the
-    /// current activity, so Close and "safe to unplug" cover it too.
-    private(set) var viewer: ViewerSession?
+    /// Open viewers (M2), keyed by a per-viewer id; each holds its folder
+    /// open until Done or Close, and "safe to unplug" waits for all of them.
+    /// `windowOf` says which window shows each one ("Show here" changes
+    /// only that).
+    private(set) var viewers: [UUID: ViewerSession] = [:]
+    private var viewerTasks: [UUID: (task: Task<Void, Never>, cancel: CancelFlag)] = [:]
+    private var windowOf: [UUID: UUID] = [:]
+    /// Saved folder open in each viewer (a folder in one viewer at a time).
+    private var viewerFolders: [UUID: UUID] = [:]
+    private var viewerStatus: [UUID: String] = [:]
+    private(set) var closingViewers: Set<UUID> = []
+    /// Unsaved-ratings and flush notes from viewers closed while others
+    /// stay open, kept in the outcome until every viewer is closed.
+    private var viewerNotes: [String] = []
+    /// The window used when none is given (tests, single-window callers).
+    nonisolated static let mainWindow = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     /// Last viewer session, for the report.
     private(set) var lastViewer: ViewerSummary?
     /// Last finished M1 run, kept so later reports (viewer, reopen) still
@@ -68,17 +81,27 @@ final class ProbeModel {
     /// Returns to the foreground since launch; the suspend test waits for one.
     private var returns = 0
     private var lastAway: (seconds: Double, locked: Bool)?
-    private var lastLayout: String?
-    private var pendingLayout: Task<Void, Never>?
+    private var lastLayout: [UUID: String] = [:]
+    private var pendingLayout: [UUID: Task<Void, Never>] = [:]
+    /// Probe windows open now (each can show its own viewer).
+    private(set) var openWindows: [UUID] = []
 
     static let idleStatus = "Idle · nothing open on any drive · safe to unplug."
 
     /// True while anything may hold access to a drive.
-    var busy: Bool { activity != nil }
+    /// True while anything may hold access to a drive: a test or check, or a viewer.
+    var busy: Bool { activity != nil || !viewerTasks.isEmpty }
 
     var status: String {
-        if closing { return "Stopping… releasing the drive. Don't unplug yet." }
+        if closing || !closingViewers.isEmpty { return "Stopping… releasing the drive. Don't unplug yet." }
         if let activityStatus { return activityStatus }
+        if !viewerTasks.isEmpty {
+            if viewers.count < viewerTasks.count { return "Opening viewer…" }
+            let n = viewerTasks.count
+            let what = Set(viewerStatus.values).sorted().joined(separator: "; ")
+            return ["\(n == 1 ? "Viewer" : "\(n) viewers") open · \(what.isEmpty ? "the drive is in use" : what).", lastOutcome]
+                .compactMap { $0 }.joined(separator: " ")
+        }
         return [lastOutcome, Self.idleStatus].compactMap { $0 }.joined(separator: " ")
     }
 
@@ -131,7 +154,7 @@ final class ProbeModel {
             m.inBackground.set(true)
             m.backgroundSince = .now
             m.lockedWhileAway = false
-            m.m3.add("background", m.activityStatus.map { "while busy: \($0)" } ?? "idle")
+            m.m3.add("background", m.busy ? "while busy: \(m.status)" : "idle")
         }
         on(UIApplication.didBecomeActiveNotification) { m in
             guard let since = m.backgroundSince else { return }
@@ -155,15 +178,40 @@ final class ProbeModel {
     /// (`ProbeRootView` reports every change). Repeats are dropped.
     /// Logged once the size has settled for 300 ms, so a Stage Manager or
     /// Split View drag doesn't write an event per frame.
-    func layoutChanged(_ description: String) {
-        pendingLayout?.cancel()
-        pendingLayout = Task {
+    func layoutChanged(_ description: String, window: UUID) {
+        pendingLayout[window]?.cancel()
+        pendingLayout[window] = Task {
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, description != lastLayout else { return }
-            lastLayout = description
+            guard !Task.isCancelled, description != lastLayout[window] else { return }
+            lastLayout[window] = description
             m3.count("layout")
-            m3.add("layout", description)
+            let tag = openWindows.count > 1 ? "window \(windowNumber(window)) · " : ""
+            m3.add("layout", tag + description)
         }
+    }
+
+    /// 1-based, in the order windows opened (for the log).
+    func windowNumber(_ id: UUID) -> Int { (openWindows.firstIndex(of: id) ?? openWindows.count) + 1 }
+
+    func windowOpened(_ id: UUID) {
+        guard !openWindows.contains(id) else { return }
+        openWindows.append(id)
+        m3.windows(openWindows.count)
+        m3.add("window", "opened · \(openWindows.count) open · scenes \(UIApplication.shared.connectedScenes.count)")
+    }
+
+    func windowClosed(_ id: UUID) {
+        guard openWindows.contains(id) else { return }
+        openWindows.removeAll { $0 == id }
+        lastLayout[id] = nil
+        pendingLayout[id]?.cancel()
+        pendingLayout[id] = nil
+        m3.add("window", "closed · \(openWindows.count) open\(viewer(in: id) != nil ? " · it had a viewer open" : "")")
+    }
+
+    /// "Open another window" asked for one.
+    func windowRequested(supported: Bool) {
+        m3.add("window", supported ? "another window requested" : "another window requested: not supported here")
     }
 
     var goldenSummary: String {
@@ -556,79 +604,143 @@ final class ProbeModel {
         }
     }
 
-    /// M2: open the viewer on a folder. The folder stays open (one activity)
-    /// until Done or Close; then every read is awaited before release.
-    func openViewer(_ folder: SavedFolder) {
-        start("Opening viewer…") { cancel in
-            let (url, check) = await self.store.reopen(folder, list: false)
-            self.refresh()
-            guard let url else {
-                self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
-                return
-            }
-            if cancel.isSet {
-                url.stopAccessingSecurityScopedResource()
-                self.lastOutcome = "Stopped before the viewer opened."
-                return
-            }
-            let switchOn = self.writable.contains(folder.id)
-            let drive = XMPFileWrite.Drive.of(url)
-            let interrupted = self.hasInterruptedTest(folder)
-            let canWrite = Self.writesAllowed(switchOn: switchOn, saved: folder.volume, now: check.volume, drive: drive)
-                && !interrupted
-            let writer = canWrite ? drive.map { XMPWriteQueue(drive: $0) } : nil
-            var note: String?
-            if switchOn, !canWrite {
-                note = interrupted ? "XMP off: restore the unfinished XMP test first. Ratings stay in memory."
-                    : folder.volume.identity == nil && folder.volume.isLocal == false
-                    ? "XMP off: this share was saved by an older build. Pick the folder again. Ratings stay in memory."
-                    : drive == nil ? "XMP off: this drive has no volume ID, or the folder couldn't be checked. Ratings stay in memory."
-                    : folder.volume.identity != nil && check.volume?.identity == folder.volume.identity
-                        && drive!.identity != folder.volume.identity
-                    ? "XMP off: the drive changed while opening. Ratings stay in memory."
-                    : "XMP off: not the drive this folder was saved from. Ratings stay in memory."
-            }
-            let volume = folder.volume.identity
-            writer?.onChange = { [weak writer] in
-                guard let writer else { return }
-                self.updateUnsaved(writer, folderHash: folder.folderHash, volume: volume)
-            }
-            let session = ViewerSession(folder: url, folderHash: folder.folderHash, cancel: cancel,
-                                        xmpWriter: writer, xmpNote: note)
-            self.viewer = session
-            self.progress(canWrite ? "Viewer open · ratings are written to XMP files." : "Viewer open · the drive is in use.")
-            UIApplication.shared.isIdleTimerDisabled = true
-            await session.load()
-            while !cancel.isSet { try? await Task.sleep(for: .milliseconds(200)) }
-            await session.shutdown()
-            // Every queued rating is on the card before access is released;
-            // failed ones are tried once more, and what still fails is kept.
-            var failedNote = ""
-            if let writer {
-                let bg = BackgroundTime("XMP writes")
-                await writer.finish()
-                bg.end()
-                self.lastViewerXMP = writer.summary
-                self.updateUnsaved(writer, folderHash: folder.folderHash, volume: volume)
-                if !writer.failures.isEmpty { failedNote += " \(writer.failures.count) RATINGS NOT SAVED to XMP: see the list." }
-                if writer.folderSyncFailures > 0 {
-                    failedNote += " Folder flush failed \(writer.folderSyncFailures)×: the last ratings may not survive pulling the card yet."
-                }
-            }
-            UIApplication.shared.isIdleTimerDisabled = false
-            url.stopAccessingSecurityScopedResource()
-            self.lastViewer = ViewerSummary(session.stats)
-            self.lastBenchmark = nil
-            self.viewer = nil
-            let report = self.makeReport(run: self.lastRun)
-            self.lastReport = report
-            ReportStore.save(report)
-            self.lastOutcome = "Viewer closed. Report saved." + failedNote
+    /// M2: open the viewer on a folder in `window`. Each window can have its
+    /// own viewer (two folders side by side on a Duo or iPad); a folder
+    /// can be open in one window at a time, and no test runs meanwhile.
+    /// The folder stays open until Done or Close; then every read and write
+    /// is awaited before access is released.
+    func openViewer(_ folder: SavedFolder, window: UUID = ProbeModel.mainWindow) {
+        guard canOpenViewer(in: window) else { return }
+        guard !viewerFolders.values.contains(folder.id) else {
+            lastOutcome = "That folder is already open in another window."
+            return
         }
+        let cancel = CancelFlag()
+        let id = UUID()
+        windowOf[id] = window
+        viewerFolders[id] = folder.id
+        // A previous viewer's outcome (it may say ratings weren't saved)
+        // stays visible in the status line.
+        copied = false
+        let task = Task {
+            await self.runViewer(folder, id: id, cancel: cancel)
+            self.viewerTasks[id] = nil
+            self.viewerFolders[id] = nil
+            self.windowOf[id] = nil
+            self.closingViewers.remove(id)
+            if self.viewerTasks.isEmpty { self.viewerNotes = [] }
+            UIApplication.shared.isIdleTimerDisabled = !self.viewers.isEmpty
+        }
+        viewerTasks[id] = (task, cancel)
     }
 
-    /// Done in the viewer = Close: stop everything and release the drive.
-    func closeViewer() { closeFolder() }
+    /// The viewer shown in `window`, if any.
+    func viewerID(in window: UUID) -> UUID? { windowOf.first { $0.value == window }?.key }
+    func viewer(in window: UUID) -> ViewerSession? { viewerID(in: window).flatMap { viewers[$0] } }
+    func isClosingViewer(in window: UUID) -> Bool { viewerID(in: window).map(closingViewers.contains) ?? false }
+
+    /// No test activity, not closing, no viewer in this window, and no
+    /// viewer test running elsewhere (opening one resizes the shared cache).
+    func canOpenViewer(in window: UUID) -> Bool {
+        activity == nil && !closing && viewerID(in: window) == nil
+            && !viewers.values.contains { $0.testRunning != nil }
+    }
+
+    /// Viewers whose window isn't this one, for the main screen: a window
+    /// that went away leaves its viewer reachable from another.
+    func otherViewers(than window: UUID) -> [(id: UUID, folderHash: String)] {
+        viewers.filter { windowOf[$0.key] != window }.map { ($0.key, $0.value.folderHash) }
+            .sorted { $0.folderHash < $1.folderHash }
+    }
+
+    /// Shows viewer `id` in `window` (which must have none).
+    func moveViewer(_ id: UUID, to window: UUID) {
+        guard viewerID(in: window) == nil, viewers[id] != nil else { return }
+        windowOf[id] = window
+        m3.add("window", "viewer moved to window \(windowNumber(window))")
+    }
+
+    private func runViewer(_ folder: SavedFolder, id: UUID, cancel: CancelFlag) async {
+        let (url, check) = await self.store.reopen(folder, list: false)
+        self.refresh()
+        guard let url else {
+            self.lastOutcome = "Folder didn't open (\(check.result)). Pick it again."
+            return
+        }
+        if cancel.isSet {
+            url.stopAccessingSecurityScopedResource()
+            self.lastOutcome = "Stopped before the viewer opened."
+            return
+        }
+        let switchOn = self.writable.contains(folder.id)
+        let drive = XMPFileWrite.Drive.of(url)
+        let interrupted = self.hasInterruptedTest(folder)
+        let canWrite = Self.writesAllowed(switchOn: switchOn, saved: folder.volume, now: check.volume, drive: drive)
+            && !interrupted
+        let writer = canWrite ? drive.map { XMPWriteQueue(drive: $0) } : nil
+        var note: String?
+        if switchOn, !canWrite {
+            note = interrupted ? "XMP off: restore the unfinished XMP test first. Ratings stay in memory."
+                : folder.volume.identity == nil && folder.volume.isLocal == false
+                ? "XMP off: this share was saved by an older build. Pick the folder again. Ratings stay in memory."
+                : drive == nil ? "XMP off: this drive has no volume ID, or the folder couldn't be checked. Ratings stay in memory."
+                : folder.volume.identity != nil && check.volume?.identity == folder.volume.identity
+                    && drive!.identity != folder.volume.identity
+                ? "XMP off: the drive changed while opening. Ratings stay in memory."
+                : "XMP off: not the drive this folder was saved from. Ratings stay in memory."
+        }
+        let volume = folder.volume.identity
+        writer?.onChange = { [weak writer] in
+            guard let writer else { return }
+            self.updateUnsaved(writer, folderHash: folder.folderHash, volume: volume)
+        }
+        let session = ViewerSession(folder: url, folderHash: folder.folderHash, cancel: cancel,
+                                    xmpWriter: writer, xmpNote: note)
+        self.viewers[id] = session
+        self.viewerStatus[id] = canWrite ? "ratings are written to XMP files" : "the drive is in use"
+        UIApplication.shared.isIdleTimerDisabled = true
+        await session.load()
+        while !cancel.isSet { try? await Task.sleep(for: .milliseconds(200)) }
+        await session.shutdown()
+        // Every queued rating is on the card before access is released;
+        // failed ones are tried once more, and what still fails is kept.
+        var failedNote = ""
+        if let writer {
+            let bg = BackgroundTime("XMP writes")
+            await writer.finish()
+            bg.end()
+            self.lastViewerXMP = writer.summary
+            self.updateUnsaved(writer, folderHash: folder.folderHash, volume: volume)
+            if !writer.failures.isEmpty { failedNote += " \(writer.failures.count) RATINGS NOT SAVED to XMP: see the list." }
+            if writer.folderSyncFailures > 0 {
+                failedNote += " Folder flush failed \(writer.folderSyncFailures)×: the last ratings may not survive pulling the card yet."
+            }
+        }
+        url.stopAccessingSecurityScopedResource()
+        self.viewerStatus[id] = nil
+        self.lastViewer = ViewerSummary(session.stats)
+        self.lastBenchmark = nil
+        self.viewers[id] = nil
+        let report = self.makeReport(run: self.lastRun)
+        self.lastReport = report
+        ReportStore.save(report)
+        // Notes from every viewer closed while others stay open stay visible.
+        let closeNote = failedNote.trimmingCharacters(in: .whitespaces)
+        if !closeNote.isEmpty, !self.viewerNotes.contains(closeNote) { self.viewerNotes.append(closeNote) }
+        self.lastOutcome = (["Viewer closed. Report saved."] + self.viewerNotes).joined(separator: " ")
+    }
+
+    /// Done in a viewer: stop that viewer and release its folder (other
+    /// windows' viewers keep going).
+    func closeViewer(in window: UUID = ProbeModel.mainWindow) {
+        if let id = viewerID(in: window) { closeViewer(id: id) }
+    }
+
+    func closeViewer(id: UUID) {
+        guard let v = viewerTasks[id], !closingViewers.contains(id) else { return }
+        closingViewers.insert(id)
+        v.cancel.set()
+    }
 
     /// Tests 3–7 on one folder.
     func run(_ folder: SavedFolder) {
@@ -980,12 +1092,19 @@ final class ProbeModel {
     /// drive access. The app stays open. If a read is stuck on a half-removed
     /// drive, the status keeps saying "don't unplug yet" rather than claiming
     /// it's safe.
+    /// Close: stops the running test or check and every open viewer, and
+    /// waits until every drive access is released.
     func closeFolder() {
-        guard !closing, let task = activity else { return }
+        guard !closing, busy else { return }
         closing = true
         activityCancel?.set()
+        for (id, v) in viewerTasks {
+            closingViewers.insert(id)
+            v.cancel.set()
+        }
+        let tasks = [activity].compactMap { $0 } + viewerTasks.values.map(\.task)
         Task {
-            await task.value
+            for t in tasks { await t.value }
             closing = false
         }
     }

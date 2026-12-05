@@ -30,6 +30,7 @@ final class M3Log {
         ("12-rotate", "Rotate with a photo open: same photo, sharp, controls fit"),
         ("12-fold", "Duo: fold and unfold with a photo open: same photo, nothing lost"),
         ("12-ipad", "iPad: Split View / Stage Manager resize keeps the photo"),
+        ("12-windows", "Duo/iPad: “Open another window”, a viewer on a different folder in each, side by side"),
         ("12-keys", "Keyboard: ← → move, X switches RAW, holding → keeps moving"),
         ("13-home", "Viewer open → Home Screen 30 s → back: photo there, swipe works"),
         ("13-lock", "Viewer open → lock 1 min → unlock: photo there, swipe works"),
@@ -60,6 +61,8 @@ final class M3Log {
         var viewerResizes = 0
         /// The viewer's canvas created again while the viewer stayed open.
         var canvasRebuilds = 0
+        /// Most probe windows open at the same time.
+        var maxWindows = 0
 
         init() {}
 
@@ -82,6 +85,7 @@ final class M3Log {
             layoutChanges = get(.layoutChanges, 0)
             viewerResizes = get(.viewerResizes, 0)
             canvasRebuilds = get(.canvasRebuilds, 0)
+            maxWindows = get(.maxWindows, 0)
         }
     }
 
@@ -133,6 +137,12 @@ final class M3Log {
         case "viewer-canvas": state.canvasRebuilds += 1
         default: break
         }
+    }
+
+    /// Records how many windows are open now (keeps the highest).
+    func windows(_ open: Int) {
+        if open > state.maxWindows { state.maxWindows = open }
+        save()
     }
 
     func set(suspend: SuspendResult) { state.suspend = suspend; save() }

@@ -7,7 +7,7 @@ struct PhotoXProbeApp: App {
     @State private var model = ProbeModel()
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: ProbeRootView.windowGroupID) {
             ProbeRootView(model: model)
         }
     }

@@ -11,6 +11,8 @@ struct ViewerView: View {
     /// True after Done while everything stops and the drive is released.
     let closing: Bool
     let onDone: () -> Void
+    /// Another window has a viewer open (observed through the model).
+    var othersOpen = false
     @State private var showingTests = false
     @State private var culling = DemoCulling()
     /// Space kept clear at the bottom for the HIF/JPG | RAW bar.
@@ -151,8 +153,9 @@ struct ViewerView: View {
 
                     // A plain dialog, not a Menu: the menu with a picker in it
                     // became keyboard-searchable and raised the on-screen keyboard.
+                    // The tests clear or resize the texture cache other windows' viewers use.
                     Button("Tests") { showingTests = true }
-                        .disabled(session.testRunning != nil)
+                        .disabled(session.testRunning != nil || othersOpen)
                         .accessibilityIdentifier("viewer.tests")
                         .confirmationDialog("Tests", isPresented: $showingTests, titleVisibility: .hidden) {
                             Button("Upload comparison (HIF/JPG)") { session.runUploadComparison() }

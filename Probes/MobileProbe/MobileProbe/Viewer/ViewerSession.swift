@@ -99,6 +99,13 @@ final class ViewerSession {
     /// Textures kept: current + RAW + ±1 neighbours.
     static let textureCapacity = 4
 
+    /// Viewers open right now (one per window). Tests that clear or resize
+    /// the shared texture cache run only when this is the only one.
+    static var openCount = 0
+    private static var capacityInUse = 0
+    var othersOpen: Bool { Self.openCount > 1 }
+    static let othersOpenMessage = "Another window has a viewer open: close it to run tests here."
+
     /// Largest texture side the GPU accepts: 16384 on Apple family 3+
     /// (every target device), 8192 in the simulator (Apple family 2).
     nonisolated static let maxTextureSide: Int = {
@@ -127,8 +134,15 @@ final class ViewerSession {
         self.folderHash = folderHash
         self.cancel = cancel
         stats = ViewerStats(folderHash: folderHash, startedAt: .now, entries: 0, build: DeviceInfo.appVersion)
-        MTLTextureCache.shared.clear()
-        MTLTextureCache.shared.setCapacity(Self.textureCapacity)
+        // The texture cache is shared by every open viewer (keys are file
+        // paths). This folder's old entries are dropped on open and close: a
+        // swapped card with the same names must never show the old card's
+        // photos. Capacity is the sum of the open viewers' own capacities.
+        if Self.openCount == 0 { MTLTextureCache.shared.clear() }
+        MTLTextureCache.shared.clear(matching: folder)
+        Self.openCount += 1
+        Self.capacityInUse += Self.textureCapacity
+        MTLTextureCache.shared.setCapacity(Self.capacityInUse)
         stats.cacheCapacity = Self.textureCapacity
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -299,7 +313,15 @@ final class ViewerSession {
             await next.value.value
             work[next.key] = nil
         }
-        MTLTextureCache.shared.clear()
+        Self.openCount -= 1
+        Self.capacityInUse -= cacheCapacity
+        MTLTextureCache.shared.clear(matching: folder)
+        if Self.openCount == 0 {
+            MTLTextureCache.shared.clear()
+            Self.capacityInUse = 0
+        } else {
+            MTLTextureCache.shared.setCapacity(max(Self.capacityInUse, Self.textureCapacity))
+        }
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers.removeAll()
         sampleMemory()
@@ -329,6 +351,8 @@ final class ViewerSession {
     /// How many full-size photos stay on the GPU (4 / 8 / 12).
     func setCacheCapacity(_ n: Int) {
         guard !cancel.isSet, testRunning == nil else { return }
+        guard !othersOpen else { message = Self.othersOpenMessage; return }
+        Self.capacityInUse += n - cacheCapacity
         cacheCapacity = n
         MTLTextureCache.shared.setCapacity(n)
         stats.cacheCapacity = n
@@ -658,6 +682,7 @@ final class ViewerSession {
     }
 
     func runMemoryTest() {
+        guard !othersOpen else { message = Self.othersOpenMessage; return }
         guard testRunning == nil, let entry, !cancel.isSet, readyForTest() else { return }
         testRunning = "Memory test…"
         memoryWarningFlag = false
@@ -756,6 +781,7 @@ final class ViewerSession {
     /// Times the current HIF/JPG through every decode and upload path in
     /// `UploadComparison` and checks they give the same pixels.
     func runUploadComparison() {
+        guard !othersOpen else { message = Self.othersOpenMessage; return }
         guard testRunning == nil, let url = entry?.previewURL, !cancel.isSet, readyForTest() else { return }
         testRunning = "Comparing uploads (about 30 s)…"
         let cancel = self.cancel
@@ -781,6 +807,7 @@ final class ViewerSession {
     /// Decodes the current photo's ARW with both decoders and records size,
     /// colour space, time and memory, plus whether Core Image lists the A1 II.
     func runRawComparison() {
+        guard !othersOpen else { message = Self.othersOpenMessage; return }
         guard testRunning == nil, let raw = entry?.rawURL, !cancel.isSet, readyForTest() else { return }
         testRunning = "Comparing RAW decoders…"
         track { [weak self] in
@@ -862,6 +889,7 @@ final class ViewerSession {
     /// folder, not displayed), recording decode time and thermal state per
     /// 30 s window. Stops after 10 decode failures in a row.
     func runThermalTest() {
+        guard !othersOpen else { message = Self.othersOpenMessage; return }
         guard testRunning == nil, !entries.isEmpty, !cancel.isSet else { return }
         testRunning = "Thermal test…"
         let urls = entries.map(\.previewURL)

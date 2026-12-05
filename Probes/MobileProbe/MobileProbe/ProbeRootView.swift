@@ -12,6 +12,16 @@ struct ProbeRootView: View {
     @State private var picking = false
     @State private var confirmingClose = false
     @State private var windowSize: CGSize = .zero
+    /// This window, for the viewer and the log (several windows share one
+    /// model). Kept in the scene's storage, so a window iOS reconnects finds
+    /// its viewer again.
+    @SceneStorage("probe.window") private var storedWindowID = ""
+    @State private var newWindowID = UUID()
+    private var windowID: UUID { UUID(uuidString: storedWindowID) ?? newWindowID }
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @Environment(\.openWindow) private var openWindow
+
+    static let windowGroupID = "probe"
     /// Folder waiting for "turn on Write XMP" to be confirmed.
     @State private var confirmWrite: SavedFolder?
     @State private var confirmClearUnsaved = false
@@ -139,6 +149,40 @@ struct ProbeRootView: View {
                     Text("M3 (tests 12–14): a short checklist plus three tests.")
                 }
 
+                let others = model.otherViewers(than: windowID)
+                if !others.isEmpty {
+                    Section("Viewers in other windows") {
+                        ForEach(others, id: \.id) { other in
+                            HStack {
+                                Text("Folder \(other.folderHash)").font(.callout.monospaced())
+                                Spacer()
+                                if model.viewer(in: windowID) == nil {
+                                    Button("Show here") { model.moveViewer(other.id, to: windowID) }
+                                        .buttonStyle(.bordered)
+                                }
+                                Button("Close", role: .destructive) { model.closeViewer(id: other.id) }
+                                    .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button("Open another window", systemImage: "macwindow.badge.plus") {
+                        model.windowRequested(supported: supportsMultipleWindows)
+                        if supportsMultipleWindows { openWindow(id: Self.windowGroupID) }
+                    }
+                    .accessibilityIdentifier("probe.newWindow")
+                    LabeledContent("Windows open", value: "\(model.openWindows.count) · this is window \(model.windowNumber(windowID))")
+                        .font(.caption)
+                } header: {
+                    Text("Windows")
+                } footer: {
+                    Text(supportsMultipleWindows
+                         ? "Opens a second probe window (iPad, Duo). Each window can open its own viewer on a different folder; tests run only while no viewer is open."
+                         : "This device doesn't offer more than one window of an app.")
+                }
+
                 Section("Status") {
                     HStack {
                         if model.busy || model.closing { ProgressView().padding(.trailing, 4) }
@@ -183,9 +227,11 @@ struct ProbeRootView: View {
                         }
                 }
             }
-            .fullScreenCover(isPresented: Binding(get: { model.viewer != nil }, set: { _ in })) {
-                if let session = model.viewer {
-                    ViewerView(session: session, closing: model.closing) { model.closeViewer() }
+            // Each window shows only its own viewer.
+            .fullScreenCover(isPresented: Binding(get: { model.viewer(in: windowID) != nil }, set: { _ in })) {
+                if let session = model.viewer(in: windowID) {
+                    ViewerView(session: session, closing: model.closing || model.isClosingViewer(in: windowID),
+                               onDone: { model.closeViewer(in: windowID) }, othersOpen: model.viewers.count > 1)
                 }
             }
             .confirmationDialog("Write XMP files in this folder?", isPresented: Binding(
@@ -217,6 +263,11 @@ struct ProbeRootView: View {
             windowSize = size
             reportLayout()
         }
+        .onAppear {
+            if UUID(uuidString: storedWindowID) == nil { storedWindowID = newWindowID.uuidString }
+            model.windowOpened(windowID)
+        }
+        .onDisappear { model.windowClosed(windowID) }
         .onChange(of: hSize) { reportLayout() }
         .onChange(of: vSize) { reportLayout() }
     }
@@ -227,9 +278,10 @@ struct ProbeRootView: View {
             .buttonStyle(.borderedProminent)
             .disabled(model.busy || model.closing)
             .accessibilityIdentifier("probe.folder.\(index).run")
-        Button("Open viewer", systemImage: "photo") { model.openViewer(folder) }
+        Button("Open viewer", systemImage: "photo") { model.openViewer(folder, window: windowID) }
             .buttonStyle(.bordered)
-            .disabled(model.busy || model.closing)
+            // Each window can open its own viewer while another window's is open.
+            .disabled(!model.canOpenViewer(in: windowID))
             .accessibilityIdentifier("probe.folder.\(index).viewer")
         Button("Benchmark", systemImage: "speedometer") { model.benchmark(folder) }
             .buttonStyle(.bordered)
@@ -244,7 +296,8 @@ struct ProbeRootView: View {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let screen = scene.map { "\(Int($0.screen.bounds.width))x\(Int($0.screen.bounds.height))" } ?? "?"
         let orientation = scene.map { name($0.effectiveGeometry.interfaceOrientation) } ?? "?"
-        model.layoutChanged("\(Int(windowSize.width))x\(Int(windowSize.height)) pt · \(describe(hSize))×\(describe(vSize)) · screen \(screen) · \(orientation)")
+        model.layoutChanged("\(Int(windowSize.width))x\(Int(windowSize.height)) pt · \(describe(hSize))×\(describe(vSize)) · screen \(screen) · \(orientation)",
+                            window: windowID)
     }
 
     private func name(_ o: UIInterfaceOrientation) -> String {

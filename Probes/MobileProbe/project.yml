@@ -102,9 +102,10 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIApplicationSceneManifest:
-          # One window: the probe's single-activity model and full-screen
-          # viewer assume one scene (Split View with other apps still works).
-          UIApplicationSupportsMultipleScenes: false
+          # Several windows (test 12, iPad and Duo). One model for all of them:
+          # still one activity at a time, and the viewer belongs to the window
+          # that opened it.
+          UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

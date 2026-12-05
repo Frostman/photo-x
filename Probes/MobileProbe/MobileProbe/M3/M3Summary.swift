@@ -15,6 +15,8 @@ struct M3Summary: Codable, Sendable {
     /// The viewer's canvas created again while the viewer stayed open: the
     /// photo has to be uploaded again (state kept by the session, not the view).
     var canvasRebuilds: Int
+    /// Most probe windows open at once (1 = never more than one).
+    var maxWindows: Int?
     var crashMarkers: [String]
     var suspend: SuspendResult?
     var continued: ContinuedResult?
@@ -23,6 +25,7 @@ struct M3Summary: Codable, Sendable {
 
     init?(_ s: M3Log.State) {
         guard !s.marks.isEmpty || s.keys.arrows + s.keys.toggles > 0 || s.viewerResizes > 0 || !s.crashMarkers.isEmpty
+                || s.maxWindows > 1
                 || s.suspend != nil || s.continued != nil || s.pull != nil else { return nil }
         launches = s.launches
         marks = s.marks.mapValues(\.rawValue)
@@ -33,6 +36,7 @@ struct M3Summary: Codable, Sendable {
         layoutChanges = s.layoutChanges
         viewerLayouts = s.viewerResizes
         canvasRebuilds = s.canvasRebuilds
+        maxWindows = s.maxWindows
         crashMarkers = s.crashMarkers
         suspend = s.suspend
         continued = s.continued
@@ -44,7 +48,7 @@ struct M3Summary: Codable, Sendable {
         var out: [String] = []
         let checks = M3Log.checklist.map { "\($0.id) \(marks[$0.id] ?? "–")" }.joined(separator: " · ")
         out.append("M3 checklist: \(checks)")
-        out.append("M3 layout: \(layoutChanges) window changes · \(viewerLayouts) viewer resizes · canvas rebuilt \(canvasRebuilds)× · keys: arrows \(arrows), X \(toggles), repeats \(keyRepeats)\(keyRepeatMs.n > 0 ? " (p50 \(keyRepeatMs.p50) ms apart)" : "")")
+        out.append("M3 layout: \(layoutChanges) window changes · \(viewerLayouts) viewer resizes · canvas rebuilt \(canvasRebuilds)× · windows at once max \(maxWindows ?? 0) · keys: arrows \(arrows), X \(toggles), repeats \(keyRepeats)\(keyRepeatMs.n > 0 ? " (p50 \(keyRepeatMs.p50) ms apart)" : "")")
         if let r = suspend {
             let pause = r.longestPauseSeconds.map { " · app paused \($0) s" } ?? ""
             out.append("M3 suspend: \(r.outcome)\(r.secondsInBackground.map { " after \($0) s away" } ?? "")\(r.locked ? " (lock seen)" : "")\(pause) · bookmark \(r.bookmarkAttempts.isEmpty ? "not tried" : r.bookmarkAttempts.joined(separator: " → ")) · same handle \(r.sameHandle) · listing \(r.listing) · fresh read \(r.freshRead)")
