@@ -315,8 +315,8 @@ if [[ -n "$PREV_TAG" ]]; then
   git fetch origin "refs/tags/$PREV_TAG:refs/tags/$PREV_TAG" 2>/dev/null || true
 fi
 if [[ -n "$PREV_TAG" ]] && git rev-parse --verify "$PREV_TAG" >/dev/null 2>&1; then
-  NOTES_PLAIN=$(git log --pretty='format:- %s' "$PREV_TAG..HEAD" | head -50)
-  NOTES_HTML="<ul>$(git log --pretty='format:<li>%s</li>' "$PREV_TAG..HEAD" \
+  NOTES_PLAIN=$(git log --no-show-signature --pretty='format:- %s' "$PREV_TAG..HEAD" | head -50)
+  NOTES_HTML="<ul>$(git log --no-show-signature --pretty='format:<li>%s</li>' "$PREV_TAG..HEAD" \
     | head -50 | tr -d '\n')</ul>"
 elif [[ -n "$PREV_TAG" ]]; then
   NOTES_PLAIN="See appcast.xml for the EdDSA-signed download.
