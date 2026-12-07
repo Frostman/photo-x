@@ -26,7 +26,8 @@ final class TIFF {
 
     let bytes: Bytes
     private(set) var bytesNeeded: Int?
-    private var visited: Set<Int> = []
+    /// Each IFD is parsed once; later lookups get the same entries.
+    private var directories: [Int: [UInt16: Entry]] = [:]
 
     init?(_ storage: [UInt8]) {
         let b = Bytes(storage)
@@ -57,9 +58,17 @@ final class TIFF {
     }
 
     /// The entries of the IFD at `offset`, keyed by tag (first one wins).
-    /// Each IFD is read once per block, so pointer loops end.
+    /// Parsed once per block; nothing here follows pointers by itself, so a
+    /// pointer loop in a file can't make it loop.
     func directory(at offset: Int) -> [UInt16: Entry] {
-        guard offset >= 8, visited.insert(offset).inserted else { return [:] }
+        guard offset >= 8 else { return [:] }
+        if let cached = directories[offset] { return cached }
+        let parsed = parseDirectory(at: offset)
+        directories[offset] = parsed
+        return parsed
+    }
+
+    private func parseDirectory(at offset: Int) -> [UInt16: Entry] {
         guard let n = bytes.u16(offset) else {
             need(offset + 2)
             return [:]

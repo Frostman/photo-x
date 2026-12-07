@@ -7,7 +7,14 @@ enum ExifParser {
         var metadata: PhotoMetadata
         /// Set when values lay past the bytes given (see `TIFF`).
         var bytesNeeded: Int?
+        /// JPEGs embedded in the IFD chain (IFD0, IFD1, …), as byte ranges
+        /// relative to the TIFF block: Sony puts the 160×120 thumbnail in
+        /// IFD1 and, in ARW, a 1616×1080 one in IFD0 and a full-size one in IFD2.
+        var embeddedJPEGs: [Range<Int>] = []
     }
+
+    /// How many IFDs of the chain are searched for embedded JPEGs.
+    private static let maxChainedIFDs = 4
 
     private enum Tag {
         static let make: UInt16 = 0x010F
@@ -56,7 +63,25 @@ enum ExifParser {
                 m.sony = SonyMakerNoteParser.parse(note, in: t)
             }
         }
-        return Result(metadata: m, bytesNeeded: t.bytesNeeded)
+        var result = Result(metadata: m, bytesNeeded: t.bytesNeeded)
+        result.embeddedJPEGs = embeddedJPEGs(t, first: first)
+        return result
+    }
+
+    /// JPEGInterchangeFormat (0x0201) and its length (0x0202) in each IFD
+    /// of the chain. Only the chain's own IFDs: the next-IFD pointer of each.
+    private static func embeddedJPEGs(_ t: TIFF, first: Int) -> [Range<Int>] {
+        var out: [Range<Int>] = []
+        var offset = first
+        for _ in 0 ..< maxChainedIFDs {
+            let ifd = t.directory(at: offset)
+            if let start = t.uint(ifd[0x0201]), let length = t.uint(ifd[0x0202]), length > 0, start <= Int.max / 2 {
+                out.append(start ..< start + length)
+            }
+            guard let n = t.bytes.u16(offset), let next = t.bytes.u32(offset + 2 + 12 * Int(n)), next != 0 else { break }
+            offset = Int(next)
+        }
+        return out
     }
 
     private static func decimal(_ fraction: (UInt32, UInt32)?) -> Double? {

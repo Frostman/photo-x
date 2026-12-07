@@ -1,0 +1,165 @@
+import Foundation
+import PhotoXFiles
+import PhotoXModel
+import PhotoXSidecar
+import PhotoXTestSupport
+import Synchronization
+import Testing
+@testable import PhotoXIndexing
+
+struct PhotoGroupingTests {
+    private func photos(_ names: [String]) -> [Photo] {
+        PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 1, modificationTimeNanos: 1) })
+    }
+
+    @Test func groupsByStemIgnoringCase() {
+        let p = photos(["DSC00002.ARW", "DSC00001.ARW", "dsc00001.hif", "DSC00001.XMP", "DSC00001.WAV",
+                        "._DSC00001.ARW", ".DSC00001.XMP.photox-next", ".DS_Store"])
+        #expect(p.map(\.stem) == ["DSC00001", "DSC00002"])
+        let first = p[0]
+        #expect(first.raw?.name == "DSC00001.ARW")
+        #expect(first.compressed?.name == "dsc00001.hif")
+        #expect(first.mainImage?.name == "dsc00001.hif")
+        #expect(first.sidecar?.name == "DSC00001.XMP")
+        #expect(first.sidecarName == "DSC00001.XMP", "writes keep the existing name")
+        #expect(first.voiceMemo?.name == "DSC00001.WAV")
+        #expect(p[1].mainImage?.name == "DSC00002.ARW", "a lone ARW is a photo")
+        #expect(p[1].sidecarName == "DSC00002.xmp")
+    }
+
+    @Test func hifWinsOverJPGAndOddSidecarsAreNoted() {
+        let p = photos(["A.JPG", "A.HIF", "A.ARW.xmp", "A.xmp", "B.JPG", "C.xmp", "D.MP4", "E.wav"])
+        #expect(p.map(\.stem) == ["A", "B"], "a sidecar or memo alone isn't a photo")
+        #expect(p[0].compressed?.name == "A.HIF")
+        #expect(p[0].ignored.map(\.name) == ["A.ARW.xmp", "A.JPG"])
+        #expect(p[0].sidecar?.name == "A.xmp")
+    }
+}
+
+struct TimeLeftEstimatorTests {
+    @Test func estimatesAfterTheFirstSecondFromTheRecentRate() {
+        var e = TimeLeftEstimator(total: 100, start: 0)
+        #expect(e.record(done: 5, at: 0.5) == nil, "estimating")
+        #expect(e.record(done: 10, at: 1.0) == 9)           // 10/s, 90 left
+        _ = e.record(done: 20, at: 2.0)
+        _ = e.record(done: 22, at: 3.0)
+        let late = e.record(done: 24, at: 4.0)               // last ~2 s: 4 photos in 2 s
+        #expect(late.map { abs($0 - 38) < 1 } == true)
+    }
+}
+
+/// Lists empty once, then for real (the iOS first-listing quirk).
+final class EmptyOnceFileSystem: FileSystem {
+    let base: MemoryFileSystem
+    private let listed = Mutex(false)
+    init(_ base: MemoryFileSystem) { self.base = base }
+    func names(in folder: URL) throws(FileSystemError) -> [String] {
+        if !listed.withLock({ let was = $0; $0 = true; return was }) { return [] }
+        return try base.names(in: folder)
+    }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
+}
+
+struct IndexerTests {
+    static let folder = URL(fileURLWithPath: "/card/DCIM/100MSDCF")
+
+    static func syntheticCard(_ count: Int) -> MemoryFileSystem {
+        let fs = MemoryFileSystem()
+        for i in 1 ... count {
+            let stem = String(format: "DSC%05d", i)
+            fs.add(folder.appending(path: stem + ".ARW").path, data: Data(repeating: 0, count: 64))
+            fs.add(folder.appending(path: stem + ".HIF").path, data: Data(repeating: 0, count: 32))
+        }
+        return fs
+    }
+
+    @Test func fiveThousandPhotosWithTheFewestReads() async throws {
+        let fs = Self.syntheticCard(5_000)
+        fs.add(Self.folder.appending(path: "DSC00007.xmp").path, data: Data(SidecarTestXMP.rated3.utf8))
+        fs.add(Self.folder.appending(path: "C0001.MP4").path, data: Data())
+        let seen = Mutex<[IndexProgress]>([])
+        let index = try await Indexer.index(Self.folder, using: fs, progress: { p in seen.withLock { $0.append(p) } })
+        #expect(index.photos.count == 5_000)
+        #expect(index.photos.first?.photo.stem == "DSC00001")
+        #expect(index.photos.last?.photo.stem == "DSC05000")
+        #expect(index.otherFiles == 1)
+        #expect(index.photos[6].sidecar == .fields(SidecarFields(rating: "3")))
+        #expect(index.rated == 1)
+        #expect(index.unrated == 4_999)
+        let counts = fs.counts
+        #expect(counts.listings == 1)
+        #expect(counts.attributeLookups == 10_001, "one per photo file")
+        #expect(counts.reads["DSC00001.HIF"] == 1)
+        #expect(counts.reads["DSC00001.ARW"] == nil, "the ARW isn't read when there's a HIF")
+        #expect(counts.reads["DSC00007.xmp"] == 1)
+        let progress = seen.withLock { $0 }
+        #expect(progress.first == IndexProgress(done: 0, total: 5_000, secondsLeft: nil))
+        #expect(progress.last?.done == 5_000)
+        #expect(zip(progress, progress.dropFirst()).allSatisfy { $0.done < $1.done })
+    }
+
+    @Test func anEmptyFirstListingIsRetriedOnce() async throws {
+        let index = try await Indexer.index(Self.folder, using: EmptyOnceFileSystem(Self.syntheticCard(3)))
+        #expect(index.photos.count == 3)
+    }
+
+    @Test func aFolderWithoutPhotos() async throws {
+        let fs = MemoryFileSystem()
+        fs.add(Self.folder.appending(path: "notes.txt").path)
+        await #expect(throws: IndexError.noPhotos) { try await Indexer.index(Self.folder, using: fs) }
+        await #expect(throws: IndexError.self) {
+            try await Indexer.index(URL(fileURLWithPath: "/nowhere"), using: fs)
+        }
+    }
+
+    @Test func unreadableSidecarsAndFilesAreReportedOnThePhoto() async throws {
+        let fs = Self.syntheticCard(2)
+        fs.add(Self.folder.appending(path: "DSC00001.xmp").path, data: Data("not xmp".utf8))
+        fs.fail(Self.folder.appending(path: "DSC00002.HIF").path, with: FileSystemError(.read, name: "DSC00002.HIF", code: EIO))
+        let index = try await Indexer.index(Self.folder, using: fs)
+        guard case .unreadable = index.photos[0].sidecar else { Issue.record("expected unreadable"); return }
+        #expect(index.photos[0].sidecar.fields == nil, "unknown score: can't be rated over")
+        #expect(index.photos[1].problem != nil)
+        #expect(index.photos[1].metadata == nil)
+    }
+
+    @Test func cancelling() async throws {
+        let fs = Self.syntheticCard(2_000)
+        let task = Task { try await Indexer.index(Self.folder, using: fs, inFlight: 1) }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+}
+
+/// The indexer on the repo's local `sample/` shoot (read-only).
+struct IndexerSampleTests {
+    static let repo = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    static let sample = repo.appending(path: "sample")
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot"))
+    func indexesTheSampleShoot() async throws {
+        let index = try await Indexer.index(Self.sample, using: LocalFileSystem())
+        #expect(index.photos.count >= 60)
+        for p in index.photos {
+            #expect(p.metadata != nil, "\(p.photo.stem)")
+            #expect(p.thumbnail != nil, "\(p.photo.stem)")
+            #expect(p.problem == nil, "\(p.photo.stem): \(p.problem ?? "")")
+            if case .unreadable(let why) = p.sidecar { Issue.record("\(p.photo.stem): \(why)") }
+        }
+        #expect(index.photos.contains { $0.score.isRejected })
+        #expect(index.rated + index.rejected + index.unrated == index.photos.count)
+    }
+}
+
+enum SidecarTestXMP {
+    static let rated3 = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/>
+         </rdf:RDF>
+        </x:xmpmeta>
+        """
+}

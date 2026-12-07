@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import Synchronization
 import PhotoXFiles
 import PhotoXModel
 import Testing
@@ -166,5 +168,40 @@ struct GoldenTests {
         case (let a as Double, .number(let b)?): return abs(a - b) <= 1e-6 * max(1, abs(b))
         default: return false
         }
+    }
+
+    /// Every photo in sample/ yields its embedded thumbnail, a JPEG that
+    /// decodes to a small image, with metadata, from one read.
+    @Test(.enabled(if: available, "needs sample/ and build/kit/golden/metadata.json (just kit-golden)"))
+    func everySamplePhotoHasAThumbnailFromOneRead() throws {
+        let golden = try #require(Self.golden, "build/kit/golden/metadata.json is unreadable; run: just kit-golden")
+        let fs = CountingFileSystem()
+        for name in golden.keys.sorted() {
+            let header = try #require(try MetadataReader.header(Self.sample.appending(path: name), using: fs), "\(name)")
+            let jpeg = try #require(header.thumbnail, "\(name) has no thumbnail")
+            let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+            let props = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            let width = try #require(props[kCGImagePropertyPixelWidth] as? Int)
+            #expect((100 ... 640).contains(width), "\(name): \(width) px")
+            #expect(fs.reads(name) == 1, "\(name): \(fs.reads(name)) reads")
+            if name.uppercased().hasSuffix(".ARW") {
+                // ILCE-1M2: thumbnail, 1616×1080, full size. ILCE-6400: two.
+                let expected = header.metadata.model == "ILCE-1M2" ? 3 : 2
+                #expect(header.embeddedJPEGs.count == expected, "\(name)")
+            }
+        }
+    }
+}
+
+/// `LocalFileSystem`, counting reads per file name.
+final class CountingFileSystem: FileSystem {
+    private let base = LocalFileSystem()
+    private let counts = Mutex<[String: Int]>([:])
+    func reads(_ name: String) -> Int { counts.withLock { $0[name, default: 0] } }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        counts.withLock { $0[file.lastPathComponent, default: 0] += 1 }
+        return try base.read(file, offset: offset, length: length)
     }
 }

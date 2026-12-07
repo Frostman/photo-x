@@ -1,0 +1,374 @@
+import CryptoKit
+import Darwin
+import Foundation
+import PhotoXFiles
+import PhotoXModel
+
+/// What identifies the photo a pending score belongs to, beyond its
+/// folder and name: after a card is reformatted or the camera's numbering
+/// resets, another photo can have the same name.
+public struct PhotoCheck: Sendable, Hashable, Codable {
+    public var captureTime: CaptureTime?
+    /// Size of the photo's main image file (RAW, else HIF/JPG).
+    public var imageSize: Int64
+
+    public init(captureTime: CaptureTime?, imageSize: Int64) {
+        self.captureTime = captureTime
+        self.imageSize = imageSize
+    }
+}
+
+/// One photo's score changes that aren't confirmed on disk yet.
+public struct PendingScore: Sendable, Equatable, Codable {
+    public var location: SidecarLocation
+    public var photo: PhotoCheck
+    /// The latest intended value per field.
+    public var intent: SidecarIntent
+    /// The sidecar fields last verified on disk (or read and shown) for
+    /// this photo: replay writes only while the disk still holds these.
+    public var baseline: SidecarFields
+    public var updated: Date
+
+    public init(location: SidecarLocation, photo: PhotoCheck, intent: SidecarIntent, baseline: SidecarFields, updated: Date) {
+        self.location = location
+        self.photo = photo
+        self.intent = intent
+        self.baseline = baseline
+        self.updated = updated
+    }
+
+    public enum Replay: Sendable, Equatable {
+        /// The sidecar already holds the intended values: forget the record.
+        case done
+        /// The sidecar still holds the baseline: write the intent.
+        case write
+        /// The sidecar changed meanwhile: ask the user (Apply / Discard).
+        case changedElsewhere(onDisk: SidecarFields)
+        /// Another photo now has this name: never written; ask the user.
+        case differentPhoto
+    }
+
+    /// What to do with this record when its folder is opened again.
+    /// `photo`: the photo now at this name (nil: no such photo).
+    public func replay(photo current: PhotoCheck?, onDisk: SidecarFields) -> Replay {
+        guard let current, current == photo else { return .differentPhoto }
+        if intent.applied(to: onDisk) == onDisk { return .done }
+        if onDisk == baseline { return .write }
+        return .changedElsewhere(onDisk: onDisk)
+    }
+}
+
+extension SidecarIntent: Codable {
+    private enum Field: Codable, Equatable {
+        case set(String)
+        case remove
+    }
+
+    private enum CodingKeys: String, CodingKey { case rating, label }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func field(_ key: CodingKeys) throws -> String?? {
+            switch try c.decodeIfPresent(Field.self, forKey: key) {
+            case nil: return nil
+            case .set(let v)?: return .some(v)
+            case .remove?: return .some(nil)
+            }
+        }
+        self.init(rating: try field(.rating), label: try field(.label))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        func put(_ value: String??, _ key: CodingKeys) throws {
+            switch value {
+            case nil: break
+            case .some(nil): try c.encode(Field.remove, forKey: key)
+            case .some(let v?): try c.encode(Field.set(v), forKey: key)
+            }
+        }
+        try put(rating, .rating)
+        try put(label, .label)
+    }
+}
+
+/// The write-ahead journal of score changes not yet confirmed on disk
+/// (CLAUDE.md invariant 2 allows it): in the app's own storage, never on a
+/// card. A change is recorded and flushed here before its sidecar write is
+/// queued; once the write is verified, the record's matching fields go.
+///
+/// File format: one line per change, `v1 <checksum> <json>`, where the JSON
+/// is the photo's whole record (or a removal). The last line per photo
+/// wins. A torn last line (the app died mid-append, no newline) is skipped.
+/// Every other line this build can't read (another version, damage) is
+/// kept as it is, never dropped. The file is compacted by an atomic
+/// replace once it grows.
+public final class PendingScoresJournal {
+    public struct Failure: Error, Sendable, Equatable, CustomStringConvertible {
+        public let code: Int32
+        /// A failed append couldn't be cut back.
+        var truncateFailed = false
+
+        public init(code: Int32) { self.code = code }
+        init(code: Int32, truncateFailed: Bool) {
+            self.code = code
+            self.truncateFailed = truncateFailed
+        }
+        public var description: String { "couldn't save the change on this device (\(String(cString: strerror(code))))" }
+    }
+
+    private enum Line: Codable {
+        case record(PendingScore)
+        case removed(SidecarLocation)
+    }
+
+    public let url: URL
+    public private(set) var records: [SidecarLocation: PendingScore] = [:]
+    /// Lines this build can't read; carried over on compaction.
+    private var foreignLines: [String] = []
+    private var lineCount = 0
+    private let compactAfter: Int
+    /// The file ends mid-line (a torn append): the next append starts a new line.
+    private var needsNewline = false
+
+    /// Opens (or starts) the journal at `url`. Unreadable lines are kept.
+    public init(url: URL, compactAfter: Int = 500) throws(Failure) {
+        self.url = url
+        self.compactAfter = compactAfter
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            data = Data()
+        } catch {
+            throw Failure(code: EIO)
+        }
+        var lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true)
+        // A last line without its newline was being written when the app died.
+        needsNewline = !data.isEmpty && data.last != UInt8(ascii: "\n")
+        if needsNewline, let last = lines.last, Self.decode(last) == nil { lines.removeLast() }
+        for line in lines {
+            lineCount += 1
+            switch Self.decode(line) {
+            case .record(let r)?: records[r.location] = r
+            case .removed(let l)?: records[l] = nil
+            case nil: foreignLines.append(String(line))   // another version, or damaged: kept
+            }
+        }
+    }
+
+    // MARK: Changes
+
+    /// Records a score change for one photo and flushes it. Throws if it
+    /// can't be saved: then the change must not be applied.
+    public func record(_ intent: SidecarIntent, at location: SidecarLocation, photo: PhotoCheck,
+                       baseline: SidecarFields, now: Date = .now) throws(Failure) {
+        let now = Self.saved(now)
+        var record = records[location]
+            ?? PendingScore(location: location, photo: photo, intent: SidecarIntent(), baseline: baseline, updated: now)
+        record.intent = record.intent.merged(with: intent)
+        record.updated = now
+        try append(.record(record))
+        records[location] = record
+    }
+
+    /// The sidecar now verifiably holds `onDisk`: fields already matching
+    /// are confirmed; the record goes once nothing is left.
+    public func confirm(_ location: SidecarLocation, onDisk: SidecarFields, now: Date = .now) throws(Failure) {
+        guard var record = records[location] else { return }
+        if let r = record.intent.rating, r == onDisk.rating { record.intent.rating = nil }
+        if let l = record.intent.label, l == onDisk.label { record.intent.label = nil }
+        record.baseline = onDisk
+        record.updated = Self.saved(now)
+        if record.intent.isEmpty {
+            try remove(location)
+        } else {
+            try append(.record(record))
+            records[location] = record
+        }
+    }
+
+    /// Sets the photo's pending change to exactly `intent` (empty: removed).
+    public func set(_ intent: SidecarIntent, at location: SidecarLocation, photo: PhotoCheck,
+                    baseline: SidecarFields, now: Date = .now) throws(Failure) {
+        guard !intent.isEmpty else { try remove(location); return }
+        let record = PendingScore(location: location, photo: records[location]?.photo ?? photo, intent: intent,
+                                  baseline: records[location]?.baseline ?? baseline, updated: Self.saved(now))
+        try append(.record(record))
+        records[location] = record
+    }
+
+    /// The user discarded the change (or it was done another way).
+    public func remove(_ location: SidecarLocation) throws(Failure) {
+        guard records[location] != nil else { return }
+        try append(.removed(location))
+        records[location] = nil
+    }
+
+    /// Records for one folder on one volume.
+    public func records(in folder: URL, on volume: VolumeIdentity) -> [PendingScore] {
+        records.values.filter { $0.location.folder == folder && $0.location.volume == volume }
+            .sorted { $0.location.sidecarName < $1.location.sidecarName }
+    }
+
+    // MARK: File
+
+    /// Times as the file keeps them (milliseconds), so a reopened journal
+    /// equals the one that wrote it.
+    private static func saved(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 * 1000).rounded() / 1000)
+    }
+
+    private static func checksum(_ json: Substring) -> String {
+        SHA256.hash(data: Data(json.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func decode(_ line: Substring) -> Line? {
+        let parts = line.split(separator: " ", maxSplits: 2)
+        guard parts.count == 3, parts[0] == "v1", parts[1] == checksum(parts[2]) else { return nil }
+        return try? JSONDecoder.journal.decode(Line.self, from: Data(parts[2].utf8))
+    }
+
+    private static func encode(_ line: Line) throws(Failure) -> String {
+        guard let data = try? JSONEncoder.journal.encode(line) else { throw Failure(code: EINVAL) }
+        let json = String(decoding: data, as: UTF8.self)
+        return "v1 \(checksum(Substring(json))) \(json)\n"
+    }
+
+    private func append(_ line: Line) throws(Failure) {
+        // Compaction rewrites only what's already saved; the new line is
+        // then appended like any other.
+        // Compact once the file holds about twice what's live; a failed
+        // compaction leaves the old file intact, so the append goes ahead.
+        if lineCount >= max(compactAfter, 2 * (records.count + foreignLines.count)) { try? compact() }
+        let text = (needsNewline ? "\n" : "") + (try Self.encode(line))
+        do {
+            try Self.appendDurably(Data(text.utf8), to: url)
+        } catch {
+            // `appendDurably` cut the file back; if that failed, a torn
+            // tail may remain: start the next line on a fresh one.
+            if error.truncateFailed { needsNewline = true }
+            throw error
+        }
+        needsNewline = false
+        lineCount += 1
+    }
+
+    /// Rewrites the file with one line per record (plus kept lines this
+    /// build can't read), through a temp file, flush and rename.
+    private func compact() throws(Failure) {
+        var text = foreignLines.map { $0 + "\n" }.joined()
+        for r in records.values.sorted(by: { $0.location.sidecarName < $1.location.sidecarName }) {
+            text += try Self.encode(.record(r))
+        }
+        let temp = url.deletingLastPathComponent().appending(path: "." + url.lastPathComponent + ".compact")
+        try Self.writeNew(Data(text.utf8), to: temp)
+        guard rename(temp.path, url.path) == 0 else { throw Failure(code: errno) }
+        // Old or new, the file holds every saved record: a failed folder
+        // flush here loses nothing.
+        _ = try? Self.syncFolder(url.deletingLastPathComponent())
+        lineCount = foreignLines.count + records.count
+        needsNewline = false
+    }
+
+    /// `F_FULLFSYNC`; plain `fsync` only where it isn't supported.
+    private static func flush(_ fd: Int32) -> Int32 {
+        if fcntl(fd, F_FULLFSYNC) == 0 { return 0 }
+        let e = errno
+        guard e == ENOTSUP || e == EINVAL || e == ENOTTY else { return e }
+        return fsync(fd) == 0 ? 0 : errno
+    }
+
+    private static func writeAll(_ fd: Int32, _ data: Data) -> Int32? {
+        data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return errno
+                }
+                if n == 0 { return EIO }
+                offset += n
+            }
+            return nil
+        }
+    }
+
+    /// Appends and flushes; on any failure cuts the file back to its old
+    /// length, so a refused change leaves nothing behind.
+    private static func appendDurably(_ data: Data, to url: URL) throws(Failure) {
+        let folder = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fd = open(url.path, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Failure(code: errno) }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw Failure(code: errno) }
+        let oldSize = info.st_size
+        // Whatever left the file mid-line (a torn append, any cause), the
+        // new line starts on a line of its own.
+        var data = data
+        if oldSize > 0 {
+            var last: UInt8 = 0
+            if pread(fd, &last, 1, oldSize - 1) == 1, last != UInt8(ascii: "\n"), data.first != UInt8(ascii: "\n") {
+                data = Data("\n".utf8) + data
+            }
+        }
+        var failure = writeAll(fd, data)
+        if failure == nil {
+            let e = flush(fd)
+            if e != 0 { failure = e }
+        }
+        if let failure {
+            let cut = ftruncate(fd, oldSize) == 0 && flush(fd) == 0
+            throw Failure(code: failure, truncateFailed: !cut)
+        }
+        // A new file is durable only once its folder entry is; if that
+        // flush fails, take the line back out so a refused change can't
+        // come back after a relaunch.
+        if oldSize == 0 {
+            do {
+                try syncFolder(folder)
+            } catch {
+                let cut = ftruncate(fd, 0) == 0 && flush(fd) == 0
+                throw Failure(code: error.code, truncateFailed: !cut)
+            }
+        }
+    }
+
+    /// Writes a fresh file (replacing any stale one) and flushes it.
+    private static func writeNew(_ data: Data, to url: URL) throws(Failure) {
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Failure(code: errno) }
+        defer { close(fd) }
+        if let e = writeAll(fd, data) { throw Failure(code: e) }
+        let e = flush(fd)
+        if e != 0 { throw Failure(code: e) }
+    }
+
+    private static func syncFolder(_ folder: URL) throws(Failure) {
+        let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure(code: errno) }
+        defer { close(fd) }
+        let e = flush(fd)
+        if e != 0 { throw Failure(code: e) }
+    }
+}
+
+extension JSONEncoder {
+    fileprivate static var journal: JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        e.dateEncodingStrategy = .millisecondsSince1970
+        return e
+    }
+}
+
+extension JSONDecoder {
+    fileprivate static var journal: JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .millisecondsSince1970
+        return d
+    }
+}

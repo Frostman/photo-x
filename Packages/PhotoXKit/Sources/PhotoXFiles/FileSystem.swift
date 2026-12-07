@@ -23,7 +23,11 @@ public protocol FileSystem: Sendable {
 }
 
 public struct FileSystemError: Error, Equatable, Sendable, CustomStringConvertible {
-    public enum Operation: String, Sendable { case list, attributes, open, read }
+    public enum Operation: String, Sendable {
+        case list, attributes, open, read
+        // Write side (sidecars only).
+        case volume, create, write, sync, rename, remove
+    }
 
     public var operation: Operation
     /// Last path component only: errors end up in the UI and in logs.

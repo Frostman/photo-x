@@ -1,0 +1,465 @@
+import Foundation
+import PhotoXFiles
+
+/// What the queue needs from the app: folder access and background time.
+public protocol SidecarQueueHost: Sendable {
+    /// Starts security-scoped access to `folder`; balanced by `endAccess`.
+    func beginAccess(to folder: URL)
+    func endAccess(to folder: URL)
+    /// Asks the system for time to finish writes in the background.
+    func beginBackgroundWork()
+    func endBackgroundWork()
+}
+
+/// Every sidecar change goes through this queue (CLAUDE.md invariant 4):
+/// journaled, written immediately, one at a time, retried, never
+/// fire-and-forget.
+///
+/// Per photo the queue keeps:
+/// - **pending:** changes not yet confirmed on disk, merged field by field
+///   (the latest wins). A change leaves `pending` only once a write of it
+///   is verified, so it is never lost while a write is in flight, failed,
+///   or stopped by a conflict.
+/// - **baseline:** what it knows to be on disk (first from the app, then
+///   from its own results), passed to `SidecarWriter` as `expected`.
+/// - **blocked:** a conflict (the sidecar changed elsewhere), a leftover
+///   temp file, or a failure. Nothing is written for that photo until the
+///   user decides (`resolve`), or, for a failure, `retryWaiting()`. New
+///   changes still merge into `pending` meanwhile.
+///
+/// With a journal, every change is saved there before it's queued (and the
+/// change is refused if that fails); confirmed fields leave it.
+///
+/// While it has work for a folder the queue holds that folder's access, and
+/// while it has any work, background time.
+public actor SidecarWriteQueue {
+    public enum Status: Sendable, Equatable {
+        case pending(intended: SidecarFields)
+        case written(SidecarFields)
+        /// Retries used up, a permanent error, or the folder gone or on
+        /// another card. `retryWaiting()` tries again.
+        case failed(SidecarWriteError, intended: SidecarFields)
+        /// The sidecar changed outside PhotoX; nothing written.
+        case changedElsewhere(onDisk: SidecarFields, intended: SidecarFields)
+        /// An interrupted write's temp file needs Apply or Discard first.
+        case leftover(LeftoverTemp, intended: SidecarFields)
+    }
+
+    public struct Event: Sendable, Equatable {
+        public let location: SidecarLocation
+        public let status: Status
+    }
+
+    /// The user's answer to a conflict or leftover.
+    public enum Resolution: Sendable, Equatable {
+        /// Keep what's on disk (`onDisk`); forget this photo's pending changes.
+        case keepDisk(onDisk: SidecarFields)
+        /// Write the pending changes over what's on disk now (`onDisk`).
+        case writeMine(onDisk: SidecarFields)
+        /// Leftover: remove the temp file, then write the pending changes.
+        case discardLeftover
+        /// Leftover: queue what the interrupted write intended (merged under
+        /// any newer changes), remove the temp file, then write.
+        case applyLeftover
+    }
+
+    private enum Blocked: Equatable {
+        case failed(SidecarWriteError)
+        case changedElsewhere(onDisk: SidecarFields)
+        case leftover(LeftoverTemp)
+    }
+
+    private struct PhotoState {
+        var baseline: SidecarFields
+        var photo: PhotoCheck?
+        var pending = SidecarIntent()
+        var inFlight = false
+        var blocked: Blocked?
+        var attempts = 0
+        var retryAt: ContinuousClock.Instant?
+        /// A leftover resolution the worker carries out before writing.
+        var leftoverAction: Resolution?
+        /// What an attempt that failed after its rename may have put on
+        /// disk: finding exactly that is our own write, not a conflict.
+        var mayHaveLanded: SidecarFields?
+    }
+
+    private let fs: any SidecarFileSystem
+    private let host: any SidecarQueueHost
+    private let journal: PendingScoresJournal?
+    private let retryDelays: [Duration]
+    private let now: @Sendable () -> Date
+    private let clock = ContinuousClock()
+
+    private var photos: [SidecarLocation: PhotoState] = [:]
+    /// Photos with work, oldest first.
+    private var order: [SidecarLocation] = []
+    private var accessed: Set<URL> = []
+    private var working = false
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The worker's sleep until the next retry; new work cuts it short.
+    private var sleeper: Task<Void, Never>?
+
+    public nonisolated let events: AsyncStream<Event>
+    private let continuation: AsyncStream<Event>.Continuation
+
+    public init(fs: any SidecarFileSystem, host: any SidecarQueueHost, journal: sending PendingScoresJournal? = nil,
+                retryDelays: [Duration] = [.milliseconds(200), .milliseconds(600), .seconds(2), .seconds(5)],
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.fs = fs
+        self.host = host
+        self.journal = journal
+        self.retryDelays = retryDelays
+        self.now = now
+        (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+    }
+
+    // MARK: API
+
+    /// Queues `intent` for the photo whose sidecar is at `location`.
+    /// `shownOnDisk`: the sidecar fields the app read and showed; used only
+    /// until the queue has its own knowledge of this photo. Throws when the
+    /// change can't be saved to the journal: then it must not be applied.
+    public func enqueue(_ intent: SidecarIntent, at location: SidecarLocation, shownOnDisk: SidecarFields,
+                        photo: PhotoCheck? = nil) throws(PendingScoresJournal.Failure) {
+        guard !intent.isEmpty else { return }
+        var state = photos[location] ?? PhotoState(baseline: shownOnDisk, photo: photo)
+        if let journal {
+            // Journaled before it's queued, or not at all.
+            guard let check = state.photo ?? photo else { throw PendingScoresJournal.Failure(code: EINVAL) }
+            try journal.record(intent, at: location, photo: check, baseline: state.baseline, now: now())
+        }
+        state.photo = state.photo ?? photo
+        state.pending = state.pending.merged(with: intent)
+        photos[location] = state
+        if !order.contains(location) { order.append(location) }
+        emit(location)
+        updateAccess()
+        startIfIdle()
+    }
+
+    /// The user's decision for a blocked photo (a conflict, leftover or
+    /// failure). Returns false, changing nothing, when the photo isn't
+    /// blocked (e.g. a retry already started).
+    @discardableResult
+    public func resolve(_ location: SidecarLocation, _ resolution: Resolution) -> Bool {
+        guard var state = photos[location], state.blocked != nil, !state.inFlight else { return false }
+        switch resolution {
+        case .keepDisk(let onDisk):
+            // Forget the change in the journal first: a record left there
+            // would be written again after a relaunch.
+            do { try journal?.remove(location) } catch { return false }
+            state.pending = SidecarIntent()
+            state.baseline = onDisk
+            state.blocked = nil
+            state.attempts = 0
+            state.retryAt = nil
+            state.mayHaveLanded = nil
+            photos[location] = state
+            continuation.yield(Event(location: location, status: .written(onDisk)))
+            forgetIfDone(location)
+            updateAccess()
+            return true
+        case .writeMine(let onDisk):
+            state.baseline = onDisk
+            state.blocked = nil
+        case .discardLeftover, .applyLeftover:
+            guard case .leftover = state.blocked else { return false }
+            state.blocked = nil
+            state.leftoverAction = resolution
+        }
+        state.attempts = 0
+        state.retryAt = nil
+        photos[location] = state
+        if !order.contains(location) { order.append(location) }
+        emit(location)
+        updateAccess()
+        startIfIdle()
+        return true
+    }
+
+    /// Tries every failed photo again (call when the folder is back).
+    /// Conflicts and leftovers stay until resolved.
+    public func retryWaiting() {
+        for (location, var state) in photos {
+            guard case .failed? = state.blocked else { continue }
+            state.blocked = nil
+            state.attempts = 0
+            state.retryAt = nil
+            photos[location] = state
+            if !order.contains(location) { order.append(location) }
+            emit(location)
+        }
+        updateAccess()
+        startIfIdle()
+    }
+
+    /// Changes not yet confirmed on disk, by photo: queued, in flight,
+    /// failed, or waiting for a decision.
+    public var unconfirmed: [SidecarLocation: SidecarIntent] {
+        photos.compactMapValues { $0.pending.isEmpty ? nil : $0.pending }
+    }
+
+    /// The current status of each photo that isn't settled.
+    public var statuses: [SidecarLocation: Status] {
+        photos.compactMapValues { state in
+            state.pending.isEmpty && state.blocked == nil ? nil : Self.status(of: state)
+        }
+    }
+
+    /// Returns once nothing is being written or waiting for a retry delay.
+    public func idle() async {
+        if !working { return }
+        await withCheckedContinuation { idleWaiters.append($0) }
+    }
+
+    // MARK: Worker
+
+    private func startIfIdle() {
+        if working {
+            // New work: cut a retry-delay sleep short.
+            sleeper?.cancel()
+            return
+        }
+        guard nextReady() != nil || nextRetry() != nil else { return }
+        working = true
+        host.beginBackgroundWork()
+        Task { await self.drain() }
+    }
+
+    /// The oldest photo with pending work that isn't blocked or in a delay.
+    private func nextReady() -> SidecarLocation? {
+        let t = clock.now
+        return order.first { location in
+            guard let s = photos[location], !s.inFlight, s.blocked == nil else { return false }
+            guard !s.pending.isEmpty || s.leftoverAction != nil else { return false }
+            return s.retryAt.map { $0 <= t } ?? true
+        }
+    }
+
+    private func nextRetry() -> ContinuousClock.Instant? {
+        photos.values.filter { $0.blocked == nil && !$0.pending.isEmpty }.compactMap(\.retryAt).min()
+    }
+
+    private func drain() async {
+        while true {
+            guard let location = nextReady() else {
+                // Only photos in a retry delay are left: wait for the first.
+                guard let at = nextRetry() else { break }
+                let clock = self.clock
+                let sleep = Task { _ = try? await clock.sleep(until: at) }
+                sleeper = sleep
+                await sleep.value
+                sleeper = nil
+                continue
+            }
+            await process(location)
+            updateAccess()
+        }
+        working = false
+        host.endBackgroundWork()
+        let waiters = idleWaiters
+        idleWaiters = []
+        for w in waiters { w.resume() }
+    }
+
+    private func process(_ location: SidecarLocation) async {
+        guard var state = photos[location] else { return }
+        state.inFlight = true
+        let action = state.leftoverAction
+        state.leftoverAction = nil
+        photos[location] = state
+        let fs = self.fs
+
+        // A leftover decision first, through the same serial path.
+        if let action {
+            // Read the leftover; for Apply, journal what it meant (under
+            // anything newer) before the temp file goes; then remove it.
+            let found: Result<LeftoverTemp?, any Error> = await Task.detached {
+                Result { try SidecarWriter.leftover(at: location, using: fs) }
+            }.value
+            state = photos[location]!
+            var failure: SidecarWriteError?
+            /// The fields only the leftover supplied (nothing newer was pending for them).
+            var leftoverOnly = SidecarIntent()
+            switch found {
+            case .success(let temp):
+                if action == .applyLeftover, let intended = temp?.intended {
+                    let leftover = SidecarIntent(rating: .some(intended.rating), label: .some(intended.label))
+                    if state.pending.rating == nil { leftoverOnly.rating = leftover.rating }
+                    if state.pending.label == nil { leftoverOnly.label = leftover.label }
+                    let merged = leftover.merged(with: state.pending)
+                    do {
+                        if let journal {
+                            guard let check = state.photo else { throw PendingScoresJournal.Failure(code: EINVAL) }
+                            try journal.record(merged, at: location, photo: check, baseline: state.baseline, now: now())
+                        }
+                        state.pending = merged
+                    } catch {
+                        failure = .refused("the leftover's change couldn't be saved on this device")
+                    }
+                }
+            case .failure(let error):
+                failure = error as? SidecarWriteError ?? .io(FileSystemError(.read, name: location.tempName, code: EIO))
+            }
+            if failure == nil {
+                photos[location] = state
+                let removed: Result<Void, any Error> = await Task.detached {
+                    Result { try SidecarWriter.discardLeftover(at: location, using: fs) }
+                }.value
+                state = photos[location]!
+                if case .failure(let error) = removed {
+                    failure = error as? SidecarWriteError ?? .io(FileSystemError(.remove, name: location.tempName, code: EIO))
+                }
+            }
+            if failure != nil, !leftoverOnly.isEmpty {
+                // Did the temp file go anyway? Then the Apply stands. If that
+                // can't be checked (card gone), treat it as still there.
+                let stillThere: Bool = await Task.detached {
+                    do { return try SidecarWriter.leftover(at: location, using: fs) != nil } catch { return true }
+                }.value
+                state = photos[location]!
+                if !stillThere { failure = nil }
+            }
+            if let failure {
+                // Undo only what the Apply added (fields nothing newer has
+                // changed since), in queue and journal: the choice is made
+                // again later, and Discard must not write the leftover.
+                var undone = state.pending
+                if let r = leftoverOnly.rating, undone.rating == r { undone.rating = nil }
+                if let l = leftoverOnly.label, undone.label == l { undone.label = nil }
+                if undone != state.pending {
+                    if let journal, let check = state.photo {
+                        do {
+                            try journal.set(undone, at: location, photo: check, baseline: state.baseline, now: now())
+                            state.pending = undone
+                        } catch {
+                            // The journal still holds the Apply: keep the queue in step with it.
+                        }
+                    } else {
+                        state.pending = undone
+                    }
+                }
+                state.inFlight = false
+                state.blocked = .failed(failure)
+                photos[location] = state
+                emit(location)
+                return
+            }
+            if state.pending.isEmpty {
+                state.inFlight = false
+                photos[location] = state
+                emit(location)
+                forgetIfDone(location)
+                return
+            }
+            photos[location] = state
+            emit(location)
+        }
+
+        let intent = state.pending
+        let baseline = state.baseline
+        var expected = baseline
+        let landed = state.mayHaveLanded
+        let time = now()
+        var result: Result<SidecarWriteResult, any Error> = await Task.detached(priority: .userInitiated) {
+            Result { try SidecarWriter.write(intent, expected: baseline, at: location, using: fs, now: time) }
+        }.value
+        // Our own earlier attempt landed after all: write again from there.
+        var ownWriteLanded = false
+        if case .success(.changedElsewhere(let onDisk)) = result, let landed, onDisk == landed {
+            expected = landed
+            ownWriteLanded = true
+            let retryExpected = expected
+            result = await Task.detached(priority: .userInitiated) {
+                Result { try SidecarWriter.write(intent, expected: retryExpected, at: location, using: fs, now: time) }
+            }.value
+        }
+        state = photos[location]!
+        state.inFlight = false
+        switch result {
+        case .success(.written(let fields, _)), .success(.unchanged(let fields)):
+            state.baseline = fields
+            state.pending = Self.remaining(state.pending, after: intent, onDisk: fields)
+            state.attempts = 0
+            state.retryAt = nil
+            state.mayHaveLanded = nil
+            try? journal?.confirm(location, onDisk: fields, now: now())
+        case .success(.changedElsewhere(let onDisk)):
+            state.blocked = .changedElsewhere(onDisk: onDisk)
+            state.attempts = 0
+            state.retryAt = nil
+            state.mayHaveLanded = nil
+        case .success(.leftover(let temp)):
+            state.blocked = .leftover(temp)
+            state.attempts = 0
+            state.retryAt = nil
+        case .failure(let error):
+            if ownWriteLanded {
+                state.baseline = expected
+                state.mayHaveLanded = nil
+            }
+            // Only a failure at or after the rename may have put our change on disk.
+            switch error as? SidecarWriteError {
+            case .notConfirmed?, .readBackMismatch?:
+                state.mayHaveLanded = intent.applied(to: expected)
+            case .io(let e)? where e.operation == .rename:
+                state.mayHaveLanded = intent.applied(to: expected)
+            default:
+                break
+            }
+            let writeError = error as? SidecarWriteError ?? .io(FileSystemError(.write, name: location.sidecarName, code: EIO))
+            if writeError.isRetryable, state.attempts < retryDelays.count {
+                state.retryAt = clock.now + retryDelays[state.attempts]
+                state.attempts += 1
+            } else {
+                state.blocked = .failed(writeError)
+            }
+        }
+        photos[location] = state
+        emit(location)
+        forgetIfDone(location)
+    }
+
+    /// Pending changes left after `written` (a snapshot of `pending` when the
+    /// write started) landed as `onDisk`: fields changed again meanwhile stay.
+    static func remaining(_ pending: SidecarIntent, after written: SidecarIntent, onDisk: SidecarFields) -> SidecarIntent {
+        var out = pending
+        if let r = out.rating, r == written.rating, r == onDisk.rating { out.rating = nil }
+        if let l = out.label, l == written.label, l == onDisk.label { out.label = nil }
+        return out
+    }
+
+    // MARK: Helpers
+
+    private static func status(of s: PhotoState) -> Status {
+        let intended = s.pending.applied(to: s.baseline)
+        switch s.blocked {
+        case .failed(let e)?: return .failed(e, intended: intended)
+        case .changedElsewhere(let onDisk)?: return .changedElsewhere(onDisk: onDisk, intended: intended)
+        case .leftover(let temp)?: return .leftover(temp, intended: intended)
+        case nil: return s.pending.isEmpty ? .written(s.baseline) : .pending(intended: intended)
+        }
+    }
+
+    private func emit(_ location: SidecarLocation) {
+        guard let state = photos[location] else { return }
+        continuation.yield(Event(location: location, status: Self.status(of: state)))
+    }
+
+    /// Drops a settled photo from the work order (its baseline stays known).
+    private func forgetIfDone(_ location: SidecarLocation) {
+        guard let s = photos[location], s.pending.isEmpty, s.blocked == nil, !s.inFlight, s.leftoverAction == nil else { return }
+        order.removeAll { $0 == location }
+    }
+
+    /// Holds access to exactly the folders with work that can run.
+    private func updateAccess() {
+        let needed = Set(photos.filter { _, s in
+            s.inFlight || (s.blocked == nil && (!s.pending.isEmpty || s.leftoverAction != nil))
+        }.keys.map(\.folder))
+        for folder in needed.subtracting(accessed) { host.beginAccess(to: folder) }
+        for folder in accessed.subtracting(needed) { host.endAccess(to: folder) }
+        accessed = needed
+    }
+}

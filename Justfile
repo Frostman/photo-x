@@ -659,9 +659,10 @@ mobile-unit filter="": mobile-gen
 mobile-ui filter="": mobile-gen
     ./scripts/mobile-sim.sh ui {{quote(filter)}}
 
-# Runs the bundled exiftool read-only over `sample/` and writes
-# build/kit/golden/metadata.json. The metadata reader's golden tests
-# compare against it and are skipped, with a message, without it.
+# Runs the bundled exiftool read-only over `sample/` (photos and
+# sidecars) and writes build/kit/golden/metadata.json. The metadata and
+# sidecar readers' golden tests compare against it and are skipped, with
+# a message, without it.
 # Expected metadata for PhotoXKit's golden tests.
 kit-golden:
     ./scripts/kit-golden.sh

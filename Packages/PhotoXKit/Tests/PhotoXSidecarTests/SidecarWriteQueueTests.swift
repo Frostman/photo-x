@@ -1,0 +1,276 @@
+import Foundation
+import PhotoXFiles
+import PhotoXModel
+import PhotoXTestSupport
+import Synchronization
+import Testing
+@testable import PhotoXSidecar
+
+/// Records the queue's calls to the app.
+final class RecordingHost: SidecarQueueHost {
+    private let calls = Mutex<[String]>([])
+    var log: [String] { calls.withLock { $0 } }
+    func beginAccess(to folder: URL) { calls.withLock { $0.append("access+ \(folder.lastPathComponent)") } }
+    func endAccess(to folder: URL) { calls.withLock { $0.append("access- \(folder.lastPathComponent)") } }
+    func beginBackgroundWork() { calls.withLock { $0.append("bg+") } }
+    func endBackgroundWork() { calls.withLock { $0.append("bg-") } }
+}
+
+struct SidecarWriteQueueTests {
+    typealias W = SidecarWriterTests
+    static let green4 = SidecarFields(rating: "4", label: "Green")
+    static let five = SidecarFields(rating: "5", label: "Green")
+
+    private func queue(_ fs: MemoryFileSystem, _ host: RecordingHost = RecordingHost(), retries: Int = 2,
+                       journal: sending PendingScoresJournal? = nil) -> SidecarWriteQueue {
+        SidecarWriteQueue(fs: fs, host: host, journal: journal, retryDelays: Array(repeating: .zero, count: retries))
+    }
+
+    @Test func writesAndBalancesAccessAndBackgroundTime() async throws {
+        let fs = W.card()
+        let host = RecordingHost()
+        let q = queue(fs, host)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(try W.fields(fs) == Self.five)
+        #expect(host.log.filter { $0.hasPrefix("access") } == ["access+ 100MSDCF", "access- 100MSDCF"])
+        #expect(host.log.filter { $0.hasPrefix("bg") } == ["bg+", "bg-"])
+        #expect(await q.unconfirmed.isEmpty)
+        #expect(await q.statuses.isEmpty)
+    }
+
+    @Test func rapidChangesMergeAndTheLatestWins() async throws {
+        let fs = W.card()
+        let q = queue(fs)
+        for stars in [1, 2, 3] {
+            try await q.enqueue(.rating(of: Score(rating: Rating(stars)!)), at: W.location(), shownOnDisk: Self.green4)
+        }
+        try await q.enqueue(.label(.purple), at: W.location(), shownOnDisk: Self.green4)
+        try await q.enqueue(.rating(of: Score(isRejected: true)), at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "-1", label: "Purple"))
+    }
+
+    @Test func changesDuringAWriteAreKeptAndShownOnTopOfIt() async throws {
+        let fs = W.card()
+        let gate = fs.hold(.rename)
+        let q = queue(fs)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await gate.reached()
+        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4)
+        #expect(await q.unconfirmed[W.location()] == SidecarIntent(rating: .some("5"), label: .some("Red")),
+                "the in-flight change counts as unconfirmed")
+        #expect(await q.statuses[W.location()] == .pending(intended: SidecarFields(rating: "5", label: "Red")),
+                "no flicker back to 4★")
+        gate.release()
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+        #expect(await q.unconfirmed.isEmpty)
+    }
+
+    @Test func retryableFailuresAreRetried() async throws {
+        let fs = W.card()
+        fs.failNext(.rename, code: EIO)
+        fs.failNext(.rename, code: EIO)
+        let q = queue(fs, retries: 3)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(try W.fields(fs) == Self.five)
+        #expect(await q.statuses.isEmpty)
+    }
+
+    @Test func aLockedCardFailsAtOnce() async throws {
+        let fs = W.card()
+        fs.failNext(.create, code: EROFS)
+        let q = queue(fs, retries: 4)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await q.statuses[W.location()] == .failed(.io(FileSystemError(.create, name: ".DSC00001.xmp.photox-next", code: EROFS)),
+                                                          intended: Self.five))
+        #expect(fs.counts.writeSteps.filter { $0.hasPrefix("create") }.count == 1, "not retried")
+    }
+
+    @Test func aRetryingPhotoDoesntHoldUpOthers() async throws {
+        let fs = W.card()
+        fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
+        fs.failNext(.write, name: ".DSC00001.xmp.photox-next", code: EIO)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.milliseconds(300)])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: Self.green4)
+        // The second photo lands while the first waits out its delay.
+        for _ in 0 ..< 100 where try W.fields(fs, "DSC00002.xmp") != Self.five {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try W.fields(fs, "DSC00002.xmp") == Self.five)
+        #expect(try W.fields(fs) == Self.green4, "first still waiting")
+        await q.idle()
+        #expect(try W.fields(fs) == Self.five)
+    }
+
+    @Test func exhaustedRetriesKeepTheChangeUntilRetried() async throws {
+        let fs = W.card()
+        for _ in 0 ..< 3 { fs.failNext(.write, code: EIO) }
+        let q = queue(fs, retries: 2)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        guard case .failed(.io, let intended)? = await q.statuses[W.location()] else {
+            Issue.record("expected an I/O failure"); return
+        }
+        #expect(intended == Self.five)
+        #expect(await q.unconfirmed[W.location()] == W.five)
+        await q.retryWaiting()
+        await q.idle()
+        #expect(try W.fields(fs) == Self.five)
+        #expect(await q.unconfirmed.isEmpty)
+    }
+
+    @Test func aFailedFolderFlushAfterTheRenameIsFlushedAgainNotAConflict() async throws {
+        let fs = W.card()
+        fs.failNext(.sync, code: EIO)
+        let q = queue(fs, retries: 2)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await q.statuses.isEmpty, "settled as written")
+        #expect(fs.counts.writeSteps.filter { $0 == "sync" }.count == 2, "flushed again")
+        fs.pull()
+        #expect(try W.fields(fs) == Self.five, "durable")
+    }
+
+    @Test func aSwappedCardWaitsThenWrites() async throws {
+        let fs = W.card()
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        let q = queue(fs, retries: 5)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await q.statuses[W.location()] == .failed(.wrongVolume, intended: Self.five))
+        #expect(fs.counts.writeSteps.isEmpty, "nothing touched on the other card")
+        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        fs.setVolume(W.volume, for: W.folder.path)
+        await q.retryWaiting()
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+    }
+
+    @Test func aConflictBlocksEveryLaterChangeUntilTheUserDecides() async throws {
+        let fs = W.card()
+        let q = queue(fs)
+        // The app showed 2★; the file says 4★ Green (edited elsewhere).
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "2"))
+        await q.idle()
+        #expect(await q.statuses[W.location()] == .changedElsewhere(onDisk: Self.green4, intended: SidecarFields(rating: "5")))
+        // A second press must not resolve it by overwriting.
+        try await q.enqueue(.rating(of: Score(rating: Rating(1)!)), at: W.location(), shownOnDisk: SidecarFields(rating: "2"))
+        await q.idle()
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar)
+        #expect(await q.statuses[W.location()] == .changedElsewhere(onDisk: Self.green4, intended: SidecarFields(rating: "1")))
+        // The user writes theirs over the disk's values.
+        #expect(await q.resolve(W.location(), .writeMine(onDisk: Self.green4)))
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "1", label: "Green"))
+    }
+
+    @Test func keepingTheDiskForgetsThePendingChange() async throws {
+        let fs = W.card()
+        let q = queue(fs)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "2"))
+        await q.idle()
+        #expect(await q.resolve(W.location(), .keepDisk(onDisk: Self.green4)))
+        #expect(await q.unconfirmed.isEmpty)
+        try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "4", label: "Blue"))
+    }
+
+    @Test func resolvingAPhotoThatIsntBlockedDoesNothing() async throws {
+        let fs = W.card()
+        let q = queue(fs)
+        #expect(await !q.resolve(W.location(), .keepDisk(onDisk: .empty)))
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await !q.resolve(W.location(), .keepDisk(onDisk: .empty)))
+        #expect(try W.fields(fs) == Self.five)
+    }
+
+    @Test(arguments: [true, false])
+    func leftoversAreAppliedOrDiscardedThroughTheQueue(apply: Bool) async throws {
+        let fs = W.card()
+        let temp = W.folder.appending(path: ".DSC00001.xmp.photox-next").path
+        fs.add(temp, data: Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">3<").utf8))
+        let q = queue(fs)
+        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        guard case .leftover(let found, let intended)? = await q.statuses[W.location()] else {
+            Issue.record("expected a leftover"); return
+        }
+        #expect(found.intended == SidecarFields(rating: "3", label: "Green"))
+        #expect(intended == SidecarFields(rating: "4", label: "Red"))
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
+        #expect(await q.resolve(W.location(), apply ? .applyLeftover : .discardLeftover))
+        await q.idle()
+        #expect(fs.contents(temp) == nil)
+        // Apply: the interrupted 3★ under the newer Red label. Discard: just Red.
+        #expect(try W.fields(fs) == (apply ? SidecarFields(rating: "3", label: "Red") : SidecarFields(rating: "4", label: "Red")))
+    }
+
+    @Test func applyingALeftoverThatConflictsKeepsTheChange() async throws {
+        let fs = W.card()
+        fs.add(W.folder.appending(path: ".DSC00001.xmp.photox-next").path,
+               data: Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">3<").utf8))
+        let q = queue(fs)
+        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        // Meanwhile another device changed the sidecar.
+        fs.add(W.folder.appending(path: "DSC00001.xmp").path,
+               data: Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">1<").utf8))
+        #expect(await q.resolve(W.location(), .applyLeftover))
+        await q.idle()
+        #expect(await q.statuses[W.location()] == .changedElsewhere(onDisk: SidecarFields(rating: "1", label: "Green"),
+                                                                    intended: SidecarFields(rating: "3", label: "Red")))
+        #expect(await q.unconfirmed[W.location()] == SidecarIntent(rating: .some("3"), label: .some("Red")))
+    }
+
+    @Test func theJournalHoldsChangesUntilTheyAreOnDisk() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "photox-queue-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = try PendingScoresJournal(url: dir.appending(path: "pending.log"))
+        let fs = W.card()
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        let q = queue(fs, journal: journal)
+        let photo = PhotoCheck(captureTime: nil, imageSize: 100)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: photo)
+        await q.idle()
+        // Not written (wrong card): still in the journal, after a reopen too.
+        #expect(try PendingScoresJournal(url: dir.appending(path: "pending.log")).records[W.location()]?.intent == W.five)
+        fs.setVolume(W.volume, for: W.folder.path)
+        await q.retryWaiting()
+        await q.idle()
+        #expect(try PendingScoresJournal(url: dir.appending(path: "pending.log")).records.isEmpty)
+    }
+
+    @Test func aChangeThatCantBeJournaledIsRefused() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "photox-queue-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let journal = try PendingScoresJournal(url: dir.appending(path: "pending.log"))
+        let fs = W.card()
+        let q = queue(fs, journal: journal)
+        await #expect(throws: PendingScoresJournal.Failure.self) {
+            try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: PhotoCheck(captureTime: nil, imageSize: 1))
+        }
+        await q.idle()
+        #expect(await q.unconfirmed.isEmpty)
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar)
+    }
+
+    @Test func remainingKeepsFieldsChangedDuringTheWrite() {
+        let written = SidecarIntent(rating: .some("5"))
+        let pending = SidecarIntent(rating: .some("2"), label: .some("Red"))
+        #expect(SidecarWriteQueue.remaining(pending, after: written, onDisk: SidecarFields(rating: "5")) == pending)
+        #expect(SidecarWriteQueue.remaining(written, after: written, onDisk: SidecarFields(rating: "5")) == SidecarIntent())
+    }
+}

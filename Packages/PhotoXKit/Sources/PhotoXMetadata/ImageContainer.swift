@@ -21,6 +21,8 @@ enum ImageContainer {
         var location: Location
         /// HEIF `irot` of the primary item (quarter turns anticlockwise).
         var heifRotation: Int?
+        /// HEIF: the first `jpeg` item (Sony's embedded thumbnail), file offsets.
+        var heifThumbnail: Range<Int>?
     }
 
     static func locate(in prefix: [UInt8]) -> Found {
@@ -100,6 +102,7 @@ enum ImageContainer {
 
         var primary: UInt32?
         var exifItem: UInt32?
+        var jpegItem: UInt32?
         var extents: [UInt32: [(offset: Int, length: Int)]] = [:]
         var properties: [Box] = []
         var associations: [UInt32: [Int]] = [:]
@@ -109,7 +112,8 @@ enum ImageContainer {
             case "pitm":
                 primary = (b.u8(box.start) == 0) ? b.u16(box.start + 4).map(UInt32.init) : b.u32(box.start + 4)
             case "iinf":
-                exifItem = exifItemID(b, box)
+                exifItem = itemID(b, box, type: "Exif")
+                jpegItem = itemID(b, box, type: "jpeg")
             case "iloc":
                 extents = itemLocations(b, box)
             case "iprp":
@@ -128,9 +132,14 @@ enum ImageContainer {
                 rotation = b.u8(properties[i - 1].start).map { Int($0 & 3) }
             }
         }
+        var thumbnail: Range<Int>?
+        if let jpegItem, let ext = extents[jpegItem], ext.count == 1, let t = ext.first, t.length > 0 {
+            thumbnail = t.offset ..< t.offset + t.length
+        }
         guard let exifItem, let ext = extents[exifItem], ext.count == 1, let first = ext.first,
-              first.length > 12 else { return Found(location: .none, heifRotation: rotation) }
-        return Found(location: .heifExifItem(offset: first.offset, length: first.length), heifRotation: rotation)
+              first.length > 12 else { return Found(location: .none, heifRotation: rotation, heifThumbnail: thumbnail) }
+        return Found(location: .heifExifItem(offset: first.offset, length: first.length),
+                     heifRotation: rotation, heifThumbnail: thumbnail)
     }
 
     /// The TIFF block inside a HEIF `Exif` item, or nil when the item is
@@ -142,14 +151,15 @@ enum ImageContainer {
         return Array(item[start...])
     }
 
-    private static func exifItemID(_ b: Bytes, _ iinf: Box) -> UInt32? {
+    /// The first item of `type` in `iinf`.
+    private static func itemID(_ b: Bytes, _ iinf: Box, type: String) -> UInt32? {
         guard let version = b.u8(iinf.start) else { return nil }
         let entriesStart = iinf.start + 4 + (version == 0 ? 2 : 4)
         for infe in boxes(b, entriesStart, iinf.end).boxes where infe.type == "infe" {
             guard let v = b.u8(infe.start), v >= 2 else { continue }
             let idSize = v == 2 ? 2 : 4
             let id: UInt32? = idSize == 2 ? b.u16(infe.start + 4).map(UInt32.init) : b.u32(infe.start + 4)
-            if let id, b.matches(infe.start + 4 + idSize + 2, "Exif") { return id }
+            if let id, b.matches(infe.start + 4 + idSize + 2, type) { return id }
         }
         return nil
     }

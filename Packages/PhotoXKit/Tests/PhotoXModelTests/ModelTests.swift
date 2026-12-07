@@ -79,3 +79,48 @@ struct MetadataModelTests {
         #expect(Fraction(1, 0).value == nil)
     }
 }
+
+/// The scoring table: taps never clear or un-reject; clearing is explicit.
+struct ScoreActionTests {
+    static let d = Rating(3)!
+    static let rejected = Score(isRejected: true)
+    static let unrated = Score.none
+    static let rated2 = Score(rating: Rating(2)!)
+    static let rated3 = Score(rating: Rating(3)!)
+
+    @Test func starTap() {
+        #expect(Self.rejected.applying(.starTap(default: Self.d)) == Self.rated3, "un-rejects and sets the stars")
+        #expect(Self.unrated.applying(.starTap(default: Self.d)) == Self.rated3)
+        #expect(Self.rated2.applying(.starTap(default: Self.d)) == Self.rated3)
+        #expect(Self.rated3.applying(.starTap(default: Self.d)) == Self.rated3, "no toggle off")
+    }
+
+    @Test func rejectTap() {
+        #expect(Self.rejected.applying(.rejectTap) == Self.rejected, "never un-rejects")
+        #expect(Self.unrated.applying(.rejectTap) == Self.rejected)
+        #expect(Self.rated2.applying(.rejectTap) == Self.rejected, "stars gone")
+    }
+
+    @Test func valueListAndKeys() {
+        for start in [Self.rejected, Self.unrated, Self.rated2, Self.rated3] {
+            #expect(start.applying(.setRating(Rating(5)!)) == Score(rating: Rating(5)!))
+            #expect(start.applying(.clearRating) == .none)
+            #expect(start.applying(.setRating(.unrated)) == .none)
+        }
+    }
+
+    @Test func labelsAreIndependentAndNeverToggle() {
+        let green3 = Score(rating: Rating(3)!, label: .green)
+        #expect(Self.rated3.applying(.labelTap(default: .green)) == green3)
+        #expect(green3.applying(.labelTap(default: .green)) == green3, "same label: no change")
+        #expect(green3.applying(.setLabel(nil)) == Self.rated3, "None removes it")
+        #expect(Score(label: .red, isRejected: true).applying(.labelTap(default: .blue)) == Score(label: .blue, isRejected: true))
+    }
+
+    @Test func whichActionsMoveOn() {
+        #expect(ScoreAction.starTap(default: Self.d).movesToNextPhoto)
+        #expect(ScoreAction.rejectTap.movesToNextPhoto)
+        #expect(!ScoreAction.labelTap(default: .green).movesToNextPhoto)
+        #expect(!ScoreAction.setLabel(.red).movesToNextPhoto)
+    }
+}

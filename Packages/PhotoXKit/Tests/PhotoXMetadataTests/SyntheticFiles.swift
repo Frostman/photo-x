@@ -162,16 +162,16 @@ enum Synthetic {
                          note: Directory? = nil, make: String = "SONY") -> [UInt8] {
         var exif: [(UInt16, Value)] = [
             (0x829A, .rationals([(1, 250)])),
-            (0x829D, .rationals([(56, 10)])),
-            (0x8827, .shorts([100])),
+            (0x829D, .rationals([(40, 10)])),
+            (0x8827, .shorts([200])),
             (0x9003, .ascii("2025:01:02 03:04:05")),
             (0x9011, .ascii("+01:00")),
             (0x9291, .ascii("123")),
-            (0x920A, .rationals([(54, 1)])),
+            (0x920A, .rationals([(35, 1)])),
             (0xA002, .longs([8640])),
             (0xA003, .longs([5760])),
-            (0xA405, .shorts([54])),
-            (0xA434, .ascii("FE 28-70mm F2 GM")),
+            (0xA405, .shorts([35])),
+            (0xA434, .ascii("Test Lens 35mm")),
         ]
         exif.append((0x927C, .makerNote(header: header, note ?? sonyNote(littleEndian: littleEndian))))
         var ifd0: [(UInt16, Value)] = [(0x010F, .ascii(make)), (0x0110, .ascii("ILCE-1M2"))]
