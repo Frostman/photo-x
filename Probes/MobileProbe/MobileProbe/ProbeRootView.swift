@@ -165,6 +165,17 @@ struct ProbeRootView: View {
                     Text("M3 (tests 12–14): a short checklist plus three tests.")
                 }
 
+                Section {
+                    NavigationLink {
+                        InputChecksView()
+                    } label: {
+                        Label("Keyboard and trackpad checks", systemImage: "keyboard")
+                    }
+                    .accessibilityIdentifier("probe.input")
+                } footer: {
+                    Text("Mobile M1 step 0: what iPadOS delivers to a UIKit view, SwiftUI and the menu bar. Touches no folder.")
+                }
+
                 let others = model.otherViewers(than: windowID)
                 if !others.isEmpty {
                     Section("Viewers in other windows") {

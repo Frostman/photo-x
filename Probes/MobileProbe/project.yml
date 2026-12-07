@@ -101,6 +101,10 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # Mobile M1 step 0: trackpad and mouse arrive as indirect events, so
+        # a trackpad pinch is a real pinch (not simulated touches) and the
+        # input checks see what the M1 canvas will.
+        UIApplicationSupportsIndirectInputEvents: true
         UIApplicationSceneManifest:
           # Several windows (test 12, iPad and Duo). One model for all of them:
           # still one activity at a time, and the viewer belongs to the window

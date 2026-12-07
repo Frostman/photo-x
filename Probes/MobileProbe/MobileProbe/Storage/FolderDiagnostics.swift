@@ -37,6 +37,19 @@ struct FolderDiagnostics: Codable, Sendable {
     /// (e.g. `//x@x/x`): their form, without the names.
     var mountSourceShape: String?
     var mountPointShape: String?
+    /// Mobile M1 step 0: the folder's path inside its volume (from the mount
+    /// point), hashed. The M1 journal keys pending scores by volume identity
+    /// + this path, so it must stay the same across replug and reconnect.
+    var relativePathHash: String?
+    /// Folder levels below the volume root (0 = the volume root itself).
+    var relativeDepth: Int?
+    /// Whether URL's own volume root (`volumeURLKey`) is the statfs mount point.
+    var volumeURLMatchesMount: Bool?
+    /// Whether the path came back already in NFC (precomposed) form. The hash
+    /// is taken over NFC, so an NFD path after a reconnect still matches.
+    var relativePathWasNFC: Bool?
+    /// statfs on the folder worked (false: none of the mount facts exist).
+    var statfsOK: Bool?
     /// What the volume says about itself (read-only, renaming support, …).
     var volumeFacts: [String: String] = [:]
     var listings: [Listing] = []
@@ -60,11 +73,17 @@ struct FolderDiagnostics: Codable, Sendable {
             d.mountSourceShape = shape(source)
             let point = withUnsafeBytes(of: &s.f_mntonname) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
             d.mountPointShape = shape(point)
+            d.statfsOK = true
+            (d.relativePathHash, d.relativeDepth, d.relativePathWasNFC) = relativePath(of: folder, mountPoint: point)
+            if let root = (try? folder.resourceValues(forKeys: [.volumeURLKey]))?.volume {
+                d.volumeURLMatchesMount = canonical(root.path) == canonical(point)
+            }
             let flags: [(UInt32, String)] = [(UInt32(MNT_RDONLY), "read-only"), (UInt32(MNT_LOCAL), "local"),
                                              (UInt32(MNT_DONTBROWSE), "dont-browse"), (UInt32(MNT_JOURNALED), "journaled"),
                                              (UInt32(MNT_QUARANTINE), "quarantine"), (UInt32(MNT_NOSUID), "nosuid")]
             d.mountFlags = flags.filter { s.f_flags & $0.0 != 0 }.map(\.1)
         } else {
+            d.statfsOK = false
             d.mountFlags = ["statfs errno \(errno)"]
         }
         let keys: [(URLResourceKey, String)] = [
@@ -206,6 +225,25 @@ struct FolderDiagnostics: Codable, Sendable {
         }
     }
 
+    /// `/private/var/…` and `/var/…` name the same place; compare without it.
+    static func canonical(_ path: String) -> String {
+        var p = (path as NSString).standardizingPath
+        if p.hasPrefix("/private/") { p.removeFirst("/private".count) }
+        return p.hasSuffix("/") && p.count > 1 ? String(p.dropLast()) : p
+    }
+
+    /// Hash (over the NFC form), depth and NFC-ness of the folder's path below
+    /// the mount point; nils when the folder doesn't sit under it.
+    static func relativePath(of folder: URL, mountPoint: String) -> (String?, Int?, Bool?) {
+        let f = canonical(folder.path)
+        let m = canonical(mountPoint)
+        guard f == m || f.hasPrefix(m == "/" ? "/" : m + "/") else { return (nil, nil, nil) }
+        let rel = f == m ? "" : String(f.dropFirst(m == "/" ? 1 : m.count + 1))
+        let depth = rel.isEmpty ? 0 : rel.split(separator: "/").count
+        let nfc = rel.precomposedStringWithCanonicalMapping
+        return (privacyHash(nfc), depth, Array(rel.utf8) == Array(nfc.utf8))
+    }
+
     /// Every run of characters other than the separators `/`, `:`, `@` and
     /// `.` becomes `x` (any alphabet, spaces too). No names survive.
     static func shape(_ s: String) -> String {
@@ -215,6 +253,14 @@ struct FolderDiagnostics: Codable, Sendable {
     var lines: [String] {
         var out = ["Folder diagnostics (folder \(folderHash)): \(fsType ?? "?") · \(mountFlags.isEmpty ? "no flags" : mountFlags.joined(separator: ", ")) · mount \(mountSourceHash ?? "?") · vol \(volume.identity ?? "none") · \(writes)"]
         out.append("  mount source \(mountSourceShape ?? "?") · mounted at \(mountPointShape ?? "?")")
+        // Diagnostics saved by builds before step 0 have none of these fields: skip the line.
+        if let statfsOK {
+            let rel = !statfsOK ? "path in volume: unknown (statfs failed)"
+                : relativePathHash.map { "path in volume \($0) (depth \(relativeDepth ?? -1), \(relativePathWasNFC == true ? "NFC" : "not NFC"))" }
+                ?? "path in volume: not under the mount point"
+            let root = volumeURLMatchesMount.map { $0 ? "volume URL = mount point" : "volume URL ≠ mount point" } ?? "no volume URL"
+            out.append("  \(rel) · \(root)")
+        }
         if !volumeFacts.isEmpty {
             out.append("  volume: " + volumeFacts.keys.sorted().map { "\($0) \(volumeFacts[$0]!)" }.joined(separator: ", "))
         }
