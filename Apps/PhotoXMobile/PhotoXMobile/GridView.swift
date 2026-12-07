@@ -12,6 +12,7 @@ struct GridView: View {
     var shoot: AppModel.Shoot
     @State private var pinch: CGFloat = 1
     @State private var thumbnails = ThumbnailCache()
+    @State private var showingSettings = false
 
     var body: some View {
         GeometryReader { geo in
@@ -37,6 +38,7 @@ struct GridView: View {
                 }
                 .scrollIndicators(.visible)
                 .modifier(ScoringErrorAlert())
+                .sheet(isPresented: $showingSettings) { SettingsView() }
                 .accessibilityIdentifier("grid.scroll")
                 .gesture(MagnifyGesture()
                     .onChanged { pinch = $0.magnification }
@@ -51,10 +53,16 @@ struct GridView: View {
 
     @ViewBuilder private func header(compact: Bool) -> some View {
         let chip = LocationChip(folderName: shoot.folderName, location: shoot.location)
-        let close = Button("Close shoot", systemImage: "xmark") { model.close() }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("shoot.close")
+        let close = HStack(spacing: 8) {
+            Button("Settings", systemImage: "gearshape") { showingSettings = true }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("grid.settings")
+            Button("Close shoot", systemImage: "xmark") { model.close() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("shoot.close")
+        }
         VStack(alignment: .leading, spacing: 8) {
             if compact {
                 HStack { chip; Spacer(); close }

@@ -195,4 +195,52 @@ final class StartScreenTests: XCTestCase {
         XCTAssertEqual(try snapshot(app).unsaved, 0, "everything written")
         XCTAssertFalse(app.descendants(matching: .any)["banner.unsaved"].exists)
     }
+
+    @MainActor
+    func testDetailsStripAndLeftHandedSetting() throws {
+        let sample = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "sample")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot")
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", sample.path]
+        app.launch()
+        let tile = app.descendants(matching: .any)["grid.tile.DSC04176"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 30), "tile")
+        tile.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["viewer.image"].waitForExistence(timeout: 10), "viewer")
+        XCTAssertTrue(app.descendants(matching: .any)["rating.blockedReason"].exists, "sample/ is read-only")
+
+        app.buttons["viewer.details"].tap()
+        let strip = app.descendants(matching: .any)["details.strip"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 5), "strip")
+        XCTAssertTrue(app.descendants(matching: .any)["details.histogram"].exists, "histogram")
+        screenshot(app, "details")
+        app.descendants(matching: .any)["viewer.image"].swipeLeft()
+        XCTAssertTrue(strip.waitForExistence(timeout: 5), "sticky across photos")
+        app.buttons["details.close"].tap()
+        XCTAssertFalse(app.descendants(matching: .any)["details.strip"].waitForExistence(timeout: 2))
+
+        let star = app.descendants(matching: .any)["rating.star"]
+        let width = app.windows.firstMatch.frame.width
+        let toggle = app.switches["settings.leftHanded"]
+        // Settings persist on the simulator: start from right-handed.
+        app.buttons["viewer.settings"].tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        if (toggle.value as? String) == "1" { toggle.switches.firstMatch.tap() }
+        app.buttons["Done"].tap()
+        XCTAssertGreaterThan(star.frame.midX, width / 2, "right-handed")
+        app.buttons["viewer.settings"].tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.switches.firstMatch.tap()
+        app.buttons["Done"].tap()
+        XCTAssertLessThan(app.descendants(matching: .any)["rating.star"].frame.midX, width / 2, "left-handed moves the buttons")
+        screenshot(app, "left-handed")
+        // Leave the setting as it was.
+        app.buttons["viewer.settings"].tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.switches.firstMatch.tap()
+        app.buttons["Done"].tap()
+    }
 }

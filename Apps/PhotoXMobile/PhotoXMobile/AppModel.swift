@@ -84,12 +84,23 @@ final class AppModel {
     /// Set when the journal of unsaved scores can't be opened: then nothing
     /// is scored (a change must be saved on the device before it's written).
     private(set) var scoringUnavailable: String?
+    let settings: AppSettings
     /// Star and Label tap values (pins change them in the value list).
-    var defaultRating = Rating(3)!
-    var defaultLabel = ColorLabel.green
-    var nextPhotoAfterRating = true
-    /// AF overlay in the viewer (a setting in step 9).
-    var showAFOverlay = true
+    var defaultRating: Rating {
+        get { settings.defaultRating }
+        set { settings.defaultRating = newValue }
+    }
+    var defaultLabel: ColorLabel {
+        get { settings.defaultLabel }
+        set { settings.defaultLabel = newValue }
+    }
+    var nextPhotoAfterRating: Bool { settings.nextPhotoAfterRating }
+    var showAFOverlay: Bool { settings.showAFOverlay }
+    /// The details strip stays open across photos until closed.
+    var detailsOpen = false
+    /// Folders nothing may be written in: test fixtures opened by path
+    /// (e.g. the repo's local sample shoot).
+    var readOnlyFolders: Set<String> = []
     /// Bumped by every `open`, `cancel` and `close`; results of an older
     /// request are dropped.
     private var generation = 0
@@ -104,6 +115,7 @@ final class AppModel {
         self.fileSystem = fileSystem
         self.writeFS = writeFS
         self.defaults = defaults
+        settings = AppSettings(defaults: defaults)
         columnCounts = defaults.dictionary(forKey: "grid.columns") as? [String: Int] ?? [:]
         var journal: PendingScoresJournal?
         do {
@@ -239,6 +251,7 @@ final class AppModel {
     func scoringBlocked(_ id: String) -> String? {
         if let scoringUnavailable { return scoringUnavailable }
         guard case .shoot(let shoot) = screen else { return "No shoot open." }
+        guard !readOnlyFolders.contains(shoot.folder.standardizedFileURL.path) else { return "This folder is read-only." }
         guard shoot.volume != nil else { return "This location can’t be written to." }
         guard let photo = shoot.index.photos.first(where: { $0.id == id }) else { return "Unknown photo." }
         if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }

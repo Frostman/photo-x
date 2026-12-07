@@ -116,6 +116,8 @@ final class ViewerModel {
 struct ViewerView: View {
     @Environment(AppModel.self) private var app
     @State var model: ViewerModel
+    @State private var showingSettings = false
+    @State private var stripHeight: CGFloat = 0
 
     var body: some View {
         ZStack {
@@ -125,7 +127,12 @@ struct ViewerView: View {
                               overlay: app.showAFOverlay ? model.current.metadata.flatMap(AFOverlay.init(metadata:)) : nil,
                               zoom: $model.zoom,
                               onNeedFullSize: { model.needFullSize() },
-                              onSwipe: { model.go(by: $0) })
+                              onSwipe: { model.go(by: $0) },
+                              onSwipeVertical: { up in
+                                  if up { app.detailsOpen = true }
+                                  else if app.detailsOpen { app.detailsOpen = false }
+                                  else { app.closeViewer(at: model.current.id) }
+                              })
                     .ignoresSafeArea()
                     .id(model.current.id)
                     .accessibilityIdentifier("viewer.image")
@@ -136,20 +143,40 @@ struct ViewerView: View {
             }
         }
         .overlay(alignment: .topLeading) { infoPill.padding(12) }
-        .overlay(alignment: .topTrailing) { exposurePill.padding(12) }
+        .overlay(alignment: .topTrailing) {
+            if app.settings.showExposurePill { exposurePill.padding(12) }
+        }
         .overlay(alignment: .top) { UnsavedBanner().padding(.top, 56) }
-        .overlay(alignment: .bottomLeading) {
+        .overlay(alignment: app.settings.leftHanded ? .bottomTrailing : .bottomLeading) {
             HStack(spacing: 10) {
                 positionPill
                 Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
                     .accessibilityIdentifier("viewer.close")
+                Button("Details", systemImage: "info.circle") { app.detailsOpen.toggle() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("viewer.details")
+                Button("Settings", systemImage: "gearshape") { showingSettings = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("viewer.settings")
             }
             .padding(12)
+            .padding(.bottom, app.detailsOpen ? stripHeight + 8 : 0)
         }
-        .overlay(alignment: .bottomTrailing) {
-            VStack(alignment: .trailing, spacing: 10) {
+        .overlay(alignment: .bottom) {
+            if app.detailsOpen {
+                DetailsStrip(photo: model.current, image: model.image, close: { app.detailsOpen = false },
+                             onHeight: { stripHeight = $0 })
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .bottom))
+            }
+        }
+        .sheet(isPresented: $showingSettings) { SettingsView() }
+        .overlay(alignment: app.settings.leftHanded ? .bottomLeading : .bottomTrailing) {
+            VStack(alignment: app.settings.leftHanded ? .leading : .trailing, spacing: 10) {
                 if let reason = app.scoringBlocked(model.current.id) {
                     Text(reason)
                         .font(.caption2).multilineTextAlignment(.trailing)
@@ -164,8 +191,8 @@ struct ViewerView: View {
                 ScorePill(photoID: model.current.id)
             }
             .padding(12)
+            .padding(.bottom, app.detailsOpen ? stripHeight + 8 : 0)
         }
-
         .modifier(ScoringErrorAlert())
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
@@ -230,6 +257,8 @@ struct ZoomableImage: UIViewRepresentable {
     @Binding var zoom: Double
     var onNeedFullSize: () -> Void
     var onSwipe: (Int) -> Void
+    /// Up (true) or down at fit.
+    var onSwipeVertical: (Bool) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -245,7 +274,7 @@ struct ZoomableImage: UIViewRepresentable {
         let double = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
         double.numberOfTapsRequired = 2
         scroll.addGestureRecognizer(double)
-        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+        for direction in [UISwipeGestureRecognizer.Direction.left, .right, .up, .down] {
             let swipe = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swipe(_:)))
             swipe.direction = direction
             scroll.addGestureRecognizer(swipe)
@@ -405,7 +434,12 @@ struct ZoomableImage: UIViewRepresentable {
 
         @objc func swipe(_ g: UISwipeGestureRecognizer) {
             guard let scroll = g.view as? UIScrollView, scroll.zoomScale <= scroll.minimumZoomScale * 1.05 else { return }
-            parent.onSwipe(g.direction == .left ? 1 : -1)
+            switch g.direction {
+            case .left: parent.onSwipe(1)
+            case .right: parent.onSwipe(-1)
+            case .up: parent.onSwipeVertical(true)
+            default: parent.onSwipeVertical(false)
+            }
         }
     }
 }

@@ -9,8 +9,8 @@ import PhotoXModel
 /// - `-PhotoXUITest YES`: show the test snapshot element.
 /// - `-PhotoXFixture synthetic:<count>`: generate `<count>` empty ARW + HIF
 ///   photos in the app's own temp folder and open it without the picker.
-/// - `-PhotoXFixture <absolute path>`: open that folder without the picker
-///   (read-only, e.g. `sample/` from the host).
+/// - `-PhotoXFixture <absolute path>`: open that folder without the picker,
+///   read-only: scoring is off there (e.g. `sample/` from the host).
 /// - `-PhotoXSlowReads <ms>`: every file read waits that long first, so UI
 ///   tests can see and cancel the indexing screen.
 enum TestLaunch {
@@ -70,7 +70,10 @@ enum TestLaunch {
                 assertionFailure("fixture: \(error)")
             }
         case .path(let path):
-            await model.open(URL(filePath: path, directoryHint: .isDirectory))
+            // A host folder (the local sample shoot): never written to.
+            let url = URL(filePath: path, directoryHint: .isDirectory)
+            model.readOnlyFolders.insert(url.standardizedFileURL.path)
+            await model.open(url)
         }
     }
 
