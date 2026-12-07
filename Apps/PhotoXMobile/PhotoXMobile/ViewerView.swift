@@ -3,6 +3,7 @@ import PhotoXFiles
 import PhotoXImaging
 import PhotoXIndexing
 import PhotoXModel
+import PhotoXOverlay
 import PhotoXSidecar
 import SwiftUI
 import UIKit
@@ -120,7 +121,9 @@ struct ViewerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let image = model.image {
-                ZoomableImage(image: image, photoWidth: model.photoWidth, zoom: $model.zoom,
+                ZoomableImage(image: image, photoWidth: model.photoWidth,
+                              overlay: app.showAFOverlay ? model.current.metadata.flatMap(AFOverlay.init(metadata:)) : nil,
+                              zoom: $model.zoom,
                               onNeedFullSize: { model.needFullSize() },
                               onSwipe: { model.go(by: $0) })
                     .ignoresSafeArea()
@@ -221,6 +224,9 @@ struct ZoomableImage: UIViewRepresentable {
     /// The photo's full width in pixels, upright; 0 when unknown (then the
     /// decoded image's width stands in).
     var photoWidth: CGFloat
+    /// AF overlay in upright unit coordinates; drawn on the image so it
+    /// follows zoom and pan.
+    var overlay: AFOverlay?
     @Binding var zoom: Double
     var onNeedFullSize: () -> Void
     var onSwipe: (Int) -> Void
@@ -250,6 +256,7 @@ struct ZoomableImage: UIViewRepresentable {
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.set(image, in: scroll)
+        context.coordinator.drawOverlay(scale: scroll.zoomScale)
     }
 
     /// Tells the coordinator when its size changes (rotation, window resize).
@@ -270,6 +277,55 @@ struct ZoomableImage: UIViewRepresentable {
         var parent: ZoomableImage
         let imageView = UIImageView()
         private var shown: CGImage?
+        private let overlayLayer = CAShapeLayer()
+        private let pointsLayer = CAShapeLayer()
+        private var drawn: (AFOverlay?, CGSize, CGFloat)?
+
+        /// Focus frame with corner brackets and AF points, sized for the
+        /// screen whatever the zoom.
+        func drawOverlay(scale: CGFloat) {
+            if overlayLayer.superlayer == nil {
+                for layer in [overlayLayer, pointsLayer] {
+                    layer.strokeColor = UIColor.systemYellow.cgColor
+                    layer.lineJoin = .miter
+                    imageView.layer.addSublayer(layer)
+                }
+                overlayLayer.fillColor = nil
+                pointsLayer.fillColor = UIColor.systemYellow.withAlphaComponent(0.45).cgColor
+                imageView.isAccessibilityElement = false
+            }
+            let size = imageView.bounds.size
+            guard drawn.map({ $0.0 != parent.overlay || $0.1 != size || $0.2 != scale }) ?? true else { return }
+            drawn = (parent.overlay, size, scale)
+            let s = max(scale, 0.0001)
+            let frame = CGMutablePath(), points = CGMutablePath()
+            if let overlay = parent.overlay {
+                if let f = overlay.focusFrame {
+                    let r = CGRect(x: f.x * size.width, y: f.y * size.height, width: f.width * size.width, height: f.height * size.height)
+                    frame.addRect(r)
+                    let arm = min(r.width, r.height) * 0.25 + 6 / s
+                    let g = 3 / s
+                    for (corner, dx, dy) in [(CGPoint(x: r.minX, y: r.minY), 1.0, 1.0), (CGPoint(x: r.maxX, y: r.minY), -1.0, 1.0),
+                                             (CGPoint(x: r.minX, y: r.maxY), 1.0, -1.0), (CGPoint(x: r.maxX, y: r.maxY), -1.0, -1.0)] {
+                        let c = CGPoint(x: corner.x - dx * g, y: corner.y - dy * g)
+                        frame.move(to: CGPoint(x: c.x + dx * arm, y: c.y))
+                        frame.addLine(to: c)
+                        frame.addLine(to: CGPoint(x: c.x, y: c.y + dy * arm))
+                    }
+                }
+                let radius = 5 / s
+                for p in overlay.points {
+                    let c = CGPoint(x: p.x * size.width, y: p.y * size.height)
+                    points.addEllipse(in: CGRect(x: c.x - radius, y: c.y - radius, width: 2 * radius, height: 2 * radius))
+                }
+            }
+            overlayLayer.path = frame
+            pointsLayer.path = points
+            overlayLayer.lineWidth = 2 / s
+            pointsLayer.lineWidth = 1.5 / s
+            imageView.accessibilityIdentifier = "viewer.afOverlay"
+            imageView.accessibilityValue = "\(parent.overlay?.points.count ?? 0) points, frame \(parent.overlay?.focusFrame == nil ? "no" : "yes")"
+        }
 
         init(_ parent: ZoomableImage) { self.parent = parent }
 
@@ -318,6 +374,7 @@ struct ZoomableImage: UIViewRepresentable {
         func scrollViewDidZoom(_ scroll: UIScrollView) {
             center(scroll)
             report(scroll)
+            drawOverlay(scale: scroll.zoomScale)
             if scroll.zoomScale > scroll.minimumZoomScale * 1.05 { parent.onNeedFullSize() }
         }
 

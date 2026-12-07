@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import PhotoXOverlay
 import SwiftUI
 
 /// What UI tests read about the model, alongside the visible controls
@@ -18,6 +19,8 @@ struct TestSnapshot: Codable, Equatable {
     var unrated: Int?
     var viewerStem: String?
     var viewerZoomPercent: Int?
+    var viewerAFPoints: Int?
+    var viewerAFFrame: Bool?
     var lastViewed: String?
     /// Photos with changes not yet confirmed on disk.
     var unsaved: Int?
@@ -44,6 +47,9 @@ struct TestSnapshot: Codable, Equatable {
             if let viewer = model.viewer {
                 viewerStem = viewer.current.photo.stem
                 viewerZoomPercent = viewer.zoom > 0 ? Int((viewer.zoom * 100).rounded()) : nil
+                let af = viewer.current.metadata.flatMap(AFOverlay.init(metadata:))
+                viewerAFPoints = af?.points.count ?? 0
+                viewerAFFrame = af?.focusFrame != nil
             }
         }
     }

@@ -12,6 +12,8 @@ final class StartScreenTests: XCTestCase {
         var unrated: Int?
         var viewerStem: String?
         var viewerZoomPercent: Int?
+        var viewerAFPoints: Int?
+        var viewerAFFrame: Bool?
         var lastViewed: String?
         var unsaved: Int?
     }
@@ -130,6 +132,9 @@ final class StartScreenTests: XCTestCase {
         let position = app.staticTexts["viewer.position"].label
         let image = app.descendants(matching: .any)["viewer.image"]
         XCTAssertTrue(image.waitForExistence(timeout: 10))
+        let opened = try snapshot(app)
+        XCTAssertEqual(opened.viewerAFFrame, true, "the sample photo has a focus frame")
+        XCTAssertGreaterThan(opened.viewerAFPoints ?? 0, 0, "and focal-plane AF points")
         screenshot(app, "viewer")
 
         image.swipeLeft()

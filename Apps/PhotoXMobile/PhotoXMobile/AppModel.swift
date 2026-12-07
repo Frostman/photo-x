@@ -88,6 +88,8 @@ final class AppModel {
     var defaultRating = Rating(3)!
     var defaultLabel = ColorLabel.green
     var nextPhotoAfterRating = true
+    /// AF overlay in the viewer (a setting in step 9).
+    var showAFOverlay = true
     /// Bumped by every `open`, `cancel` and `close`; results of an older
     /// request are dropped.
     private var generation = 0

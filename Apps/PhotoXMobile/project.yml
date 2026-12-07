@@ -49,6 +49,7 @@ targets:
           - PhotoXSidecar
           - PhotoXIndexing
           - PhotoXImaging
+          - PhotoXOverlay
     info:
       path: PhotoXMobile/Info.plist
       properties:
