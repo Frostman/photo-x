@@ -614,6 +614,72 @@ vm-pull:
 vm-status:
     ./scripts/vm-remote.sh status
 
+# ── Mobile app (Apps/PhotoXMobile) + PhotoXKit (Packages/PhotoXKit) ──
+# The iPhone/iPad app, dev.frostman.PhotoX, built on the shared PhotoXKit
+# package. iOS simulators run locally and headless (not in the Tart VM,
+# which is for the Mac app). Only the dedicated "PhotoX …" simulators are
+# used; see scripts/mobile-sim.sh. Everything builds into build/mobile/.
+
+# Regenerate Apps/PhotoXMobile/PhotoXMobile.xcodeproj from its project.yml.
+mobile-gen:
+    cd Apps/PhotoXMobile && xcodegen generate --quiet
+
+# Log: build/mobile/build.log; prints any compiler warnings.
+# Compile the mobile app for the iOS simulator.
+mobile-build: mobile-gen
+    mkdir -p build/mobile
+    xcodebuild -project Apps/PhotoXMobile/PhotoXMobile.xcodeproj -scheme PhotoXMobile \
+        -configuration Debug -destination 'generic/platform=iOS Simulator' \
+        -derivedDataPath build/mobile/DerivedData build > build/mobile/build.log 2>&1 \
+        || { grep -E '(error|warning):' build/mobile/build.log | sort -u; exit 1; }
+    grep -E '^/.*warning:' build/mobile/build.log | sort -u || true
+
+# Devices: iPad Pro 11-inch (M5), iPad mini (A20 Pro), iPhone Duo,
+# iPhone 17 Pro Max.
+# Create any missing PhotoX simulators and list them.
+mobile-sims:
+    ./scripts/mobile-sim.sh create
+    ./scripts/mobile-sim.sh list
+
+# PhotoXKit tests on the iPhone 17 Pro Max simulator, app unit tests on
+# the same, then UI tests on all four. Logs and screenshots: build/mobile/.
+# All mobile tests on the PhotoX simulators.
+mobile-test: mobile-gen
+    ./scripts/mobile-sim.sh kit
+    ./scripts/mobile-sim.sh unit
+    ./scripts/mobile-sim.sh ui
+
+# filter: a test class or Class/testMethod in PhotoXMobileTests.
+# App unit tests on the iPhone 17 Pro Max simulator.
+mobile-unit filter="": mobile-gen
+    ./scripts/mobile-sim.sh unit {{quote(filter)}}
+
+# filter: a test class or Class/testMethod in PhotoXMobileUITests.
+# App UI tests on the four PhotoX simulators.
+mobile-ui filter="": mobile-gen
+    ./scripts/mobile-sim.sh ui {{quote(filter)}}
+
+# Runs on the host Mac with `swift test`; launches nothing.
+# Log: build/kit/test.log.
+# PhotoXKit unit tests on macOS.
+kit-test:
+    mkdir -p build/kit
+    swift test --package-path Packages/PhotoXKit --scratch-path build/kit/.build > build/kit/test.log 2>&1 \
+        || { grep -E "error:|✘" build/kit/test.log | head -40; exit 1; }
+    grep -E "Test run with|warning:" build/kit/test.log || true
+
+# Signs with the App Store Connect API key (cloud signing; Xcode caches a
+# development cert in the login keychain and profiles under ~/Library).
+# Clean committed tree only; internal TestFlight testing only; refuses an
+# archive that contains the Debug-only test hooks.
+# Log: build/mobile/testflight/. Needs the PhotoX: Photo Culling record.
+# Before installing a build, App Store Connect must have "Make this app
+# available" for Apple silicon Macs (and Vision Pro) off: the Mac's own
+# PhotoX uses the same bundle ID.
+# Archive the mobile app and upload it to TestFlight.
+mobile-testflight:
+    ./scripts/mobile-testflight.sh
+
 # ── Mobile probe (Probes/MobileProbe) ────────────────────────────────
 # Throwaway, read-only iPhone/iPad app that measures storage, decode,
 # memory and layout on real devices before the mobile port is designed.

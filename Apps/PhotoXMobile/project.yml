@@ -1,0 +1,135 @@
+# PhotoX for iPhone and iPad. Generated with `just mobile-gen`; the
+# .xcodeproj and Info.plist it writes are never committed.
+# Separate from the Mac project: `xcodegen` here never touches
+# ../../project.yml or PhotoX.xcodeproj.
+#
+# Shared code comes only from the PhotoXKit package (../../Packages); no
+# source files are borrowed from the Mac app.
+name: PhotoXMobile
+
+options:
+  bundleIdPrefix: dev.frostman
+  deploymentTarget:
+    iOS: "27.2"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+packages:
+  PhotoXKit:
+    path: ../../Packages/PhotoXKit
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "27.2"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    # iPhone and iPad only: no "Designed for iPad" Mac or Vision Pro
+    # destination and no Catalyst, so the Mac only ever has the real Mac app
+    # as dev.frostman.PhotoX. (App Store Connect's "available on Mac" switch
+    # is separate and set by the owner.)
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+    SUPPORTS_MACCATALYST: NO
+
+targets:
+  PhotoXMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: PhotoXMobile
+        excludes:
+          - "**/.DS_Store"
+    dependencies:
+      - package: PhotoXKit
+        products:
+          - PhotoXModel
+          - PhotoXFiles
+    info:
+      path: PhotoXMobile/Info.plist
+      properties:
+        CFBundleDisplayName: PhotoX
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        # Trackpad and mouse arrive as indirect events (real pinch and
+        # scroll, not simulated touches).
+        UIApplicationSupportsIndirectInputEvents: true
+        UIApplicationSceneManifest:
+          # One window in M1; several windows come in M2.
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
+        # `v0.<commit-count>.0-<sha9>`, shown on the start screen so a report
+        # or screenshot says exactly which build it came from.
+        GitDescribe: $(GIT_DESCRIBE)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoX
+        # Not "PhotoX": the product is PhotoXMobile.app so it can never be
+        # mistaken for the Mac app's PhotoX.app. The home screen shows
+        # CFBundleDisplayName.
+        PRODUCT_NAME: PhotoXMobile
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        # Placeholders; real values are passed as xcodebuild overrides
+        # (git-derived, as everywhere in this repo). Never edit by hand.
+        MARKETING_VERSION: "0.0.0"
+        CURRENT_PROJECT_VERSION: "0"
+        GIT_DESCRIBE: "0.0.0-dev"
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  PhotoXMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PhotoXMobileTests
+    dependencies:
+      - target: PhotoXMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoXMobileTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/PhotoXMobile.app/PhotoXMobile
+        BUNDLE_LOADER: $(TEST_HOST)
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  PhotoXMobileUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: PhotoXMobileUITests
+    dependencies:
+      - target: PhotoXMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoXMobileUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: PhotoXMobile
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+schemes:
+  PhotoXMobile:
+    build:
+      targets:
+        PhotoXMobile: all
+        PhotoXMobileTests: [test]
+        PhotoXMobileUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PhotoXMobileTests
+        - PhotoXMobileUITests
+    archive:
+      config: Release

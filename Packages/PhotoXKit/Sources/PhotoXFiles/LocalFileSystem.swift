@@ -1,0 +1,81 @@
+import Foundation
+import PhotoXModel
+
+/// The real file system, through POSIX calls. Callers hold the folder's
+/// security-scoped access while they use it.
+public struct LocalFileSystem: FileSystem {
+    /// Reads skip the file cache (`F_NOCACHE`, best effort) so a measurement
+    /// sees what a fresh card costs. Off by default: the app benefits from
+    /// the cache (a header read followed by a decode of the same file).
+    public var uncachedReads: Bool
+
+    public init(uncachedReads: Bool = false) {
+        self.uncachedReads = uncachedReads
+    }
+
+    public func names(in folder: URL) throws(FileSystemError) -> [String] {
+        // Names only, as the probe measured fastest on cards and shares; no
+        // per-file attribute lookups.
+        guard let dir = opendir(folder.path) else {
+            throw FileSystemError(.list, name: folder.lastPathComponent, code: errno)
+        }
+        defer { closedir(dir) }
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(dir) else {
+                if errno != 0 { throw FileSystemError(.list, name: folder.lastPathComponent, code: errno) }
+                return names
+            }
+            // Read the name in place: the record is only `d_reclen` bytes
+            // long, so copying the whole 1024-byte `d_name` could read past it.
+            let length = Int(entry.pointee.d_namlen)
+            let base = UnsafeRawPointer(entry) + MemoryLayout<dirent>.offset(of: \.d_name)!
+            let name = String(decoding: UnsafeRawBufferPointer(start: base, count: length), as: UTF8.self)
+            if name != ".", name != ".." { names.append(name) }
+        }
+    }
+
+    public func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+        var info = stat()
+        guard stat(file.path, &info) == 0 else {
+            throw FileSystemError(.attributes, name: file.lastPathComponent, code: errno)
+        }
+        let nanos = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
+        return FileFingerprint(name: file.lastPathComponent, size: Int64(info.st_size), modificationTimeNanos: nanos)
+    }
+
+    public func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        precondition(offset >= 0 && length >= 0, "negative offset or length")
+        let name = file.lastPathComponent
+        let fd = open(file.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw FileSystemError(.open, name: name, code: errno) }
+        defer { close(fd) }
+        // Best effort: some volumes refuse it, and reads are still correct.
+        if uncachedReads { _ = fcntl(fd, F_NOCACHE, 1) }
+
+        // Never allocate more than the file holds past `offset`.
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw FileSystemError(.read, name: name, code: errno) }
+        let available = max(0, Int64(info.st_size) - offset)
+        let length = Int(min(Int64(length), available))
+
+        var data = Data(count: length)
+        var done = 0
+        var failure: Int32?
+        data.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while done < length {
+                let n = pread(fd, base + done, length - done, off_t(offset) + off_t(done))
+                if n > 0 { done += n; continue }
+                if n == 0 { break }          // end of file
+                if errno == EINTR { continue }
+                failure = errno
+                break
+            }
+        }
+        if let failure { throw FileSystemError(.read, name: name, code: failure) }
+        if done < length { data.removeSubrange(done...) }
+        return data
+    }
+}
