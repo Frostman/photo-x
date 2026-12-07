@@ -164,7 +164,8 @@ public final class PendingScoresJournal {
     public func record(_ intent: SidecarIntent, at location: SidecarLocation, photo: PhotoCheck,
                        baseline: SidecarFields, now: Date = .now) throws(Failure) {
         let now = Self.saved(now)
-        var record = records[location]
+        // A record for another photo that had this name is replaced, never merged into.
+        var record = records[location].flatMap { $0.photo == photo ? $0 : nil }
             ?? PendingScore(location: location, photo: photo, intent: SidecarIntent(), baseline: baseline, updated: now)
         record.intent = record.intent.merged(with: intent)
         record.updated = now

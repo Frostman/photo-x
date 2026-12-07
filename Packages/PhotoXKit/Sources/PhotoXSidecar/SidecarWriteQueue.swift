@@ -48,6 +48,18 @@ public actor SidecarWriteQueue {
     public struct Event: Sendable, Equatable {
         public let location: SidecarLocation
         public let status: Status
+        /// The photo's changes not yet confirmed (empty when written).
+        public let pending: SidecarIntent
+        /// What the queue knows to be on disk for the photo.
+        public let baseline: SidecarFields
+    }
+
+    /// What `replayJournal` found and couldn't queue.
+    public struct ReplayLeftovers: Sendable, Equatable {
+        /// Another photo has the name now, or the photo is gone: never written.
+        public var differentPhoto: [PendingScore] = []
+        /// The photo's sidecar can't be read: kept until it can.
+        public var unreadableSidecar: [PendingScore] = []
     }
 
     /// The user's answer to a conflict or leftover.
@@ -56,6 +68,9 @@ public actor SidecarWriteQueue {
         case keepDisk(onDisk: SidecarFields)
         /// Write the pending changes over what's on disk now (`onDisk`).
         case writeMine(onDisk: SidecarFields)
+        /// Forget the pending changes; the photo keeps what the queue knows
+        /// to be on disk.
+        case discardChange
         /// Leftover: remove the temp file, then write the pending changes.
         case discardLeftover
         /// Leftover: queue what the interrupted write intended (merged under
@@ -145,18 +160,18 @@ public actor SidecarWriteQueue {
     public func resolve(_ location: SidecarLocation, _ resolution: Resolution) -> Bool {
         guard var state = photos[location], state.blocked != nil, !state.inFlight else { return false }
         switch resolution {
-        case .keepDisk(let onDisk):
+        case .keepDisk, .discardChange:
             // Forget the change in the journal first: a record left there
             // would be written again after a relaunch.
             do { try journal?.remove(location) } catch { return false }
             state.pending = SidecarIntent()
-            state.baseline = onDisk
+            if case .keepDisk(let onDisk) = resolution { state.baseline = onDisk }
             state.blocked = nil
             state.attempts = 0
             state.retryAt = nil
             state.mayHaveLanded = nil
             photos[location] = state
-            continuation.yield(Event(location: location, status: .written(onDisk)))
+            emit(location)
             forgetIfDone(location)
             updateAccess()
             return true
@@ -176,6 +191,73 @@ public actor SidecarWriteQueue {
         updateAccess()
         startIfIdle()
         return true
+    }
+
+    /// After a folder is opened: picks up the journal's unsaved changes for
+    /// it. `current` maps each photo's sidecar name to the photo now there
+    /// and its sidecar fields as just read (nil fields: unreadable, kept
+    /// for later). Changes the sidecar already holds are forgotten; the
+    /// rest are queued against the baseline they were made on, so the
+    /// writer's checks decide (written, or a conflict for the user).
+    /// Returns the records it couldn't queue (`ReplayLeftovers`).
+    @discardableResult
+    public func replayJournal(in folder: URL, on volume: VolumeIdentity,
+                              current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)]) -> ReplayLeftovers {
+        guard let journal else { return ReplayLeftovers() }
+        var left = ReplayLeftovers()
+        for record in journal.records(in: folder, on: volume) {
+            // Keyed by the caller's folder URL, which carries its access.
+            let location = SidecarLocation(folder: folder, volume: volume, sidecarName: record.location.sidecarName)
+            guard photos[location] == nil else { continue }   // already known this session
+            guard let now = current[record.location.sidecarName] else {
+                left.differentPhoto.append(record)
+                continue
+            }
+            guard let onDisk = now.onDisk else {
+                left.unreadableSidecar.append(record)
+                continue
+            }
+            switch record.replay(photo: now.photo, onDisk: onDisk) {
+            case .done:
+                try? journal.remove(record.location)
+            case .write, .changedElsewhere:
+                photos[location] = PhotoState(baseline: record.baseline, photo: record.photo, pending: record.intent)
+                if !order.contains(location) { order.append(location) }
+                emit(location)
+            case .differentPhoto:
+                left.differentPhoto.append(record)
+            }
+        }
+        updateAccess()
+        startIfIdle()
+        return left
+    }
+
+    /// Re-emits, on the event stream, every photo the queue knows in
+    /// `folder` on `volume`: settled ones as `.written` with what's on disk,
+    /// the rest with their status and pending changes. One ordered channel
+    /// for a screen opening on the folder: nothing it receives can be
+    /// overtaken by an older snapshot.
+    public func announce(in folder: URL, on volume: VolumeIdentity) {
+        for location in photos.keys where location.folder == folder && location.volume == volume {
+            emit(location)
+        }
+    }
+
+    /// Each unsettled photo in `folder` on `volume`: its status, pending
+    /// changes and known disk state (for a screen opening on it).
+    public func snapshot(in folder: URL, on volume: VolumeIdentity) -> [Event] {
+        photos.compactMap { location, state in
+            guard location.folder == folder, location.volume == volume,
+                  !state.pending.isEmpty || state.blocked != nil else { return nil }
+            return Event(location: location, status: Self.status(of: state), pending: state.pending, baseline: state.baseline)
+        }
+    }
+
+    /// Forgets journal records the user discarded (e.g. for a photo that
+    /// is no longer there).
+    public func discardJournalRecords(_ locations: [SidecarLocation]) throws(PendingScoresJournal.Failure) {
+        for location in locations where photos[location] == nil { try journal?.remove(location) }
     }
 
     /// Tries every failed photo again (call when the folder is back).
@@ -444,7 +526,8 @@ public actor SidecarWriteQueue {
 
     private func emit(_ location: SidecarLocation) {
         guard let state = photos[location] else { return }
-        continuation.yield(Event(location: location, status: Self.status(of: state)))
+        continuation.yield(Event(location: location, status: Self.status(of: state),
+                                 pending: state.pending, baseline: state.baseline))
     }
 
     /// Drops a settled photo from the work order (its baseline stays known).

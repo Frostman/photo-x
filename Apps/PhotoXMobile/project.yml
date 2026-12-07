@@ -45,6 +45,10 @@ targets:
         products:
           - PhotoXModel
           - PhotoXFiles
+          - PhotoXMetadata
+          - PhotoXSidecar
+          - PhotoXIndexing
+          - PhotoXImaging
     info:
       path: PhotoXMobile/Info.plist
       properties:

@@ -7,16 +7,44 @@ import SwiftUI
 /// element `test.snapshot`, as JSON. Grows with the app: shoot, index,
 /// current photo, scores, pending writes.
 struct TestSnapshot: Codable, Equatable {
-    var folderState: String
+    var screen: String
     var folderName: String?
-    var fileCount: Int?
+    var message: String?
+    var done: Int?
+    var total: Int?
+    var photoCount: Int?
+    var rated: Int?
+    var rejected: Int?
+    var unrated: Int?
+    var viewerStem: String?
+    var viewerZoomPercent: Int?
+    var lastViewed: String?
+    /// Photos with changes not yet confirmed on disk.
+    var unsaved: Int?
 
     @MainActor init(_ model: AppModel) {
-        switch model.folder {
-        case .none: folderState = "none"
-        case .listing(let name): folderState = "listing"; folderName = name
-        case .listed(let name, let count): folderState = "listed"; folderName = name; fileCount = count
-        case .failed(let name, _): folderState = "failed"; folderName = name
+        switch model.screen {
+        case .start(let message):
+            screen = "start"
+            self.message = message
+        case .indexing(let state):
+            screen = "indexing"
+            folderName = state.folderName
+            done = state.done
+            total = state.total
+        case .shoot(let shoot):
+            screen = "shoot"
+            folderName = shoot.folderName
+            photoCount = shoot.index.photos.count
+            rated = shoot.rated
+            rejected = shoot.rejected
+            unrated = shoot.unrated
+            lastViewed = model.lastViewed
+            unsaved = shoot.problems + shoot.statuses.values.count { if case .pending = $0 { return true }; return false }
+            if let viewer = model.viewer {
+                viewerStem = viewer.current.photo.stem
+                viewerZoomPercent = viewer.zoom > 0 ? Int((viewer.zoom * 100).rounded()) : nil
+            }
         }
     }
 

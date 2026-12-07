@@ -1,52 +1,453 @@
 import Foundation
 import Observation
 import PhotoXFiles
+import PhotoXIndexing
+import PhotoXModel
+import PhotoXSidecar
+import UIKit
+import Synchronization
 
-/// App-wide state. For now: the folder the user opened and what its listing
-/// found. The shoot, index and write queue replace this in later steps.
+/// App-wide state: which screen shows, the folder being indexed, and the
+/// open shoot. One window in M1.
 @MainActor @Observable
 final class AppModel {
-    enum FolderState: Equatable {
-        case none
-        case listing(name: String)
-        case listed(name: String, fileCount: Int)
-        case failed(name: String, message: String)
+    struct Indexing: Equatable {
+        var folderName: String
+        var location: FolderLocation
+        var listing = true
+        var done = 0
+        var total = 0
+        var secondsLeft: Double?
+        var photosPerSecond: Double?
     }
 
-    private(set) var folder: FolderState = .none
+    struct Shoot: Equatable {
+        var folder: URL
+        var folderName: String
+        var location: FolderLocation
+        var index: ShootIndex
+        /// The volume writes must land on; nil: this location can't be written.
+        var volume: VolumeIdentity?
+        /// Scores as shown, by photo ID: from indexing, then each change.
+        var scores: [String: Score] = [:]
+        /// Write status of photos with unsaved changes.
+        var statuses: [String: SidecarWriteQueue.Status] = [:]
+        /// Each unsettled photo's changes not yet on disk.
+        var pending: [String: SidecarIntent] = [:]
+        /// Unsaved changes from an earlier session for photos that are gone
+        /// or changed (another photo has the name): never written; the user
+        /// discards them.
+        var strayChanges: [PendingScore] = []
+        /// Unsaved changes from an earlier session waiting for a sidecar
+        /// that can't be read.
+        var waitingForUnreadable: [PendingScore] = []
+
+        func score(_ id: String) -> Score {
+            scores[id] ?? index.photos.first { $0.id == id }?.score ?? .none
+        }
+
+        /// Counts as shown: from indexing, with every change since.
+        var liveScores: [Score] { index.photos.map { scores[$0.id] ?? $0.score } }
+        var rated: Int { liveScores.count { $0.rating != .unrated } }
+        var rejected: Int { liveScores.count { $0.isRejected } }
+        var unrated: Int { liveScores.count { $0.isUnrated } }
+
+        /// Photos whose changes aren't on disk and need attention.
+        var problems: Int {
+            statuses.values.count {
+                if case .pending = $0 { return false }
+                return true
+            } + strayChanges.count + waitingForUnreadable.count
+        }
+
+        func photo(_ id: String) -> IndexedPhoto? { index.photos.first { $0.id == id } }
+    }
+
+    enum Screen: Equatable {
+        /// The start screen, with a message when opening a folder failed.
+        case start(message: String?)
+        case indexing(Indexing)
+        case shoot(Shoot)
+    }
+
+    private(set) var screen: Screen = .start(message: nil)
+    /// The photo last opened from the grid, outlined when you come back.
+    var lastViewed: String?
+    /// The open viewer, over the grid.
+    private(set) var viewer: ViewerModel?
+    /// Grid column counts the user pinched to, by window width and orientation.
+    private var columnCounts: [String: Int]
+    private let defaults: UserDefaults
     private let fileSystem: any FileSystem
-    /// Bumped by every `open` and `close`; a listing that finishes after a
-    /// newer request is dropped.
+    private let writeFS: any SidecarFileSystem
+    let queue: SidecarWriteQueue
+    /// Set when the journal of unsaved scores can't be opened: then nothing
+    /// is scored (a change must be saved on the device before it's written).
+    private(set) var scoringUnavailable: String?
+    /// Star and Label tap values (pins change them in the value list).
+    var defaultRating = Rating(3)!
+    var defaultLabel = ColorLabel.green
+    var nextPhotoAfterRating = true
+    /// Bumped by every `open`, `cancel` and `close`; results of an older
+    /// request are dropped.
     private var generation = 0
+    /// The indexing run, so Cancel can stop it.
+    private var running: Task<Result<ShootIndex, any Error>, Never>?
+    /// The folder whose security-scoped access the app holds (while
+    /// indexing and while its shoot is open).
+    private var accessed: URL?
 
-    init(fileSystem: any FileSystem = LocalFileSystem()) {
+    init(fileSystem: any FileSystem = LocalFileSystem(), writeFS: any SidecarFileSystem = LocalFileSystem(),
+         journalURL: URL = AppModel.defaultJournalURL, defaults: UserDefaults = .standard) {
         self.fileSystem = fileSystem
-    }
-
-    /// Lists `url` (from the folder picker, or a test fixture). Holds the
-    /// folder's security-scoped access only while listing.
-    func open(_ url: URL) async {
-        let name = url.lastPathComponent
-        generation += 1
-        let mine = generation
-        folder = .listing(name: name)
-        let fs = fileSystem
-        let result = await Task.detached(priority: .userInitiated) { () -> Result<[String], FileSystemError> in
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            return Result { () throws(FileSystemError) in try fs.names(in: url) }
-        }.value
-        guard mine == generation else { return }
-        switch result {
-        case .success(let names):
-            folder = .listed(name: name, fileCount: names.filter { !$0.hasPrefix(".") }.count)
-        case .failure(let error):
-            folder = .failed(name: name, message: error.description)
+        self.writeFS = writeFS
+        self.defaults = defaults
+        columnCounts = defaults.dictionary(forKey: "grid.columns") as? [String: Int] ?? [:]
+        var journal: PendingScoresJournal?
+        do {
+            journal = try PendingScoresJournal(url: journalURL)
+        } catch {
+            scoringUnavailable = "Scores can’t be saved on this device right now (\(error)). Rating is off."
+        }
+        queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(), journal: journal)
+        let events = queue.events
+        Task { [weak self] in
+            for await event in events { self?.handle(event) }
         }
     }
 
-    func close() {
+    static var defaultJournalURL: URL {
+        URL.applicationSupportDirectory.appending(path: "PhotoX/pending-scores.log")
+    }
+
+    func gridColumns(for key: String) -> Int {
+        columnCounts[key] ?? GridColumns.defaultCount(forKey: key)
+    }
+
+    func setGridColumns(_ count: Int, for key: String) {
+        columnCounts[key] = min(max(count, GridColumns.range.lowerBound), GridColumns.range.upperBound)
+        defaults.set(columnCounts, forKey: "grid.columns")
+    }
+
+    /// Indexes `url` (from the folder picker, or a test fixture) and opens
+    /// its shoot. Returns when indexing ends, is cancelled or is replaced.
+    func open(_ url: URL) async {
+        stop()
         generation += 1
-        folder = .none
+        let mine = generation
+        if url.startAccessingSecurityScopedResource() { accessed = url }
+        let name = url.lastPathComponent
+        let location = FolderLocation.of(url)
+        screen = .indexing(Indexing(folderName: name, location: location))
+        let fs = fileSystem
+        let start = ProcessInfo.processInfo.systemUptime
+        let reporter = ProgressThrottle { [weak self] progress in
+            Task { @MainActor in self?.update(progress, generation: mine, since: start) }
+        }
+        let task = Task.detached(priority: .userInitiated) { () -> Result<ShootIndex, any Error> in
+            do {
+                return .success(try await Indexer.index(url, using: fs, progress: { reporter.report($0) }))
+            } catch {
+                return .failure(error)
+            }
+        }
+        running = task
+        let result = await task.value
+        guard mine == generation else { return }
+        running = nil
+        switch result {
+        case .success(let index):
+            let volume = try? writeFS.volumeIdentity(of: url)
+            // On screen first, so the queue's events for it land.
+            screen = .shoot(Shoot(folder: url, folderName: name, location: location, index: index, volume: volume))
+            guard let volume else { return }
+            // Unsaved changes from an earlier session.
+            var current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)] = [:]
+            for photo in index.photos {
+                current[photo.photo.sidecarName] = (Self.check(photo), photo.sidecar.fields)
+            }
+            let left = await queue.replayJournal(in: url, on: volume, current: current)
+            guard mine == generation, case .shoot(var shoot) = screen else { return }
+            shoot.strayChanges = left.differentPhoto
+            shoot.waitingForUnreadable = left.unreadableSidecar
+            screen = .shoot(shoot)
+            // Then every photo the queue knows here (this session's writes
+            // too, settled or not), through the ordered event stream.
+            await queue.announce(in: url, on: volume)
+        case .failure(let error):
+            releaseAccess()
+            screen = .start(message: Self.message(for: error, folderName: name, location: location))
+        }
+    }
+
+    /// Opens the viewer at `id`.
+    func openViewer(at id: String, screenPixels: Int) {
+        guard case .shoot(let shoot) = screen else { return }
+        lastViewed = id
+        viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, startAt: id, fs: fileSystem,
+                             screenPixels: screenPixels)
+    }
+
+    /// Back to the grid, outlining the photo shown last.
+    func closeViewer(at id: String) {
+        lastViewed = id
+        viewer = nil
+    }
+
+    /// Cancel during indexing: stops it, drops what was read, releases the
+    /// folder and returns to the start screen. Nothing is written.
+    func cancel() {
+        stop()
+        generation += 1
+        lastViewed = nil
+        viewer = nil
+        screen = .start(message: nil)
+    }
+
+    /// Closes the open shoot.
+    func close() {
+        cancel()
+    }
+
+    private func stop() {
+        running?.cancel()
+        running = nil
+        releaseAccess()
+    }
+
+    private func releaseAccess() {
+        accessed?.stopAccessingSecurityScopedResource()
+        accessed = nil
+    }
+
+    private func update(_ progress: IndexProgress, generation mine: Int, since start: Double) {
+        guard mine == generation, case .indexing(var state) = screen else { return }
+        state.listing = false
+        state.done = progress.done
+        state.total = progress.total
+        state.secondsLeft = progress.secondsLeft
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        state.photosPerSecond = elapsed >= 1 && progress.done > 0 ? Double(progress.done) / elapsed : nil
+        screen = .indexing(state)
+    }
+
+    // MARK: Scoring
+
+    /// Why `id` can't be scored now, or nil.
+    func scoringBlocked(_ id: String) -> String? {
+        if let scoringUnavailable { return scoringUnavailable }
+        guard case .shoot(let shoot) = screen else { return "No shoot open." }
+        guard shoot.volume != nil else { return "This location can’t be written to." }
+        guard let photo = shoot.index.photos.first(where: { $0.id == id }) else { return "Unknown photo." }
+        if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
+        return nil
+    }
+
+    /// Applies `action` to the photo `id`: shown at once, saved on the
+    /// device, then written by the queue. Returns false (nothing changed)
+    /// when it can't be saved or scoring is blocked.
+    @discardableResult
+    func score(_ action: ScoreAction, photo id: String) async -> Bool {
+        // One at a time, each from the score the previous one left, so
+        // quick presses never compute from a stale score.
+        let previous = scoringTail
+        let task = Task { @MainActor in
+            _ = await previous?.value
+            return await self.scoreNow(action, photo: id)
+        }
+        scoringTail = task
+        return await task.value
+    }
+
+    private var scoringTail: Task<Bool, Never>?
+
+    private func scoreNow(_ action: ScoreAction, photo id: String) async -> Bool {
+        if let reason = scoringBlocked(id) {
+            lastError = reason
+            return false
+        }
+        guard case .shoot(let shoot) = screen, let volume = shoot.volume,
+              let photo = shoot.index.photos.first(where: { $0.id == id }), let onDisk = photo.sidecar.fields else { return false }
+        let before = shoot.score(id)
+        let after = before.applying(action)
+        guard after != before else { return true }
+        var intent = SidecarIntent()
+        let (b, a) = (SidecarFields(before), SidecarFields(after))
+        if a.rating != b.rating { intent.rating = .some(a.rating) }
+        if a.label != b.label { intent.label = .some(a.label) }
+        let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
+        let check = Self.check(photo)
+        do {
+            try await queue.enqueue(intent, at: location, shownOnDisk: onDisk, photo: check)
+        } catch {
+            lastError = "Couldn’t save the change on this device: \(error)"
+            return false
+        }
+        guard case .shoot(var current) = screen, current.folder == shoot.folder else { return true }
+        current.scores[id] = after
+        // A new change for this name replaced any stray one in the journal.
+        current.strayChanges.removeAll { $0.location.sidecarName == location.sidecarName }
+        screen = .shoot(current)
+        return true
+    }
+
+    /// What identifies a photo for the journal: capture time and main file size.
+    static func check(_ photo: IndexedPhoto) -> PhotoCheck {
+        let main = photo.photo.raw ?? photo.photo.compressed
+        return PhotoCheck(captureTime: photo.metadata?.captureTime, imageSize: main?.fingerprint.size ?? 0)
+    }
+
+    static func photoID(_ location: SidecarLocation) -> String {
+        String(location.sidecarName.dropLast(4)).lowercased()
+    }
+
+    /// The last scoring error to show (cleared when shown).
+    var lastError: String?
+
+    func currentScore(_ id: String) -> Score {
+        guard case .shoot(let shoot) = screen else { return .none }
+        return shoot.score(id)
+    }
+
+    func status(_ id: String) -> SidecarWriteQueue.Status? {
+        guard case .shoot(let shoot) = screen else { return nil }
+        return shoot.statuses[id]
+    }
+
+    /// The photo has a change that failed, conflicts or waits for a decision.
+    func photoNeedsAttention(_ id: String) -> Bool {
+        switch status(id) {
+        case nil, .pending?, .written?: false
+        default: true
+        }
+    }
+
+    func retryUnsaved() {
+        Task { await queue.retryWaiting() }
+    }
+
+    func resolve(_ id: String, _ resolution: SidecarWriteQueue.Resolution) {
+        guard case .shoot(let shoot) = screen, let volume = shoot.volume, let photo = shoot.photo(id) else { return }
+        let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
+        Task {
+            if !(await queue.resolve(location, resolution)) {
+                lastError = "That choice couldn’t be applied right now (the photo is being saved, or the change couldn’t be removed from this device). Try again in a moment."
+            }
+        }
+    }
+
+    /// Forgets unsaved changes for photos that are no longer here.
+    func discardStrayChanges() {
+        guard case .shoot(let shoot) = screen else { return }
+        let locations = shoot.strayChanges.map(\.location)
+        Task {
+            do {
+                try await queue.discardJournalRecords(locations)
+                if case .shoot(let current) = screen, current.folder == shoot.folder {
+                    var updated = current
+                    updated.strayChanges = []
+                    screen = .shoot(updated)
+                }
+            } catch {
+                lastError = "Couldn’t remove them from this device: \(error)"
+            }
+        }
+    }
+
+    private func handle(_ event: SidecarWriteQueue.Event) {
+        guard case .shoot(var shoot) = screen, event.location.folder == shoot.folder,
+              event.location.volume == shoot.volume else { return }
+        Self.apply(event, to: &shoot)
+        screen = .shoot(shoot)
+    }
+
+    /// The shown score is the photo's pending changes over what the queue
+    /// knows to be on disk.
+    static func apply(_ event: SidecarWriteQueue.Event, to shoot: inout Shoot) {
+        let id = photoID(event.location)
+        shoot.scores[id] = event.pending.applied(to: event.baseline).score
+        if case .written = event.status {
+            shoot.statuses[id] = nil
+            shoot.pending[id] = nil
+        } else {
+            shoot.statuses[id] = event.status
+            shoot.pending[id] = event.pending
+        }
+    }
+
+    static func message(for error: any Error, folderName: String, location: FolderLocation) -> String {
+        switch error {
+        case IndexError.noPhotos:
+            if location.kind == .networkShare {
+                return "No photos found in \(folderName). On a NAS this usually means the share needs file IDs: set “fruit:zero_file_id = no” in the server’s SMB settings."
+            }
+            return "No photos found in \(folderName)."
+        case IndexError.cannotList(let e):
+            return "Couldn’t open \(folderName): \(String(cString: strerror(e.code)))."
+        default:
+            return "Couldn’t open \(folderName)."
+        }
+    }
+}
+
+/// Passes on at most ~10 progress updates a second, plus the first and last.
+final class ProgressThrottle: Sendable {
+    private let send: @Sendable (IndexProgress) -> Void
+    private let last = Mutex<Double>(0)
+
+    init(_ send: @escaping @Sendable (IndexProgress) -> Void) { self.send = send }
+
+    func report(_ progress: IndexProgress) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let due = last.withLock { last -> Bool in
+            guard progress.done == 0 || progress.done == progress.total || now - last >= 0.1 else { return false }
+            last = now
+            return true
+        }
+        if due { send(progress) }
+    }
+}
+
+
+/// Folder access and background time for the write queue.
+final class AppQueueHost: SidecarQueueHost {
+    private struct State {
+        var task = UIBackgroundTaskIdentifier.invalid
+        /// Folders whose access `startAccessingSecurityScopedResource` granted.
+        var started: Set<URL> = []
+    }
+
+    private let state = Mutex(State())
+
+    func beginAccess(to folder: URL) {
+        if folder.startAccessingSecurityScopedResource() {
+            state.withLock { _ = $0.started.insert(folder) }
+        }
+    }
+
+    func endAccess(to folder: URL) {
+        let started = state.withLock { $0.started.remove(folder) != nil }
+        if started { folder.stopAccessingSecurityScopedResource() }
+    }
+
+    func beginBackgroundWork() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let id = UIApplication.shared.beginBackgroundTask(withName: "Saving scores") { [weak self] in
+                // Called on the main thread: end the task before returning.
+                MainActor.assumeIsolated { self?.end() }
+            }
+            let previous = self.state.withLock { s in let was = s.task; s.task = id; return was }
+            if previous != .invalid { UIApplication.shared.endBackgroundTask(previous) }
+        }
+    }
+
+    func endBackgroundWork() {
+        Task { @MainActor in self.end() }
+    }
+
+    @MainActor private func end() {
+        let id = state.withLock { s in let was = s.task; s.task = .invalid; return was }
+        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
     }
 }

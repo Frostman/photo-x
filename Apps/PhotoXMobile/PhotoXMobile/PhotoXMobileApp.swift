@@ -2,11 +2,15 @@ import SwiftUI
 
 @main
 struct PhotoXMobileApp: App {
+    #if DEBUG
+    @State private var model = AppModel(fileSystem: TestLaunch.fileSystem)
+    #else
     @State private var model = AppModel()
+    #endif
 
     var body: some Scene {
         WindowGroup {
-            StartView()
+            RootView()
                 #if DEBUG
                 .overlay(alignment: .topLeading) { TestSnapshotView() }
                 .task { await TestLaunch.apply(to: model) }

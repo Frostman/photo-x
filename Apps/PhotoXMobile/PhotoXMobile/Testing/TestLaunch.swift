@@ -1,5 +1,7 @@
 #if DEBUG
 import Foundation
+import PhotoXFiles
+import PhotoXModel
 
 /// Launch arguments for UI tests (Debug builds only; Release and TestFlight
 /// builds don't contain this file's code).
@@ -9,6 +11,8 @@ import Foundation
 ///   photos in the app's own temp folder and open it without the picker.
 /// - `-PhotoXFixture <absolute path>`: open that folder without the picker
 ///   (read-only, e.g. `sample/` from the host).
+/// - `-PhotoXSlowReads <ms>`: every file read waits that long first, so UI
+///   tests can see and cancel the indexing screen.
 enum TestLaunch {
     enum Fixture: Equatable {
         case synthetic(count: Int)
@@ -18,6 +22,7 @@ enum TestLaunch {
     struct Options: Equatable {
         var uiTest = false
         var fixture: Fixture?
+        var slowReadsMs: Int?
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -28,6 +33,8 @@ enum TestLaunch {
             switch arguments[i] {
             case "-PhotoXUITest":
                 options.uiTest = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXSlowReads":
+                if let value, let ms = Int(value), (1 ... 5_000).contains(ms) { options.slowReadsMs = ms }
             case "-PhotoXFixture":
                 if let value {
                     if value.hasPrefix("synthetic:"), let n = Int(value.dropFirst("synthetic:".count)), (0 ... 100_000).contains(n) {
@@ -45,6 +52,12 @@ enum TestLaunch {
     }
 
     static let current = parse(ProcessInfo.processInfo.arguments)
+
+    /// The file system the app uses: the real one, slowed down on request.
+    static var fileSystem: any FileSystem {
+        guard let ms = current.slowReadsMs else { return LocalFileSystem() }
+        return SlowFileSystem(delay: .milliseconds(ms))
+    }
 
     @MainActor
     static func apply(to model: AppModel) async {
@@ -77,6 +90,18 @@ enum TestLaunch {
             }
         }
         return dir
+    }
+}
+/// `LocalFileSystem` with a delay before every read.
+struct SlowFileSystem: FileSystem {
+    let base = LocalFileSystem()
+    let delay: Duration
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        let (s, a) = delay.components
+        Thread.sleep(forTimeInterval: Double(s) + Double(a) / 1e18)
+        return try base.read(file, offset: offset, length: length)
     }
 }
 #endif

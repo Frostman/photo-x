@@ -6,9 +6,14 @@ final class StartScreenTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     private struct Snapshot: Decodable {
-        var folderState: String
+        var screen: String
         var folderName: String?
-        var fileCount: Int?
+        var photoCount: Int?
+        var unrated: Int?
+        var viewerStem: String?
+        var viewerZoomPercent: Int?
+        var lastViewed: String?
+        var unsaved: Int?
     }
 
     @MainActor
@@ -20,29 +25,53 @@ final class StartScreenTests: XCTestCase {
     }
 
     @MainActor
-    func testFixtureFolderOpensWithoutPicker() throws {
+    private func screenshot(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.name
+        shot.name = "\(name)-\(device)"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
+    func testFixtureFolderIndexesIntoAShoot() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:12"]
         app.launch()
 
-        let folder = app.staticTexts["start.folder"]
-        XCTAssertTrue(folder.waitForExistence(timeout: 10), "folder status missing")
-        let listed = NSPredicate(format: "label CONTAINS %@", "24 files")
-        expectation(for: listed, evaluatedWith: folder)
-        waitForExpectations(timeout: 10)
+        let stats = app.descendants(matching: .any)["shoot.stats"]
+        XCTAssertTrue(stats.waitForExistence(timeout: 20), "shoot never opened")
+        XCTAssertTrue(stats.label.contains("12 photos"), stats.label)
+        XCTAssertTrue(stats.label.contains("12 unrated"), stats.label)
+        XCTAssertTrue(app.descendants(matching: .any)["grid.tile.DSC00001"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["location.chip"].exists)
 
         let s = try snapshot(app)
-        XCTAssertEqual(s.folderState, "listed")
+        XCTAssertEqual(s.screen, "shoot")
         XCTAssertEqual(s.folderName, "PhotoXFixture-synthetic")
-        XCTAssertEqual(s.fileCount, 24)
+        XCTAssertEqual(s.photoCount, 12)
+        XCTAssertEqual(s.unrated, 12)
+        screenshot(app, "shoot")
 
-        XCTAssertTrue(app.buttons["start.openFolder"].isHittable)
-        XCTAssertTrue(app.staticTexts["start.version"].exists)
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.name
-        shot.name = "start-\(device)"
-        shot.lifetime = .keepAlways
-        add(shot)
+        app.buttons["shoot.close"].tap()
+        XCTAssertTrue(app.buttons["start.openFolder"].waitForExistence(timeout: 5))
+        XCTAssertEqual(try snapshot(app).screen, "start")
+    }
+
+    @MainActor
+    func testCancelDuringIndexingReturnsToStart() throws {
+        let app = XCUIApplication()
+        // 200 photos, each read slowed to 100 ms: several seconds of indexing.
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:200", "-PhotoXSlowReads", "100"]
+        app.launch()
+        let cancel = app.buttons["indexing.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 20), "indexing screen never showed")
+        XCTAssertTrue(app.descendants(matching: .any)["indexing.count"].exists)
+        screenshot(app, "indexing")
+        cancel.tap()
+        XCTAssertTrue(app.buttons["start.openFolder"].waitForExistence(timeout: 10))
+        XCTAssertEqual(try snapshot(app).screen, "start")
+        XCTAssertFalse(app.descendants(matching: .any)["shoot.stats"].exists)
     }
 
     @MainActor
@@ -51,7 +80,114 @@ final class StartScreenTests: XCTestCase {
         app.launchArguments = ["-PhotoXUITest", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["start.openFolder"].waitForExistence(timeout: 10))
-        XCTAssertEqual(try snapshot(app).folderState, "none")
-        XCTAssertFalse(app.staticTexts["start.folder"].exists)
+        XCTAssertEqual(try snapshot(app).screen, "start")
+        XCTAssertTrue(app.staticTexts["start.version"].exists)
+        screenshot(app, "start")
+    }
+
+    /// The repo's local sample shoot (read-only), opened from the host.
+    @MainActor
+    func testSampleShootGrid() throws {
+        let sample = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "sample")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot")
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", sample.path]
+        app.launch()
+        let stats = app.descendants(matching: .any)["shoot.stats"]
+        XCTAssertTrue(stats.waitForExistence(timeout: 30), "shoot never opened")
+        let s = try snapshot(app)
+        XCTAssertEqual(s.screen, "shoot")
+        XCTAssertGreaterThanOrEqual(s.photoCount ?? 0, 60)
+        XCTAssertTrue(stats.label.contains("\(s.photoCount ?? 0) photos"), stats.label)
+        XCTAssertTrue(stats.label.contains("rejected"), stats.label)
+        XCTAssertTrue(app.descendants(matching: .any)["grid.tile.DSC04176"].waitForExistence(timeout: 5))
+        screenshot(app, "grid-sample")
+    }
+
+    @MainActor
+    func testViewerOpensSwipesZoomsAndReturns() throws {
+        let sample = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "sample")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot")
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", sample.path]
+        app.launch()
+        let tile = app.descendants(matching: .any)["grid.tile.DSC04176"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 30))
+        tile.tap()
+
+        let info = app.staticTexts["viewer.info"]
+        XCTAssertTrue(info.waitForExistence(timeout: 10))
+        XCTAssertTrue(info.label.hasPrefix("DSC04176 · HIF"), info.label)
+        // Shutter · aperture · ISO, in the camera's format (no real values in the repo).
+        let exposure = app.staticTexts["viewer.exposure"].label
+        XCTAssertNotNil(exposure.range(of: #"^1/\d+ · f/[\d.]+ · ISO \d+$"#, options: .regularExpression), exposure)
+        let position = app.staticTexts["viewer.position"].label
+        let image = app.descendants(matching: .any)["viewer.image"]
+        XCTAssertTrue(image.waitForExistence(timeout: 10))
+        screenshot(app, "viewer")
+
+        image.swipeLeft()
+        let moved = NSPredicate(format: "label != %@", position)
+        expectation(for: moved, evaluatedWith: app.staticTexts["viewer.position"])
+        waitForExpectations(timeout: 5)
+        let stem = try XCTUnwrap(try snapshot(app).viewerStem)
+        XCTAssertNotEqual(stem, "DSC04176")
+
+        app.descendants(matching: .any)["viewer.image"].doubleTap()
+        let zoomed = NSPredicate(format: "label CONTAINS %@", "· 100%")
+        expectation(for: zoomed, evaluatedWith: app.staticTexts["viewer.info"])
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(try snapshot(app).viewerZoomPercent, 100)
+        screenshot(app, "viewer-100")
+
+        app.buttons["viewer.close"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["shoot.stats"].waitForExistence(timeout: 5))
+        XCTAssertEqual(try snapshot(app).lastViewed, stem.lowercased())
+    }
+
+    /// Scoring writes sidecars, so this uses the app's own synthetic folder.
+    @MainActor
+    func testScoringInTheViewer() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:3"]
+        app.launch()
+        let tile = app.descendants(matching: .any)["grid.tile.DSC00001"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 20))
+        tile.tap()
+
+        let star = app.descendants(matching: .any)["rating.star"]
+        XCTAssertTrue(star.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.descendants(matching: .any)["score.pill"].label, "unrated")
+        star.tap()
+        // Next photo after rating.
+        let moved = NSPredicate(format: "label BEGINSWITH %@", "DSC00002")
+        expectation(for: moved, evaluatedWith: app.staticTexts["viewer.info"])
+        waitForExpectations(timeout: 5)
+        app.descendants(matching: .any)["rating.reject"].tap()
+        let movedAgain = NSPredicate(format: "label BEGINSWITH %@", "DSC00003")
+        expectation(for: movedAgain, evaluatedWith: app.staticTexts["viewer.info"])
+        waitForExpectations(timeout: 5)
+        app.descendants(matching: .any)["rating.label"].tap()
+        let labelled = NSPredicate(format: "label CONTAINS %@", "Green")
+        expectation(for: labelled, evaluatedWith: app.descendants(matching: .any)["score.pill"])
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(app.staticTexts["viewer.info"].label.hasPrefix("DSC00003"), "a label tap doesn't move on")
+        screenshot(app, "viewer-scored")
+
+        app.buttons["viewer.close"].tap()
+        let stats = app.descendants(matching: .any)["shoot.stats"]
+        XCTAssertTrue(stats.waitForExistence(timeout: 5))
+        let saved = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "1 rated", "1 rejected")
+        expectation(for: saved, evaluatedWith: stats)
+        waitForExpectations(timeout: 5)
+        for _ in 0 ..< 50 where (try snapshot(app).unsaved ?? 0) > 0 { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertEqual(try snapshot(app).unsaved, 0, "everything written")
+        XCTAssertFalse(app.descendants(matching: .any)["banner.unsaved"].exists)
     }
 }

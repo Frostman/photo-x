@@ -1,0 +1,589 @@
+import Observation
+import PhotoXFiles
+import PhotoXImaging
+import PhotoXIndexing
+import PhotoXModel
+import PhotoXSidecar
+import SwiftUI
+import UIKit
+
+/// The viewer's state: which photo shows and its decoded images. Decodes
+/// run off the main actor; only the newest request for a photo lands.
+@MainActor @Observable
+final class ViewerModel {
+    let folder: URL
+    let photos: [IndexedPhoto]
+    private(set) var index: Int
+    /// Screen-size image of the current photo, then full size once zoomed in.
+    private(set) var image: CGImage?
+    private(set) var fullSize = false
+    private(set) var problem: String?
+    /// Zoom as a share of 100% (1 = one photo pixel per screen pixel).
+    var zoom: Double = 0
+
+    private let fs: any FileSystem
+    private let cache: ImageCache
+    private let screenPixels: Int
+    private var loading: Set<ImageCache.Key> = []
+
+    init(folder: URL, photos: [IndexedPhoto], startAt id: String, fs: any FileSystem, screenPixels: Int) {
+        self.folder = folder
+        self.photos = photos
+        self.fs = fs
+        self.screenPixels = screenPixels
+        index = photos.firstIndex { $0.id == id } ?? 0
+        // About 4 screen-size images plus one full size, at 4 bytes a pixel.
+        cache = ImageCache(limitBytes: 4 * screenPixels * screenPixels * 3 + 260_000_000)
+        show()
+    }
+
+    var current: IndexedPhoto { photos[index] }
+
+    /// The photo's full width in pixels, upright (0 when unknown).
+    var photoWidth: CGFloat {
+        guard let size = current.metadata?.pixelSize else { return 0 }
+        switch current.metadata?.displayOrientation ?? .up {
+        case .left, .right, .leftMirrored, .rightMirrored: return CGFloat(size.height)
+        default: return CGFloat(size.width)
+        }
+    }
+
+    func go(by step: Int) {
+        let next = index + step
+        guard photos.indices.contains(next) else { return }
+        index = next
+        show()
+    }
+
+    /// Asks for the full-size image of the current photo (zoomed past fit).
+    func needFullSize() {
+        guard !fullSize else { return }
+        load(current, fullSize: true)
+    }
+
+    private func show() {
+        let photo = current
+        fullSize = false
+        problem = nil
+        image = cache.image(.init(photoID: photo.id, fullSize: false))
+        if image == nil { load(photo, fullSize: false) }
+        // Neighbours at screen size; nothing else is kept.
+        var keep: Set<ImageCache.Key> = [.init(photoID: photo.id, fullSize: false), .init(photoID: photo.id, fullSize: true)]
+        for n in [index - 1, index + 1] where photos.indices.contains(n) {
+            keep.insert(.init(photoID: photos[n].id, fullSize: false))
+            if cache.image(.init(photoID: photos[n].id, fullSize: false)) == nil { load(photos[n], fullSize: false) }
+        }
+        cache.retain(only: keep)
+    }
+
+    private func load(_ photo: IndexedPhoto, fullSize: Bool) {
+        let key = ImageCache.Key(photoID: photo.id, fullSize: fullSize)
+        guard !loading.contains(key), let file = photo.photo.compressed ?? photo.photo.raw else { return }
+        loading.insert(key)
+        let url = folder.appending(path: file.name)
+        let fs = self.fs
+        let maxSize = fullSize ? nil : screenPixels
+        let cache = self.cache
+        let isRAW = photo.photo.compressed == nil
+        let preview = photo.embeddedJPEGs.last
+        Task.detached(priority: .userInitiated) {
+            let result: Result<CGImage, any Error> = Result {
+                // A lone ARW shows its largest embedded JPEG.
+                let data = isRAW && preview != nil
+                    ? try fs.read(url, offset: preview!.lowerBound, length: preview!.count)
+                    : try fs.read(url, offset: 0, length: 512 * 1024 * 1024)
+                return try ImageDecoder.decode(data, maxPixelSize: maxSize)
+            }
+            await MainActor.run {
+                self.loading.remove(key)
+                switch result {
+                case .success(let image):
+                    cache.insert(image, for: key)
+                    if self.current.id == photo.id, fullSize || !self.fullSize {
+                        self.image = image
+                        self.fullSize = fullSize
+                    }
+                case .failure(let error):
+                    if self.current.id == photo.id { self.problem = "Couldn’t show \(file.name): \(error)" }
+                }
+            }
+        }
+    }
+}
+
+/// S4: one photo, full screen, dark.
+struct ViewerView: View {
+    @Environment(AppModel.self) private var app
+    @State var model: ViewerModel
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let image = model.image {
+                ZoomableImage(image: image, photoWidth: model.photoWidth, zoom: $model.zoom,
+                              onNeedFullSize: { model.needFullSize() },
+                              onSwipe: { model.go(by: $0) })
+                    .ignoresSafeArea()
+                    .id(model.current.id)
+                    .accessibilityIdentifier("viewer.image")
+            } else if let problem = model.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.white).padding()
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .overlay(alignment: .topLeading) { infoPill.padding(12) }
+        .overlay(alignment: .topTrailing) { exposurePill.padding(12) }
+        .overlay(alignment: .top) { UnsavedBanner().padding(.top, 56) }
+        .overlay(alignment: .bottomLeading) {
+            HStack(spacing: 10) {
+                positionPill
+                Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("viewer.close")
+            }
+            .padding(12)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            VStack(alignment: .trailing, spacing: 10) {
+                if let reason = app.scoringBlocked(model.current.id) {
+                    Text(reason)
+                        .font(.caption2).multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 220, alignment: .trailing)
+                        .padding(8).glassEffect(in: .rect(cornerRadius: 10))
+                        .accessibilityIdentifier("rating.blockedReason")
+                }
+                RatingButtons(photoID: model.current.id) { action, scored in
+                    // Move on only from the photo that was scored.
+                    if action.movesToNextPhoto, app.nextPhotoAfterRating, model.current.id == scored { model.go(by: 1) }
+                }
+                ScorePill(photoID: model.current.id)
+            }
+            .padding(12)
+        }
+
+        .modifier(ScoringErrorAlert())
+        .environment(\.colorScheme, .dark)
+        .statusBarHidden()
+    }
+
+    private var infoPill: some View {
+        let photo = model.current
+        let type = photo.photo.compressed.map { Self.typeName($0.name) } ?? "RAW"
+        let zoom = model.zoom > 0 ? " · \(Int((model.zoom * 100).rounded()))%" : ""
+        return Text("\(photo.photo.stem) · \(type)\(zoom)")
+            .font(.caption.monospacedDigit())
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .glassEffect()
+            .accessibilityIdentifier("viewer.info")
+    }
+
+    @ViewBuilder private var exposurePill: some View {
+        if let e = model.current.metadata?.exposure, let text = Self.exposureText(e) {
+            Text(text)
+                .font(.caption.monospacedDigit())
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .glassEffect()
+                .accessibilityIdentifier("viewer.exposure")
+        }
+    }
+
+    private var positionPill: some View {
+        Text("\((model.index + 1).formatted()) / \(model.photos.count.formatted())")
+            .font(.caption.monospacedDigit())
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .glassEffect()
+            .accessibilityIdentifier("viewer.position")
+    }
+
+    static func typeName(_ name: String) -> String {
+        let ext = name.split(separator: ".").last.map { $0.uppercased() } ?? ""
+        return ["HIF", "HEIF", "HEIC"].contains(ext) ? "HIF" : ext == "JPEG" ? "JPG" : ext
+    }
+
+    /// Shutter · aperture · ISO, e.g. `1/250 · f/4 · ISO 200`.
+    static func exposureText(_ e: Exposure) -> String? {
+        var parts: [String] = []
+        if let t = e.exposureTime, let v = t.value, v > 0 {
+            parts.append(v >= 1 ? "\(v.formatted(.number.precision(.fractionLength(0 ... 1))))s" : "1/\(Int((1 / v).rounded()))")
+        }
+        if let f = e.fNumber { parts.append("f/\(f.formatted(.number.precision(.fractionLength(0 ... 1))))") }
+        if let iso = e.iso { parts.append("ISO \(iso)") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// UIScrollView-based zoom and pan. Fit by default; double tap toggles fit
+/// and 100% at the tapped point; horizontal swipes navigate only at fit.
+struct ZoomableImage: UIViewRepresentable {
+    var image: CGImage
+    /// The photo's full width in pixels, upright; 0 when unknown (then the
+    /// decoded image's width stands in).
+    var photoWidth: CGFloat
+    @Binding var zoom: Double
+    var onNeedFullSize: () -> Void
+    var onSwipe: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = LayoutScrollView()
+        scroll.onLayout = { [weak coordinator = context.coordinator] in coordinator?.boundsChanged($0) }
+        scroll.delegate = context.coordinator
+        scroll.backgroundColor = .black
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.addSubview(context.coordinator.imageView)
+        let double = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
+        double.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(double)
+        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+            let swipe = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swipe(_:)))
+            swipe.direction = direction
+            scroll.addGestureRecognizer(swipe)
+        }
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.set(image, in: scroll)
+    }
+
+    /// Tells the coordinator when its size changes (rotation, window resize).
+    final class LayoutScrollView: UIScrollView {
+        var onLayout: ((UIScrollView) -> Void)?
+        private var lastSize: CGSize = .zero
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if bounds.size != lastSize {
+                lastSize = bounds.size
+                onLayout?(self)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var parent: ZoomableImage
+        let imageView = UIImageView()
+        private var shown: CGImage?
+
+        init(_ parent: ZoomableImage) { self.parent = parent }
+
+        /// Photo pixels across the image view's (unzoomed) width.
+        private var pixelsAcross: CGFloat {
+            parent.photoWidth > 0 ? parent.photoWidth : CGFloat(shown?.width ?? 1)
+        }
+
+        func set(_ image: CGImage, in scroll: UIScrollView) {
+            guard image !== shown else { return }
+            let first = shown == nil
+            shown = image
+            imageView.image = UIImage(cgImage: image)
+            if first {
+                // Laid out at the decoded size; a later full-size decode only
+                // swaps the pixels (same aspect), keeping zoom and position.
+                let size = CGSize(width: image.width, height: image.height)
+                imageView.frame = CGRect(origin: .zero, size: size)
+                scroll.contentSize = size
+                layout(scroll, resetZoom: true)
+            }
+        }
+
+        func boundsChanged(_ scroll: UIScrollView) {
+            layout(scroll, resetZoom: scroll.zoomScale <= scroll.minimumZoomScale * 1.05)
+        }
+
+        /// The zoom scale at which one photo pixel covers one screen pixel.
+        private func hundredPercent(_ scroll: UIScrollView) -> CGFloat {
+            let screenScale = scroll.window?.screen.scale ?? 3
+            return pixelsAcross / (screenScale * max(imageView.bounds.width, 1))
+        }
+
+        func layout(_ scroll: UIScrollView, resetZoom: Bool) {
+            guard shown != nil, scroll.bounds.width > 0 else { return }
+            let fit = min(scroll.bounds.width / imageView.bounds.width, scroll.bounds.height / imageView.bounds.height)
+            scroll.minimumZoomScale = fit
+            scroll.maximumZoomScale = max(fit, 4 * hundredPercent(scroll))
+            if resetZoom { scroll.zoomScale = fit }
+            center(scroll)
+            report(scroll)
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ scroll: UIScrollView) {
+            center(scroll)
+            report(scroll)
+            if scroll.zoomScale > scroll.minimumZoomScale * 1.05 { parent.onNeedFullSize() }
+        }
+
+        private func center(_ scroll: UIScrollView) {
+            let content = imageView.frame.size
+            scroll.contentInset = UIEdgeInsets(top: max(0, (scroll.bounds.height - content.height) / 2),
+                                               left: max(0, (scroll.bounds.width - content.width) / 2),
+                                               bottom: 0, right: 0)
+        }
+
+        /// Zoom as a share of 100%.
+        private func report(_ scroll: UIScrollView) {
+            parent.zoom = Double(scroll.zoomScale / hundredPercent(scroll))
+        }
+
+        @objc func doubleTap(_ g: UITapGestureRecognizer) {
+            guard let scroll = g.view as? UIScrollView else { return }
+            if scroll.zoomScale > scroll.minimumZoomScale * 1.05 {
+                scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
+            } else {
+                let target = max(hundredPercent(scroll), scroll.minimumZoomScale)
+                let point = g.location(in: imageView)
+                let size = CGSize(width: scroll.bounds.width / target, height: scroll.bounds.height / target)
+                scroll.zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                                       width: size.width, height: size.height), animated: true)
+            }
+        }
+
+        @objc func swipe(_ g: UISwipeGestureRecognizer) {
+            guard let scroll = g.view as? UIScrollView, scroll.zoomScale <= scroll.minimumZoomScale * 1.05 else { return }
+            parent.onSwipe(g.direction == .left ? 1 : -1)
+        }
+    }
+}
+
+/// Label · Star · Reject on the thumb edge: a tap sets the default; a long
+/// press opens the value list.
+struct RatingButtons: View {
+    @Environment(AppModel.self) private var app
+    var photoID: String
+    /// Called after a successful change, with the photo it was for.
+    var didScore: (ScoreAction, String) -> Void
+
+    var body: some View {
+        let blocked = app.scoringBlocked(photoID)
+        let failed = app.photoNeedsAttention(photoID)
+        GlassEffectContainer(spacing: 10) {
+            VStack(spacing: 10) {
+                Menu {
+                    Section("Label") {
+                        ForEach(ColorLabel.allCases, id: \.self) { c in
+                            Button(SidecarFields.labelName(c)) { act(.setLabel(c)) }
+                        }
+                        Button("None") { act(.setLabel(nil)) }
+                    }
+                    Section("Tap sets") {
+                        ForEach(ColorLabel.allCases, id: \.self) { c in
+                            Button(SidecarFields.labelName(c), systemImage: app.defaultLabel == c ? "pin.fill" : "pin") {
+                                app.defaultLabel = c
+                            }
+                        }
+                    }
+                } label: {
+                    Circle().fill(Tile.color(app.defaultLabel)).frame(width: 26, height: 26)
+                        .frame(width: 52, height: 52)
+                } primaryAction: {
+                    act(.labelTap(default: app.defaultLabel))
+                }
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Label \(SidecarFields.labelName(app.defaultLabel))")
+                .accessibilityIdentifier("rating.label")
+
+                Menu {
+                    Section("Rating") {
+                        ForEach((1 ... 5).reversed(), id: \.self) { n in
+                            Button(String(repeating: "★", count: n)) { act(.setRating(Rating(n)!)) }
+                        }
+                        Button("Clear") { act(.clearRating) }
+                    }
+                    Section("Tap sets") {
+                        ForEach((1 ... 5).reversed(), id: \.self) { n in
+                            Button("\(n)★", systemImage: app.defaultRating.stars == n ? "pin.fill" : "pin") {
+                                app.defaultRating = Rating(n)!
+                            }
+                        }
+                    }
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(systemName: "star.fill").font(.title2).foregroundStyle(.yellow)
+                            .frame(width: 52, height: 52)
+                        Text("\(app.defaultRating.stars)").font(.caption2.bold()).foregroundStyle(.white)
+                            .padding(.trailing, 9).padding(.bottom, 8)
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if failed {
+                            Text("!").font(.caption.bold()).foregroundStyle(.white)
+                                .frame(width: 18, height: 18).background(.red, in: .circle)
+                                .accessibilityIdentifier("rating.unsaved")
+                        }
+                    }
+                } primaryAction: {
+                    act(.starTap(default: app.defaultRating))
+                }
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Star, \(app.defaultRating.stars)")
+                .accessibilityIdentifier("rating.star")
+
+                Button { act(.rejectTap) } label: {
+                    Image(systemName: "xmark").font(.title2.bold()).foregroundStyle(.red).frame(width: 52, height: 52)
+                }
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Reject")
+                .accessibilityIdentifier("rating.reject")
+            }
+        }
+        .disabled(blocked != nil)
+        .opacity(blocked != nil ? 0.4 : 1)
+    }
+
+    private func act(_ action: ScoreAction) {
+        let id = photoID
+        Task {
+            if await app.score(action, photo: id) { didScore(action, id) }
+        }
+    }
+}
+
+/// What the photo has now (the buttons show what a tap would set).
+struct ScorePill: View {
+    @Environment(AppModel.self) private var app
+    var photoID: String
+
+    var body: some View {
+        let score = app.currentScore(photoID)
+        HStack(spacing: 6) {
+            if score.isRejected {
+                Label("Rejected", systemImage: "xmark").foregroundStyle(.red)
+            } else if score.rating.stars > 0 {
+                Text(String(repeating: "★", count: score.rating.stars)).foregroundStyle(.yellow)
+            } else {
+                Text("Unrated").foregroundStyle(.secondary)
+            }
+            if let label = score.label {
+                Circle().fill(Tile.color(label)).frame(width: 10, height: 10)
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .glassEffect()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Tile.accessibilityText(score: score))
+        .accessibilityIdentifier("score.pill")
+    }
+}
+
+/// Persistent while any score isn't on disk; never a transient toast.
+/// Tapping it lists the photos and what each needs.
+struct UnsavedBanner: View {
+    @Environment(AppModel.self) private var app
+    @State private var showing = false
+
+    var body: some View {
+        if case .shoot(let shoot) = app.screen, shoot.problems > 0 {
+            Button { showing = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    Text(shoot.problems == 1 ? "1 photo’s score isn’t saved" : "\(shoot.problems) photos’ scores aren’t saved")
+                    Image(systemName: "chevron.right").font(.caption2)
+                }
+                .font(.footnote)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive())
+            .accessibilityIdentifier("banner.unsaved")
+            .sheet(isPresented: $showing) { UnsavedList() }
+        }
+    }
+}
+
+/// Every photo whose score isn't on disk, with the choice it needs.
+struct UnsavedList: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if case .shoot(let shoot) = app.screen {
+                    let ids = shoot.statuses.keys.sorted()
+                    ForEach(ids, id: \.self) { id in
+                        if let status = shoot.statuses[id] { row(id: id, status: status, shoot: shoot) }
+                    }
+                    if !shoot.strayChanges.isEmpty {
+                        Section {
+                            Text("\(shoot.strayChanges.count) unsaved change(s) from earlier belong to photos that are gone from this folder or have changed (for example, another photo now has the same name). They won’t be written.")
+                                .font(.footnote)
+                            Button("Discard them", role: .destructive) { app.discardStrayChanges() }
+                        }
+                    }
+                    if !shoot.waitingForUnreadable.isEmpty {
+                        Section {
+                            Text("\(shoot.waitingForUnreadable.count) unsaved change(s) from earlier wait for a sidecar that can’t be read: \(shoot.waitingForUnreadable.map { String($0.location.sidecarName.dropLast(4)) }.joined(separator: ", ")). They stay on this device until it can be read.")
+                                .font(.footnote)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Unsaved scores")
+            .modifier(ScoringErrorAlert())
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Retry all") { app.retryUnsaved() }.accessibilityIdentifier("banner.retry")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func row(id: String, status: SidecarWriteQueue.Status, shoot: AppModel.Shoot) -> some View {
+        let name = shoot.photo(id)?.photo.stem ?? id
+        VStack(alignment: .leading, spacing: 6) {
+            switch status {
+            case .pending:
+                Label("\(name): saving…", systemImage: "arrow.triangle.2.circlepath")
+            case .written:
+                EmptyView()
+            case .failed(let error, let intended):
+                Label("\(name): \(Tile.accessibilityText(score: intended.score)) not saved", systemImage: "exclamationmark.triangle")
+                Text(error.description).font(.caption).foregroundStyle(.secondary)
+                Button("Discard my change", role: .destructive) { app.resolve(id, .discardChange) }
+            case .changedElsewhere(let onDisk, _):
+                Label("\(name) changed on another device or app", systemImage: "arrow.triangle.branch")
+                HStack {
+                    Button("Keep \(Tile.accessibilityText(score: onDisk.score))") { app.resolve(id, .keepDisk(onDisk: onDisk)) }
+                    Button("Use mine: \(Tile.accessibilityText(score: (shoot.pending[id] ?? SidecarIntent()).applied(to: onDisk).score))") {
+                        app.resolve(id, .writeMine(onDisk: onDisk))
+                    }
+                }
+                .buttonStyle(.bordered)
+            case .leftover(let temp, _):
+                Label("\(name): an earlier save was interrupted", systemImage: "clock.arrow.circlepath")
+                HStack {
+                    if let would = temp.intended {
+                        Button("Apply: \(Tile.accessibilityText(score: would.score))") { app.resolve(id, .applyLeftover) }
+                    }
+                    Button("Discard", role: .destructive) { app.resolve(id, .discardLeftover) }
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .accessibilityIdentifier("unsaved.\(id)")
+    }
+
+}
+
+/// A change that couldn't be applied or saved, until dismissed.
+struct ScoringErrorAlert: ViewModifier {
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        @Bindable var app = app
+        content.alert("Not saved", isPresented: Binding(get: { app.lastError != nil }, set: { if !$0 { app.lastError = nil } })) {
+            Button("OK") { app.lastError = nil }
+        } message: {
+            Text(app.lastError ?? "")
+        }
+    }
+}

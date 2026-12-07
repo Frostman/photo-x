@@ -1,0 +1,144 @@
+import Foundation
+import PhotoXFiles
+import PhotoXModel
+import PhotoXTestSupport
+import Testing
+@testable import PhotoXSidecar
+
+/// A relaunch: a new queue over the same journal file picks up what wasn't written.
+struct JournalReplayTests {
+    typealias W = SidecarWriterTests
+    static let green4 = SidecarFields(rating: "4", label: "Green")
+    static let photo = PhotoCheck(captureTime: nil, imageSize: 100)
+
+    private func journalURL() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "photox-replay-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appending(path: "pending.log")
+    }
+
+    /// Leaves 5★ unwritten in the journal at `url` (the card was elsewhere).
+    private func leaveUnwritten(_ url: URL, _ fs: MemoryFileSystem) async throws {
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        await q.idle()
+        fs.setVolume(W.volume, for: W.folder.path)
+    }
+
+    @Test func anUnwrittenChangeIsWrittenAfterARelaunch() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, Self.green4)])
+        #expect(kept == SidecarWriteQueue.ReplayLeftovers())
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
+    @Test func aChangeAlreadyOnDiskIsForgotten() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, SidecarFields(rating: "5", label: "Green"))])
+        await q.idle()
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+        #expect(fs.counts.writeSteps.filter { $0.hasPrefix("create") }.isEmpty, "nothing written")
+    }
+
+    @Test func aSidecarChangedMeanwhileAsksTheUser() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs)
+        // Another app set 1★ before the folder was opened again.
+        let changed = Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">1<").utf8)
+        fs.add(W.folder.appending(path: "DSC00001.xmp").path, data: changed)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, SidecarFields(rating: "1", label: "Green"))])
+        await q.idle()
+        #expect(await q.statuses[W.location()] == .changedElsewhere(onDisk: SidecarFields(rating: "1", label: "Green"),
+                                                                    intended: SidecarFields(rating: "5", label: "Green")))
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == changed)
+    }
+
+    @Test func aDifferentPhotoUnderTheSameNameIsNeverWritten() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let other = PhotoCheck(captureTime: nil, imageSize: 999)
+        let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (other, Self.green4)])
+        await q.idle()
+        #expect(kept.differentPhoto.map(\.location) == [W.location()])
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar)
+        #expect(try PendingScoresJournal(url: url).records.count == 1, "kept until the user discards it")
+        try await q.discardJournalRecords([W.location()])
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
+    @Test func aChangeWaitingOnAnUnreadableSidecarIsReported() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, nil)])
+        #expect(kept.unreadableSidecar.map(\.location) == [W.location()])
+        #expect(try PendingScoresJournal(url: url).records.count == 1)
+    }
+
+    @Test func aNewChangeReplacesAStrayRecordInsteadOfMergingIntoIt() throws {
+        let url = try journalURL()
+        let j = try PendingScoresJournal(url: url)
+        try j.record(W.five, at: W.location(), photo: Self.photo, baseline: Self.green4)
+        let newPhoto = PhotoCheck(captureTime: nil, imageSize: 999)
+        try j.record(.label(.red), at: W.location(), photo: newPhoto, baseline: .empty)
+        let r = try #require(try PendingScoresJournal(url: url).records[W.location()])
+        #expect(r.photo == newPhoto)
+        #expect(r.intent == .label(.red), "the old photo's 5★ isn't carried over")
+        #expect(r.baseline == .empty)
+    }
+
+    @Test func discardingAChangeKeepsWhatTheQueueKnowsIsOnDisk() async throws {
+        let fs = W.card()
+        fs.failNext(.write, code: EIO)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await q.resolve(W.location(), .discardChange))
+        #expect(await q.unconfirmed.isEmpty)
+        #expect(await q.snapshot(in: W.folder, on: W.volume).isEmpty)
+        try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: .empty)
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "4", label: "Blue"), "baseline kept: no false conflict")
+    }
+}
+
+struct AnnounceTests {
+    typealias W = SidecarWriterTests
+
+    /// A screen reopening on a folder hears every photo the queue knows,
+    /// settled ones included, in order on the event stream.
+    @Test func announceReplaysKnownPhotosOnTheStream() async throws {
+        let fs = W.card()
+        fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
+        fs.failNext(.write, name: ".DSC00002.xmp.photox-next", code: EROFS)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "4", label: "Green"))
+        try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: SidecarFields(rating: "4", label: "Green"))
+        await q.idle()
+        var stream = q.events.makeAsyncIterator()
+        // Skip what was already emitted.
+        var seen = 0
+        while seen < 4, await stream.next() != nil { seen += 1 }
+        await q.announce(in: W.folder, on: W.volume)
+        var announced: [String: SidecarWriteQueue.Status] = [:]
+        for _ in 0 ..< 2 {
+            if let e = await stream.next() { announced[e.location.sidecarName] = e.status }
+        }
+        #expect(announced["DSC00001.xmp"] == .written(SidecarFields(rating: "5", label: "Green")), "settled photo announced")
+        guard case .failed? = announced["DSC00002.xmp"] else { Issue.record("expected the failure"); return }
+    }
+}

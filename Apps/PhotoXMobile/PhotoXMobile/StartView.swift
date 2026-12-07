@@ -1,26 +1,58 @@
+import PhotoXFiles
+import PhotoXIndexing
 import SwiftUI
 
-/// The start screen. A placeholder until step 5 builds the real one: open a
-/// folder and see how many files it lists.
+/// Picks the screen for the app's state.
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        switch model.screen {
+        case .start(let message):
+            StartView(message: message)
+        case .indexing(let state):
+            IndexingView(state: state)
+        case .shoot(let shoot):
+            if let viewer = model.viewer {
+                ViewerView(model: viewer)
+            } else {
+                GridView(shoot: shoot)
+            }
+        }
+    }
+}
+
+/// S1: one Open folder button; the Files picker covers cards, NAS shares
+/// and folders on the device.
 struct StartView: View {
     @Environment(AppModel.self) private var model
+    var message: String?
     @State private var picking = false
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 18) {
             Spacer()
             Text("PhotoX").font(.largeTitle.bold())
-            Text("Culling for Sony shoots: rate, label and reject, written to XMP sidecars.")
+            Text("Cull straight from the card, NAS or this device.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-
-            folderStatus
-
-            Button("Open Folder", systemImage: "folder") { picking = true }
+            Button("Open folder", systemImage: "plus") { picking = true }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .accessibilityIdentifier("start.openFolder")
+            Text("Cards, NAS shares and folders on this device all open from here.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            if let message {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.leading)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("start.message")
+            }
             Spacer()
             Text(BuildInfo.label)
                 .font(.caption2.monospaced())
@@ -33,19 +65,84 @@ struct StartView: View {
             if case .success(let url) = result { Task { await model.open(url) } }
         }
     }
+}
 
-    @ViewBuilder private var folderStatus: some View {
-        switch model.folder {
-        case .none:
-            EmptyView()
-        case .listing(let name):
-            Label("Listing \(name)…", systemImage: "hourglass").accessibilityIdentifier("start.folder")
-        case .listed(let name, let count):
-            Label("\(name): \(count) files", systemImage: "folder.fill").accessibilityIdentifier("start.folder")
-        case .failed(let name, let message):
-            Label("\(name): \(message)", systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.red)
-                .accessibilityIdentifier("start.folder")
+/// The folder's name with its location's icon and label.
+struct LocationChip: View {
+    var folderName: String
+    var location: FolderLocation
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: Self.symbol(location.kind))
+            Text(folderName).fontWeight(.semibold)
+            Text("· " + Self.label(location.kind)).foregroundStyle(.secondary)
         }
+        .font(.subheadline)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .glassEffect()
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("location.chip")
+    }
+
+    static func symbol(_ kind: FolderLocation.Kind) -> String {
+        switch kind {
+        case .card: "sdcard"
+        case .networkShare: "network"
+        case .onDevice: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        }
+    }
+
+    static func label(_ kind: FolderLocation.Kind) -> String {
+        switch kind {
+        case .card: "card or drive"
+        case .networkShare: "network share"
+        case .onDevice: UIDevice.current.userInterfaceIdiom == .pad ? "this iPad" : "this iPhone"
+        }
+    }
+}
+
+/// S2: full screen until indexing is done, with Cancel.
+struct IndexingView: View {
+    @Environment(AppModel.self) private var model
+    var state: AppModel.Indexing
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            LocationChip(folderName: state.folderName, location: state.location)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(state.done.formatted()).font(.system(size: 56, weight: .bold).monospacedDigit())
+                if state.total > 0 {
+                    Text("/ " + state.total.formatted()).font(.title2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("indexing.count")
+            ProgressView(value: Double(state.done), total: Double(max(state.total, 1)))
+                .frame(maxWidth: 360)
+            Text(timeLine).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                .accessibilityIdentifier("indexing.time")
+            HStack(spacing: 6) {
+                Text(state.listing ? "Listing" : "Listing ✓").fontWeight(state.listing ? .semibold : .regular)
+                Text("·")
+                Text("Reading photo info and ratings").fontWeight(state.listing ? .regular : .semibold)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            Button("Cancel", role: .cancel) { model.cancel() }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("indexing.cancel")
+            Spacer()
+        }
+        .padding()
+    }
+
+    private var timeLine: String {
+        guard let left = state.secondsLeft else { return state.listing ? "Listing…" : "Estimating…" }
+        var text = left < 1 ? "Almost done" : "About \(Int(left.rounded(.up))) s left"
+        if let rate = state.photosPerSecond { text += " · \(Int(rate.rounded())) photos/s" }
+        return text
     }
 }
