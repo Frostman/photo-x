@@ -676,9 +676,19 @@ kit-test:
 # Before installing a build, App Store Connect must have "Make this app
 # available" for Apple silicon Macs (and Vision Pro) off: the Mac's own
 # PhotoX uses the same bundle ID.
-# Archive the mobile app and upload it to TestFlight.
+# Waits for App Store Connect to process the build (up to 40 min), then
+# adds it to the internal "Dev" TestFlight group.
+# Archive the mobile app, upload it to TestFlight and deliver it to Dev.
 mobile-testflight:
     ./scripts/mobile-testflight.sh
+
+# `build` is the build number (CFBundleVersion, e.g. 202612070556), shown
+# in TestFlight next to the version. Every upload already goes to "Dev";
+# use this for a retry or another group. "Family" gets a build only after
+# the owner has said so for that build.
+# Add an uploaded mobile build to a TestFlight group.
+mobile-testflight-group build group:
+    ./scripts/testflight-group.sh dev.frostman.PhotoX {{quote(build)}} {{quote(group)}}
 
 # ── Mobile probe (Probes/MobileProbe) ────────────────────────────────
 # Throwaway, read-only iPhone/iPad app that measures storage, decode,

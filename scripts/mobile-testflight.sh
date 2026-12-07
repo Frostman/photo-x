@@ -22,6 +22,9 @@
 # Only a clean, committed tree is uploaded, and only a Release build: the
 # script refuses an archive that still contains the Debug-only test hooks.
 # Needs the App Store Connect app record for dev.frostman.PhotoX.
+#
+# After the upload it waits for processing and adds the build to the
+# internal "Dev" group (scripts/testflight-group.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,6 +32,7 @@ log() { echo "[mobile-testflight] $*"; }
 die() { echo "[mobile-testflight] $*" >&2; exit 1; }
 
 BUNDLE_ID=dev.frostman.PhotoX
+DEV_GROUP=Dev   # internal TestFlight group that gets every upload
 PROJECT_DIR=Apps/PhotoXMobile
 PROJECT="${PROJECT_DIR}/PhotoXMobile.xcodeproj"
 SCHEME=PhotoXMobile
@@ -125,4 +129,14 @@ grep -qE 'EXPORT SUCCEEDED|Upload succeeded' "${OUT}/upload.log" \
   || die "xcodebuild exited 0 but the log shows no successful upload (see ${OUT}/upload.log)"
 
 log "uploaded PhotoX ${MARKETING} (${BUILD}) · ${DESCRIBE} from ${BRANCH}"
-log "App Store Connect processes it in ~5–20 min; then it appears in TestFlight."
+
+# Every build goes to the Dev group; other groups (Family) only on the
+# owner's say-so, through `just mobile-testflight-group`.
+log "waiting for processing (~5–20 min), then delivering to TestFlight group ${DEV_GROUP}"
+rc=0
+scripts/testflight-group.sh "${BUNDLE_ID}" "${BUILD}" "${DEV_GROUP}" 40 || rc=$?
+case "${rc}" in
+  0) ;;
+  3) die "uploaded ${BUILD}, but App Store Connect can't use it (see above); fix that and upload again" ;;
+  *) die "uploaded ${BUILD}, but delivery to ${DEV_GROUP} is unconfirmed. Don't upload again; check TestFlight, or run: just mobile-testflight-group ${BUILD} ${DEV_GROUP}" ;;
+esac
