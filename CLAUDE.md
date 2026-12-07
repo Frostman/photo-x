@@ -1,7 +1,9 @@
 # PhotoX: notes for agents
 
-PhotoX is a macOS culling app for Sony A1 II shoots (ARW + HIF/JPG pairs). You point it
-at a folder and rate, label and reject. There's no catalog. See `README.md` for features
+PhotoX is a culling app for Sony A1 II shoots (ARW + HIF/JPG pairs). You point it at a
+folder and rate, label and reject. There's no catalog. The Mac app lives at the repo root.
+The iPhone/iPad app is in `Apps/PhotoXMobile`, built on the shared Swift package
+`Packages/PhotoXKit` that a later Mac rebuild will use too. See `README.md` for features
 and layout. This file holds the rules that aren't obvious from reading the code.
 
 ## Invariants: never break these silently
@@ -13,19 +15,27 @@ If a design needs to break one of these, raise it with the user before building 
 2. **Culling data lives only in XMP sidecars** (`<stem>.xmp` next to the original).
    That covers ratings, labels, pick/reject and keywords. Local caches are fine for speed
    but must be derivable from the sidecars.
+   - A device-local journal of not-yet-written score changes is allowed. It holds only
+     changes waiting for their sidecar write, never lives on a card, and each entry is
+     removed once the change is verified on disk or the user discards it.
 3. **XMP must interoperate with Lightroom and PhotoCuller** (ideally Photomator too). Use
    the standard Adobe namespaces and Lightroom's vocabularies. Check a tag against
    Lightroom before relying on it.
 4. **XMP write reliability is the #1 goal.** Never lose a culling decision. Every XMP
-   mutation goes through the `XMPWriteCoordinator` actor: written immediately, retried,
-   serialized per stem. Failures surface through the failure stream and the titlebar pill,
-   never through a transient toast. No fire-and-forget `Task { try XMPSidecarWriter… }`.
+   mutation goes through the sidecar write queue (`XMPWriteCoordinator` on the Mac,
+   `SidecarWriteQueue` in PhotoXKit): written immediately, retried, serialized per photo.
+   Failures surface through the failure stream and a persistent indicator (the Mac's
+   titlebar pill, the mobile banner), never through a transient toast. No fire-and-forget
+   `Task { try XMPSidecarWriter… }`.
 5. **On memory cards the app writes only XMP sidecars; everything else is untouchable.**
    The user's working cards hold shoots that can't be recovered.
    - The app may create or update exactly one kind of file on a card: `<stem>.xmp`,
-     through `XMPWriteCoordinator` (plus the transient temp file of its atomic write). It
+     through the sidecar write queue (plus the transient temp file of its atomic write). It
      never renames, moves, deletes or rewrites originals, folders or any other file. This
      holds on every platform, including cards and NAS folders opened on iOS.
+   - The one deletion allowed: the app's own temp file (`.<stem>.xmp.photox-next`) left by
+     an interrupted write, and only after showing the user what it would have changed and
+     the user chooses to discard it (or apply it).
    - Dev/benchmark scripts and agents never write there at all: no `mv`/`cp`/`rm`/`touch`,
      no exiftool in write mode, and don't open the folder in Finder (it creates
      `.DS_Store`).
@@ -34,8 +44,9 @@ If a design needs to break one of these, raise it with the user before building 
 
 ## Architecture rules
 
-- **The indexer is the only loader of per-entry metadata.** Only its pipelines (exiftool,
-  XMP, thumbnails) call `MetadataBatchLoader`, `XMPSidecarReader.read` and `ThumbnailLoader`.
+- **The indexer is the only loader of per-entry metadata.** On the Mac, only its pipelines
+  (exiftool, XMP, thumbnails) call `MetadataBatchLoader`, `XMPSidecarReader.read` and
+  `ThumbnailLoader`.
   Never add per-entry on-demand loaders (`kickOff…Load`, `requestThumbnail`, …).
   - To add a metadata field: add the tag to `MetadataBatchLoader`'s exiftool argv, add an
     eager per-stem cache on `ViewerState` that is flushed by `shootGeneration`, and read it
@@ -43,13 +54,18 @@ If a design needs to break one of these, raise it with the user before building 
   - Navigation bumps priority through `prioritizeBatch(forStem:)`.
   - Exiftool reads each file once in total.
   - The one exception is full-image decode (its own cache with ±1 prefetch).
+  - PhotoXKit (mobile, later the Mac): its indexer is the only loader of per-photo metadata
+    and reads it natively, no exiftool. Image decodes (full images and sharper grid
+    thumbnails) go through one image pipeline with its own bounded cache, the same kind of
+    exception as the Mac's full-image decode.
 - **exiftool is spawned once per batch.** Never use `-stay_open` through Foundation
   `Process` + `Pipe`. Perl buffers stdout in 4 KB chunks when stdout is a pipe, so replies
   stall. The only way around it is a pty via `forkpty`, which isn't worth it.
 - **The HEIF→RAW auto-swap is one-way and fires only on a crossing**
   (`ViewerState.maybeAutoSwap`). It fires only when pixel zoom crosses from `< 1.0` to
   `>= 1.0` while the HEIF variant is showing. Never auto-swap back on zoom-out, fit or
-  resize; going back is always a manual user toggle.
+  resize; going back is always a manual user toggle. On mobile, "Switch to RAW above 100%"
+  (off by default) follows the same rule when on.
 - **Sparkle 2 quirks** (`PhotoX/Updates/UpdaterController.swift`):
   - `SUScheduledCheckInterval` is clamped to at least 1 h, so faster polling needs our own
     `Timer`.
@@ -86,22 +102,27 @@ call sites stay clean. No `print(…)` in production code.
   comments are its documentation. Put new how-to material there too, not in `docs/`.
 - **Fresh clone:** run `just bootstrap`. It builds LibRaw and fetches exiftool into
   `ThirdParty/` and `Resources/exiftool/`, then runs `xcodegen`. Vendored deps and
-  `PhotoX.xcodeproj` are never committed. Add any new dependency to `scripts/bootstrap.sh`
-  as an idempotent step.
+  the generated `.xcodeproj` files are never committed. Add any new dependency to
+  `scripts/bootstrap.sh` as an idempotent step.
 - **Builds:**
   - `just build` compiles only.
   - `just dev` rebuilds and relaunches the dev app by its full DerivedData path. A copy in
     `/Applications/PhotoX.app` would otherwise win in Launch Services.
-- **Tests always run in the Tart VM:** `just vm-test [filter]` for unit tests and
+- **Mac app tests always run in the Tart VM:** `just vm-test [filter]` for unit tests and
   `just vm-e2e [filter]` for XCUITests. Don't run `just test`, `just e2e` or
   `xcodebuild test` on the host. The app-hosted test bundle fires the real boot path and
   steals focus. Results land in `build/test-results-vm/` and `build/e2e-results/`.
-  - **Exception: the iOS mobile probe** (`Probes/MobileProbe`). Its simulator tests
-    (`just probe-test`) run locally and headless, only on the dedicated `PhotoXProbe …`
-    simulators (`just probe-sims`).
-  - **E2E tests check both the model and the visible UI.** Read model state through the
-    Darwin snapshot hook *and* read the on-screen controls through stable, index-based
-    accessibility ids. Change state through hooks, not by driving sheets or menus.
+  - **Exception: iOS code.** The mobile app and `Packages/` run unit and UI tests locally
+    on dedicated, headless iOS simulators (`just mobile-test`, simulators from
+    `just mobile-sims`); the package's unit tests also run on macOS with `swift test`
+    (`just kit-test`), which launches nothing. The mobile probe (`Probes/MobileProbe`)
+    likewise uses `just probe-test` on its `PhotoXProbe …` simulators. Only those
+    dedicated simulators are ever booted. These tests may create scratch folders in the
+    system temp directory (or the simulator app's own), never anywhere else.
+  - **E2E tests check both the model and the visible UI.** Read model state through a
+    test-only snapshot hook (the Mac's Darwin hook; on mobile a Debug-only hook) *and* read
+    the on-screen controls through stable, index-based accessibility ids. Change state
+    through hooks, not by driving sheets or menus.
 - **Warnings:** scan build and test output for `warning:` and fix any your change adds
   before handing off.
 - **Versions come from git:** `v0.<commit-count>.0-<sha9>[-dirty]`, passed to `xcodebuild`
@@ -113,10 +134,11 @@ call sites stay clean. No `print(…)` in production code.
 - **Scripts only write inside the repo.** No `sudo`, no changes to `/opt/homebrew`,
   `/Applications` or `~/Library`, and no verification step that temporarily breaks the dev
   environment. Scratch output goes to `build/` (gitignored).
-  - **Exception: App Store Connect API-key signing** (`just probe-testflight`). Xcode's
-    automatic signing keeps an API-created development certificate in the login keychain
-    and caches provisioning profiles under `~/Library/Developer/Xcode/UserData/`. That is
-    inherent to the flow and approved; the build itself stays in `build/`.
+  - **Exception: App Store Connect API-key signing** (`just probe-testflight`,
+    `just mobile-testflight`). Xcode's automatic signing keeps an API-created development
+    certificate in the login keychain and caches provisioning profiles under
+    `~/Library/Developer/Xcode/UserData/`. That is inherent to the flow and approved; the
+    build itself stays in `build/`.
 - `sample/` (gitignored, about 3.7 GB) is the local sample shoot used by tests and the VM.
   Never commit it.
 
@@ -126,8 +148,9 @@ Get an independent review from a separate reviewer agent before handing work ove
 it the code, the paths and these rules, not your own conclusions.
 
 - **Every change, however small:** `scripts/`, the `Justfile`, signing and release
-  (`release.sh`, Sparkle, notarization, TestFlight), the XMP write path (invariant 4) and
-  anything that could write near photos or on cards (invariant 5).
+  (`release.sh`, Sparkle, notarization, TestFlight), the XMP write path (invariant 4;
+  `PhotoXSidecar` in PhotoXKit) and anything that could write near photos or on cards
+  (invariant 5; `PhotoXFiles`).
 - **Everything else:** one review of the combined diff per milestone or feature, not per
   commit. Docs-only and comment-only changes don't need one.
 - Fix the real findings, list the nits separately, and tell the user what the review
