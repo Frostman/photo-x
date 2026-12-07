@@ -6,6 +6,11 @@ The iPhone/iPad app is in `Apps/PhotoXMobile`, built on the shared Swift package
 `Packages/PhotoXKit` that a later Mac rebuild will use too. See `README.md` for features
 and layout. This file holds the rules that aren't obvious from reading the code.
 
+**This repository is public, and every commit is pushed.** Read the whole diff before each
+commit. Never commit secrets, account, team or key IDs, personal data, machine names, serial
+numbers, locations, bytes from real photos, or private notes (plans, research, licensing
+analysis). Test fixtures are synthetic. When in doubt, leave it out.
+
 ## Invariants: never break these silently
 
 If a design needs to break one of these, raise it with the user before building it.
