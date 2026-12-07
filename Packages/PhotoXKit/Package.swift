@@ -33,7 +33,7 @@ let package = Package(
 
         .testTarget(name: "PhotoXModelTests", dependencies: ["PhotoXModel"]),
         .testTarget(name: "PhotoXFilesTests", dependencies: ["PhotoXFiles", "PhotoXTestSupport"]),
-        .testTarget(name: "PhotoXMetadataTests", dependencies: ["PhotoXMetadata"]),
+        .testTarget(name: "PhotoXMetadataTests", dependencies: ["PhotoXMetadata", "PhotoXModel", "PhotoXFiles", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXSidecarTests", dependencies: ["PhotoXSidecar"]),
         .testTarget(name: "PhotoXIndexingTests", dependencies: ["PhotoXIndexing"]),
         .testTarget(name: "PhotoXImagingTests", dependencies: ["PhotoXImaging"]),

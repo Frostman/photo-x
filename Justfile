@@ -659,6 +659,13 @@ mobile-unit filter="": mobile-gen
 mobile-ui filter="": mobile-gen
     ./scripts/mobile-sim.sh ui {{quote(filter)}}
 
+# Runs the bundled exiftool read-only over `sample/` and writes
+# build/kit/golden/metadata.json. The metadata reader's golden tests
+# compare against it and are skipped, with a message, without it.
+# Expected metadata for PhotoXKit's golden tests.
+kit-golden:
+    ./scripts/kit-golden.sh
+
 # Runs on the host Mac with `swift test`; launches nothing.
 # Log: build/kit/test.log.
 # PhotoXKit unit tests on macOS.
@@ -666,7 +673,7 @@ kit-test:
     mkdir -p build/kit
     swift test --package-path Packages/PhotoXKit --scratch-path build/kit/.build > build/kit/test.log 2>&1 \
         || { grep -E "error:|✘" build/kit/test.log | head -40; exit 1; }
-    grep -E "Test run with|warning:" build/kit/test.log || true
+    grep -E "Test run with|skipped|warning:" build/kit/test.log || true
 
 # Signs with the App Store Connect API key (cloud signing; Xcode caches a
 # development cert in the login keychain and profiles under ~/Library).
