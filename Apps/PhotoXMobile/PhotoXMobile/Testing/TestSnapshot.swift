@@ -21,6 +21,10 @@ struct TestSnapshot: Codable, Equatable {
     var viewerZoomPercent: Int?
     var viewerAFPoints: Int?
     var viewerAFFrame: Bool?
+    /// Viewer settings the details panel's quick toggles change.
+    var showAFOverlay: Bool?
+    var showExposurePill: Bool?
+    var detailsOpen: Bool?
     var lastViewed: String?
     /// Photos with changes not yet confirmed on disk.
     var unsaved: Int?
@@ -50,6 +54,9 @@ struct TestSnapshot: Codable, Equatable {
                 let af = viewer.current.metadata.flatMap(AFOverlay.init(metadata:))
                 viewerAFPoints = af?.points.count ?? 0
                 viewerAFFrame = af?.focusFrame != nil
+                showAFOverlay = model.settings.showAFOverlay
+                showExposurePill = model.settings.showExposurePill
+                detailsOpen = model.detailsOpen
             }
         }
     }

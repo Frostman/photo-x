@@ -130,7 +130,7 @@ final class LayoutTests: XCTestCase {
         }
     }
 
-    /// Viewer, details strip and left-handed mode, both ways round, and a
+    /// Viewer, details panel and left-handed mode, both ways round, and a
     /// turn while viewing keeps the photo and fits it to the new window.
     @MainActor
     func testViewerBothWays() throws {
@@ -149,7 +149,7 @@ final class LayoutTests: XCTestCase {
             XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
             let hand = leftHanded ? "left" : "right"
             // sample/ is read-only, so the reason shows above the buttons.
-            let controls = ["viewer.close", "viewer.details", "viewer.settings", "viewer.info", "viewer.exposure",
+            let controls = ["viewer.close", "viewer.details", "viewer.info", "viewer.exposure",
                             "score.pill", "rating.star", "rating.label", "rating.reject",
                             "rating.blockedReason"]
             for o in orientations {
@@ -169,19 +169,34 @@ final class LayoutTests: XCTestCase {
                 screenshot(app, "viewer-\(name)-\(hand)")
 
                 app.buttons["viewer.details"].tap()
-                let strip = element(app, "details.strip")
-                XCTAssertTrue(strip.waitForExistence(timeout: 5))
-                Thread.sleep(forTimeInterval: 0.5)
-                checkControls(app, ["details.close", "rating.star", "rating.label", "rating.reject",
-                                    "score.pill", "rating.blockedReason", "viewer.close", "viewer.exposure"],
+                let panel = element(app, "details.panel")
+                XCTAssertTrue(panel.waitForExistence(timeout: 5))
+                Thread.sleep(forTimeInterval: 0.6) // the photo shrinks with the panel
+                checkControls(app, ["details.afToggle", "details.exposureToggle", "viewer.settings",
+                                    "rating.star", "rating.label", "rating.reject", "score.pill",
+                                    "rating.blockedReason", "viewer.close", "viewer.details", "viewer.exposure"],
                               "details \(name) \(hand)")
-                for id in ["rating.star", "rating.label", "rating.reject", "score.pill", "rating.blockedReason"] {
+                // Docked, as in Photos: the photo and its controls sit beside
+                // the panel, never under it.
+                let p = panel.frame
+                for id in ["viewer.image", "viewer.info", "viewer.exposure", "viewer.close", "viewer.details",
+                           "rating.star", "rating.label", "rating.reject", "score.pill", "rating.blockedReason"] {
                     let f = element(app, id).frame
-                    XCTAssertFalse(f.intersects(strip.frame), "\(id) \(f) under the details strip \(strip.frame) (\(name) \(hand))")
+                    let overlap = f.intersection(p)
+                    XCTAssertFalse(overlap.width > 1 && overlap.height > 1, "\(id) \(f) under the details panel \(p) (\(name) \(hand))")
+                }
+                // Docked at an edge (its glass runs on under the home
+                // indicator or the camera, outside this frame).
+                if p.width > window.width - 140 {
+                    XCTAssertGreaterThan(p.maxY, window.maxY - 40, "panel docked at the bottom (\(name))")
+                    XCTAssertLessThanOrEqual(p.height, window.height / 2 + 1, "at most half the window (\(name))")
+                } else {
+                    XCTAssertTrue(p.minX < window.minX + 70 || p.maxX > window.maxX - 70, "panel docked at a side (\(name))")
+                    XCTAssertGreaterThan(p.height, window.height - 80, "side panel full height (\(name))")
                 }
                 screenshot(app, "details-\(name)-\(hand)")
-                app.buttons["details.close"].tap()
-                XCTAssertFalse(element(app, "details.strip").waitForExistence(timeout: 2))
+                app.buttons["viewer.details"].tap()
+                XCTAssertFalse(element(app, "details.panel").waitForExistence(timeout: 2))
             }
             app.terminate()
         }

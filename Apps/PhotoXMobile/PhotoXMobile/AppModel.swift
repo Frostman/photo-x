@@ -96,7 +96,7 @@ final class AppModel {
     }
     var nextPhotoAfterRating: Bool { settings.nextPhotoAfterRating }
     var showAFOverlay: Bool { settings.showAFOverlay }
-    /// The details strip stays open across photos until closed.
+    /// The details panel stays open across photos until closed.
     var detailsOpen = false
     /// Folders nothing may be written in: test fixtures opened by path
     /// (e.g. the repo's local sample shoot).

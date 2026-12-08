@@ -70,56 +70,141 @@ enum SonyAFNames {
     static func tracking(_ v: Int) -> String { [0: "Off", 1: "Face"][v] ?? "Unknown (\(v))" }
 }
 
-/// The strip from the bottom: exposure, focus, files and a histogram.
-/// Stays open across photos until closed.
-struct DetailsStrip: View {
+/// The details panel, docked as in Photos: under the photo (which shrinks
+/// to fit above it), or on the side of a phone held sideways. Its top row
+/// holds the viewer's quick toggles and Settings, so they stay off the
+/// photo. Stays open across photos until closed with ⓘ or a swipe down.
+struct DetailsPanel: View {
+    @Environment(AppModel.self) private var app
     var photo: IndexedPhoto
     var image: CGImage?
-    var close: () -> Void
-    /// Reports the strip's height, so the viewer's controls sit above it.
+    /// The screen edge it's docked to.
+    var edge: Edge
+    /// Under the photo it scrolls past this height.
+    var maxHeight: CGFloat
+    var openSettings: () -> Void
+    /// Reports the panel's height, so the photo can fit above it.
     var onHeight: (CGFloat) -> Void = { _ in }
     @State private var histogram: [Double] = []
     @State private var histogramFor: String?
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(photo.photo.stem).font(.headline)
-                Spacer()
-                Button("Close details", systemImage: "xmark") { close() }
-                    .labelStyle(.iconOnly).buttonStyle(.glass)
-                    .accessibilityIdentifier("details.close")
-            }
-            // 2 columns on an iPhone, up to 4 on an iPad.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 16, alignment: .topLeading)],
-                      alignment: .leading, spacing: 10) { columns }
+        ScrollView {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .font(.caption)
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(in: .rect(cornerRadius: 18))
-        .padding(.horizontal, 8)
+        .scrollBounceBehavior(.basedOnSize)
+        // Under the photo: as tall as its content, scrolling past maxHeight.
+        .frame(height: edge == .bottom ? min(contentHeight, maxHeight) : nil)
+        .frame(maxHeight: edge == .bottom ? nil : .infinity)
+        .background {
+            Color.clear
+                .glassEffect(.regular, in: shape)
+                .ignoresSafeArea(edges: edge == .bottom ? [.bottom, .horizontal]
+                                 : [.vertical, edge == .leading ? .leading : .trailing])
+        }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("details.strip")
+        .accessibilityIdentifier("details.panel")
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
         .task(id: "\(photo.id)-\(image != nil)") { await computeHistogram() }
     }
 
+    /// Rounded on the side facing the photo.
+    private var shape: UnevenRoundedRectangle {
+        let r: CGFloat = 24
+        switch edge {
+        case .leading: return UnevenRoundedRectangle(bottomTrailingRadius: r, topTrailingRadius: r)
+        case .trailing: return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r)
+        default: return UnevenRoundedRectangle(topLeadingRadius: r, topTrailingRadius: r)
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            camera
+            // 2 columns on an iPhone, more on an iPad.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16, alignment: .topLeading)],
+                      alignment: .leading, spacing: 12) { columns }
+        }
+        .font(.caption)
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(photo.photo.stem + (photo.photo.compressed.map { " · " + ViewerView.typeName($0.name) } ?? " · RAW"))
+                    .font(.headline)
+                if let t = photo.metadata?.captureTime {
+                    Text(String(format: "%04d-%02d-%02d  %02d:%02d:%02d", t.year, t.month, t.day, t.hour, t.minute, t.second)
+                         + (t.subsecondDigits.map { ".\($0)" } ?? ""))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            @Bindable var settings = app.settings
+            quickToggle("AF overlay", "viewfinder", isOn: $settings.showAFOverlay, id: "details.afToggle")
+            quickToggle("Exposure pill", "camera.aperture", isOn: $settings.showExposurePill, id: "details.exposureToggle")
+            Button("Settings", systemImage: "gearshape") { openSettings() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("viewer.settings")
+        }
+    }
+
+    private func quickToggle(_ title: String, _ symbol: String, isOn: Binding<Bool>, id: String) -> some View {
+        Button(title, systemImage: symbol) { isOn.wrappedValue.toggle() }
+            .labelStyle(.iconOnly)
+            .foregroundStyle(isOn.wrappedValue ? Color.yellow : Color.secondary)
+            .buttonStyle(.glass)
+            .accessibilityIdentifier(id)
+            .accessibilityValue(isOn.wrappedValue ? "on" : "off")
+    }
+
+    /// Body and lens, then shutter, aperture, ISO and focal length as chips.
+    @ViewBuilder private var camera: some View {
+        let m = photo.metadata
+        let e = m?.exposure ?? Exposure()
+        let gear = [m?.model, m?.lensModel].compactMap { $0 }.joined(separator: " · ")
+        let chips = Self.exposureChips(e)
+        if !gear.isEmpty || !chips.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if !gear.isEmpty { Text(gear).font(.subheadline) }
+                if !chips.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(chips, id: \.self) { chip in
+                            Text(chip)
+                                .font(.caption.monospacedDigit())
+                                .lineLimit(1)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(.white.opacity(0.12), in: .capsule)
+                        }
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("details.camera")
+        }
+    }
+
+    /// e.g. ["1/400", "f/5.6", "ISO 100", "54 mm"]; the full-frame focal
+    /// length follows when it differs.
+    static func exposureChips(_ e: Exposure) -> [String] {
+        var chips = ViewerView.exposureText(e)?.components(separatedBy: " · ") ?? []
+        if let f = e.focalLength {
+            var mm = "\(f.formatted(.number.precision(.fractionLength(0)))) mm"
+            if let ff = e.focalLength35mm, ff != Int(f.rounded()) { mm += " (\(ff) mm FF)" }
+            chips.append(mm)
+        }
+        return chips
+    }
+
     @ViewBuilder private var columns: some View {
         let m = photo.metadata
-        column("Exposure") {
-            if let t = ViewerView.exposureText(m?.exposure ?? Exposure()) { Text(t) }
-            if let f = m?.exposure.focalLength {
-                Text("\(f.formatted(.number.precision(.fractionLength(0))))mm"
-                     + (m?.exposure.focalLength35mm.map { " (\($0)mm full frame)" } ?? ""))
-            }
-            if let lens = m?.lensModel { Text(lens) }
-            if let body = m?.model { Text(body) }
-            if let t = m?.captureTime {
-                Text(String(format: "%04d-%02d-%02d %02d:%02d:%02d", t.year, t.month, t.day, t.hour, t.minute, t.second)
-                     + (t.subsecondDigits.map { ".\($0)" } ?? ""))
-            }
-        }
         column("Focus") {
             if let s = m?.sony {
                 if let v = s.focusMode { Text(SonyAFNames.focusMode(v)) }
@@ -138,7 +223,7 @@ struct DetailsStrip: View {
             }
         }
         column("Histogram") {
-            Histogram(values: histogram).frame(width: 160, height: 56)
+            Histogram(values: histogram).frame(width: 150, height: 52)
         }
     }
 

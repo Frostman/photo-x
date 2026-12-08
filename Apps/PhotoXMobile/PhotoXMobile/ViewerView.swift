@@ -117,18 +117,49 @@ struct ViewerView: View {
     @Environment(AppModel.self) private var app
     @State var model: ViewerModel
     @State private var showingSettings = false
-    @State private var stripHeight: CGFloat = 0
-    @State private var columnSize: CGSize = .zero
-    @State private var viewHeight: CGFloat = 0
+    @State private var panelHeight: CGFloat = 0
+    @State private var viewSize: CGSize = .zero
 
-    /// The rating column sits beside the details strip instead of above it
-    /// when stacking them doesn't fit (a phone held sideways). A narrower
-    /// strip only gets taller, so this doesn't flip back and forth.
-    private var columnBesideStrip: Bool {
-        app.detailsOpen && columnSize.height + stripHeight + 8 + 24 > viewHeight
+    /// Details dock under the photo, as in Photos; a phone held sideways is
+    /// too short for that, so there they dock on the side away from the
+    /// rating buttons.
+    private var panelOnSide: Bool { viewSize.width > viewSize.height && viewSize.height < 500 }
+    private var panelEdge: Edge {
+        panelOnSide ? (app.settings.leftHanded ? .trailing : .leading) : .bottom
     }
+    static let sidePanelWidth: CGFloat = 340
 
     var body: some View {
+        let open = app.detailsOpen
+        let edge = panelEdge
+        ZStack(alignment: edge == .bottom ? .bottom : edge == .leading ? .leading : .trailing) {
+            // The photo shrinks to the space the panel leaves.
+            photoArea
+                .padding(.bottom, open && edge == .bottom ? panelHeight : 0)
+                .padding(.leading, open && edge == .leading ? Self.sidePanelWidth : 0)
+                .padding(.trailing, open && edge == .trailing ? Self.sidePanelWidth : 0)
+            if open {
+                DetailsPanel(photo: model.current, image: model.image, edge: edge,
+                             maxHeight: max(200, viewSize.height * 0.5),
+                             openSettings: { showingSettings = true },
+                             onHeight: { panelHeight = $0 })
+                    .frame(width: edge == .bottom ? nil : Self.sidePanelWidth)
+                    .transition(.move(edge: edge))
+            }
+        }
+        .background(Color.black.ignoresSafeArea())
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
+        .sheet(isPresented: $showingSettings) { SettingsView() }
+        .modifier(ScoringErrorAlert())
+        .environment(\.colorScheme, .dark)
+        .statusBarHidden()
+    }
+
+    private func setDetails(_ open: Bool) {
+        withAnimation(.snappy(duration: 0.3)) { app.detailsOpen = open }
+    }
+
+    private var photoArea: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let image = model.image {
@@ -138,8 +169,8 @@ struct ViewerView: View {
                               onNeedFullSize: { model.needFullSize() },
                               onSwipe: { model.go(by: $0) },
                               onSwipeVertical: { up in
-                                  if up { app.detailsOpen = true }
-                                  else if app.detailsOpen { app.detailsOpen = false }
+                                  if up { setDetails(true) }
+                                  else if app.detailsOpen { setDetails(false) }
                                   else { app.closeViewer(at: model.current.id) }
                               })
                     .ignoresSafeArea()
@@ -151,7 +182,6 @@ struct ViewerView: View {
                 ProgressView().tint(.white)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewHeight = $0 }
         .overlay(alignment: .topLeading) { infoPill.padding(12) }
         .overlay(alignment: .topTrailing) {
             if app.settings.showExposurePill { exposurePill.padding(12) }
@@ -164,29 +194,16 @@ struct ViewerView: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
                     .accessibilityIdentifier("viewer.close")
-                Button("Details", systemImage: "info.circle") { app.detailsOpen.toggle() }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    .accessibilityIdentifier("viewer.details")
-                Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    .accessibilityIdentifier("viewer.settings")
+                Button("Details", systemImage: app.detailsOpen ? "info.circle.fill" : "info.circle") {
+                    setDetails(!app.detailsOpen)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("viewer.details")
+                .accessibilityValue(app.detailsOpen ? "open" : "closed")
             }
             .padding(12)
-            .padding(.bottom, app.detailsOpen ? stripHeight + 8 : 0)
         }
-        .overlay(alignment: .bottom) {
-            if app.detailsOpen {
-                DetailsStrip(photo: model.current, image: model.image, close: { app.detailsOpen = false },
-                             onHeight: { stripHeight = $0 })
-                    .padding(.bottom, 8)
-                    .padding(app.settings.leftHanded ? .leading : .trailing,
-                             columnBesideStrip ? columnSize.width + 12 : 0)
-                    .transition(.move(edge: .bottom))
-            }
-        }
-        .sheet(isPresented: $showingSettings) { SettingsView() }
         .overlay(alignment: app.settings.leftHanded ? .bottomLeading : .bottomTrailing) {
             VStack(alignment: app.settings.leftHanded ? .leading : .trailing, spacing: 10) {
                 if let reason = app.scoringBlocked(model.current.id) {
@@ -203,13 +220,8 @@ struct ViewerView: View {
                 }
                 ScorePill(photoID: model.current.id)
             }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { columnSize = $0 }
             .padding(12)
-            .padding(.bottom, app.detailsOpen && !columnBesideStrip ? stripHeight + 8 : 0)
         }
-        .modifier(ScoringErrorAlert())
-        .environment(\.colorScheme, .dark)
-        .statusBarHidden()
     }
 
     private var infoPill: some View {

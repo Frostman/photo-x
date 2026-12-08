@@ -14,6 +14,9 @@ final class StartScreenTests: XCTestCase {
         var viewerZoomPercent: Int?
         var viewerAFPoints: Int?
         var viewerAFFrame: Bool?
+        var showAFOverlay: Bool?
+        var showExposurePill: Bool?
+        var detailsOpen: Bool?
         var lastViewed: String?
         var unsaved: Int?
     }
@@ -197,7 +200,7 @@ final class StartScreenTests: XCTestCase {
     }
 
     @MainActor
-    func testDetailsStripAndLeftHandedSetting() throws {
+    func testDetailsPanelTogglesAndLeftHandedSetting() throws {
         let sample = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -209,37 +212,68 @@ final class StartScreenTests: XCTestCase {
         let tile = app.descendants(matching: .any)["grid.tile.DSC04176"]
         XCTAssertTrue(tile.waitForExistence(timeout: 30), "tile")
         tile.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["viewer.image"].waitForExistence(timeout: 10), "viewer")
+        let image = app.descendants(matching: .any)["viewer.image"]
+        XCTAssertTrue(image.waitForExistence(timeout: 10), "viewer")
         XCTAssertTrue(app.descendants(matching: .any)["rating.blockedReason"].exists, "sample/ is read-only")
+        XCTAssertFalse(app.buttons["viewer.settings"].exists, "Settings lives in the details panel")
+        let fullHeight = image.frame.height
 
+        // Opens docked at the bottom; the photo shrinks to fit above it.
         app.buttons["viewer.details"].tap()
-        let strip = app.descendants(matching: .any)["details.strip"]
-        XCTAssertTrue(strip.waitForExistence(timeout: 5), "strip")
+        let panel = app.descendants(matching: .any)["details.panel"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), "panel")
+        XCTAssertEqual(try snapshot(app).detailsOpen, true)
         XCTAssertTrue(app.descendants(matching: .any)["details.histogram"].exists, "histogram")
+        XCTAssertTrue(app.descendants(matching: .any)["details.camera"].exists, "camera row")
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertLessThan(image.frame.height, fullHeight - 50, "the photo makes room")
+        XCTAssertLessThanOrEqual(image.frame.maxY, panel.frame.minY + 1, "the photo sits above the panel")
         screenshot(app, "details")
-        app.descendants(matching: .any)["viewer.image"].swipeLeft()
-        XCTAssertTrue(strip.waitForExistence(timeout: 5), "sticky across photos")
-        app.buttons["details.close"].tap()
-        XCTAssertFalse(app.descendants(matching: .any)["details.strip"].waitForExistence(timeout: 2))
+
+        // Quick toggles in the panel's top row change the viewer settings
+        // (they persist on the simulator, so each is flipped back).
+        let before = try snapshot(app)
+        for (id, key) in [("details.afToggle", \Snapshot.showAFOverlay), ("details.exposureToggle", \Snapshot.showExposurePill)] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.exists, id)
+            button.tap()
+            XCTAssertEqual(try snapshot(app)[keyPath: key], !(before[keyPath: key] ?? true), "\(id) flips it")
+            XCTAssertEqual(button.value as? String, (try snapshot(app)[keyPath: key] ?? false) ? "on" : "off")
+            button.tap()
+            XCTAssertEqual(try snapshot(app)[keyPath: key], before[keyPath: key], "\(id) back")
+        }
+        let exposureShown = app.staticTexts["viewer.exposure"].exists
+        app.buttons["details.exposureToggle"].tap()
+        XCTAssertNotEqual(app.staticTexts["viewer.exposure"].waitForExistence(timeout: 1), exposureShown, "the pill follows the toggle")
+        app.buttons["details.exposureToggle"].tap()
+
+        image.swipeLeft()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), "sticky across photos")
+        app.buttons["viewer.details"].tap()
+        XCTAssertFalse(app.descendants(matching: .any)["details.panel"].waitForExistence(timeout: 2))
+        XCTAssertEqual(try snapshot(app).detailsOpen, false)
 
         let star = app.descendants(matching: .any)["rating.star"]
         let width = app.windows.firstMatch.frame.width
         let toggle = app.switches["settings.leftHanded"]
+        func openSettings() {
+            if !app.buttons["viewer.settings"].exists { app.buttons["viewer.details"].tap() }
+            XCTAssertTrue(app.buttons["viewer.settings"].waitForExistence(timeout: 5), "settings button")
+            app.buttons["viewer.settings"].tap()
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        }
         // Settings persist on the simulator: start from right-handed.
-        app.buttons["viewer.settings"].tap()
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        openSettings()
         if (toggle.value as? String) == "1" { toggle.switches.firstMatch.tap() }
         app.buttons["Done"].tap()
         XCTAssertGreaterThan(star.frame.midX, width / 2, "right-handed")
-        app.buttons["viewer.settings"].tap()
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        openSettings()
         toggle.switches.firstMatch.tap()
         app.buttons["Done"].tap()
         XCTAssertLessThan(app.descendants(matching: .any)["rating.star"].frame.midX, width / 2, "left-handed moves the buttons")
         screenshot(app, "left-handed")
         // Leave the setting as it was.
-        app.buttons["viewer.settings"].tap()
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        openSettings()
         toggle.switches.firstMatch.tap()
         app.buttons["Done"].tap()
     }
