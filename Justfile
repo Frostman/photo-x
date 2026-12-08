@@ -696,8 +696,9 @@ mobile-testflight:
 
 # `build` is the build number (CFBundleVersion, e.g. 202612070556), shown
 # in TestFlight next to the version. Every upload already goes to "Dev";
-# use this for a retry or another group. "Family" gets a build only after
-# the owner has said so for that build.
+# use this for a retry or another group. "Friends & Family" gets a build
+# only after the owner has said so for that build (quote the name:
+# just mobile-testflight-group 202612070556 "Friends & Family").
 # Add an uploaded mobile build to a TestFlight group.
 mobile-testflight-group build group:
     ./scripts/testflight-group.sh dev.frostman.PhotoX {{quote(build)}} {{quote(group)}}

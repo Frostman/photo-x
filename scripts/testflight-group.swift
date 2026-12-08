@@ -9,6 +9,7 @@
 // up to <wait-minutes>), then adds it to the group. A group that already
 // gets every build automatically is left alone. Uploads are internal-only
 // (testFlightInternalTestingOnly), so only internal groups are accepted.
+// Warns when the group has no testers.
 // Nothing is kept on disk: an ephemeral URL session, no cache. Output goes
 // to the terminal; App Store Connect error details are passed through and
 // can name resource IDs, so don't paste them anywhere public.
@@ -166,6 +167,25 @@ func run() async throws {
     case nil:
         throw Failure(description: "App Store Connect didn't say whether \"\(groupName)\" is internal")
     }
+
+    // A group without testers takes the build silently and nobody sees it.
+    // Only warns (the owner may add testers later), before the wait and
+    // again at the end, where it can't scroll away.
+    var testerWarning: String?
+    let reply = try? await client.call("GET", "betaGroups/\(groupID)/betaTesters",
+                                       query: ["limit": "1", "fields[betaTesters]": "state"])
+    if let reply, reply.status == 200,
+       let total = ((reply.json["meta"] as? [String: Any])?["paging"] as? [String: Any])?["total"] as? Int
+           ?? (reply.json["data"] as? [Any])?.count {
+        if total == 0 {
+            testerWarning = "warning: TestFlight group \"\(groupName)\" has no testers, so nobody will see"
+                + " this build; add testers in App Store Connect (TestFlight → \(groupName) → Testers)"
+        }
+    } else {
+        testerWarning = "warning: couldn't count the testers in \"\(groupName)\"; check it has some"
+    }
+    if let testerWarning { print("[testflight-group] \(testerWarning)") }
+    defer { if let testerWarning { print("[testflight-group] \(testerWarning)") } }
 
     // Wait for processing.
     var buildID: String?
