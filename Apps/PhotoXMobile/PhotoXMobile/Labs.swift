@@ -5,9 +5,10 @@ import PhotoXLabs
 import SwiftUI
 import UIKit
 
-/// Labs: benchmarks and checks for cards, drives, shares and devices.
-/// Read-only for now; nothing here writes next to the photos. Results stay
-/// in the app's own container.
+/// Labs: benchmarks and checks for cards, drives, shares and devices. The
+/// read-only part never writes next to the photos; the Dangerous card test
+/// (`CardTestModel`) writes only existing sidecars, through the app's queue.
+/// Results stay in the app's own container.
 @MainActor @Observable
 final class LabsModel {
     enum Entry: Identifiable, Equatable {
@@ -142,17 +143,23 @@ struct LabsView: View {
     @State private var picking = false
     @State private var includeNames = false
     @State private var confirmClear = false
+    @State private var confirmCardTest = false
+    @State private var confirmForget = false
 
     private var labs: LabsModel { app.labs }
+    private var cardTest: CardTestModel { app.cardTest }
     private var folder: URL? { shootFolder ?? picked }
 
     var body: some View {
         Form {
             folderSection
             readOnlySection
+            // A saved test stays restorable even where Start is hidden.
+            if cardTest.allowed || cardTest.unrestored != nil || cardTest.unreadable { dangerousSection }
             resultsSection
         }
         .navigationTitle("Labs")
+        .task { await cardTest.checkAllowed() }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { picked = url }
         }
@@ -197,11 +204,11 @@ struct LabsView: View {
                 HStack {
                     ProgressView()
                     Text(phaseText).monospacedDigit()
+                        .accessibilityIdentifier("labs.progress")
                     Spacer()
                     Button("Stop", role: .cancel) { labs.stop() }
                         .accessibilityIdentifier("labs.stop")
                 }
-                .accessibilityIdentifier("labs.progress")
             } else {
                 Button("Run benchmark", systemImage: "speedometer") {
                     if let folder { labs.run(folder, scoped: shootFolder == nil, screenPixels: screenPixels) }
@@ -231,6 +238,117 @@ struct LabsView: View {
                 Both only read; nothing is written on the card, drive or share.
                 """)
         }
+    }
+
+    /// TestFlight and Debug builds only (`LabsGate`).
+    private var dangerousSection: some View {
+        Section {
+            if shootFolder == nil {
+                if cardTest.unrestored != nil || cardTest.unreadable {
+                    unrestoredNotice
+                } else {
+                    Text("The card test runs on an open shoot: open a folder on a spare card or share, then Settings → Labs.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                cardTestControls
+            }
+        } header: {
+            Text("Dangerous")
+        } footer: {
+            Text("""
+                Card test: changes the star rating of up to \(CardTest.photoCount) photos that already have a \
+                sidecar, about four times a second, the way your taps do. Pull the card, replug it, swap cards or \
+                drop the share while it runs, then reopen the folder and tap Restore to put every rating back. \
+                Until then those photos can’t be rated. Only their sidecars are written; the photos never are. Restore brings back the ratings, not the \
+                files byte for byte (each sidecar keeps a new modification date). Use a spare card or a copy of a shoot.
+                """)
+        }
+    }
+
+    @ViewBuilder private var cardTestControls: some View {
+        if case .shoot(let shoot) = app.screen {
+            let picks = cardTest.candidates(shoot)
+            if cardTest.state == .running {
+                HStack {
+                    ProgressView()
+                    Text("Changing ratings: \(cardTest.sent) changes sent").monospacedDigit()
+                        .accessibilityIdentifier("labs.cardTest.progress")
+                    Spacer()
+                    Button("Stop", role: .cancel) { cardTest.stop() }
+                        .accessibilityIdentifier("labs.cardTest.stop")
+                }
+            } else if cardTest.allowed {
+                Button("Start card test", systemImage: "sdcard") { confirmCardTest = true }
+                    .disabled(cardTest.blocked(app) != nil || cardTest.busy || labs.running)
+                    .accessibilityIdentifier("labs.cardTest.start")
+                    .confirmationDialog("Change the ratings of these sidecars?", isPresented: $confirmCardTest,
+                                        titleVisibility: .visible) {
+                        Button("Start card test", role: .destructive) { Task { await cardTest.start(app) } }
+                            .accessibilityIdentifier("labs.cardTest.confirm")
+                    } message: {
+                        Text(picks.map(\.photo.sidecarName).joined(separator: ", ")
+                            + ": star ratings change until you stop. Restore puts them back.")
+                    }
+            }
+            if cardTest.allowed, let reason = cardTest.blocked(app), cardTest.state != .running {
+                Text(reason).font(.callout).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("labs.cardTest.blocked")
+            }
+            if let status = cardTestStatus {
+                Text(status).font(.callout)
+                    .foregroundStyle(isRestored ? Color.secondary : Color.orange)
+                    .accessibilityIdentifier("labs.cardTest.status")
+            }
+            if cardTest.unrestored != nil {
+                if cardTest.isTested(shoot) {
+                    Button("Restore ratings", systemImage: "arrow.uturn.backward") { Task { await cardTest.restore(app) } }
+                        .disabled(cardTest.state == .restoring || cardTest.state == .starting)
+                        .accessibilityIdentifier("labs.cardTest.restore")
+                } else {
+                    unrestoredNotice
+                }
+            } else if cardTest.unreadable {
+                unrestoredNotice
+            }
+        }
+    }
+
+    private var isRestored: Bool {
+        if case .restored = cardTest.state { true } else { false }
+    }
+
+    private var cardTestStatus: String? {
+        switch cardTest.state {
+        case .idle, .starting, .running: nil
+        case .stopped(let why): "Stopped after \(cardTest.sent) changes. \(why)"
+        case .restoring: "Putting ratings back…"
+        case .restored(let n): "All \(n) ratings are back."
+        case .failed(let why): why
+        }
+    }
+
+    /// A test whose ratings aren't back (or can't be read), seen from
+    /// another folder or the start screen.
+    @ViewBuilder private var unrestoredNotice: some View {
+        Group {
+            if let record = cardTest.unrestored {
+                Text("A card test on “\(record.folderName)” changed \(record.entries.count) ratings that aren’t back yet. Open that folder, then Settings → Labs → Restore ratings.")
+            } else {
+                Text("The last card test’s saved ratings can’t be read right now.")
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.orange)
+        .accessibilityIdentifier("labs.cardTest.unrestored")
+        Button("Forget the test", systemImage: "xmark.circle", role: .destructive) { confirmForget = true }
+            .disabled(cardTest.busy)
+            .accessibilityIdentifier("labs.cardTest.forget")
+            .confirmationDialog("Forget the card test?", isPresented: $confirmForget, titleVisibility: .visible) {
+                Button("Forget", role: .destructive) { Task { await cardTest.forget() } }
+            } message: {
+                Text("Its photos keep the ratings the test left, and can be rated again; PhotoX won’t put the old ratings back.")
+            }
     }
 
     private var resultsSection: some View {

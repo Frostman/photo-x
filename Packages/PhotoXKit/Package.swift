@@ -4,8 +4,8 @@
 //
 // Dependencies run one way: Model ← Files ← Metadata ← Sidecar / Indexing;
 // Imaging reads through Files; Overlay depends on Model only; Labs (timings
-// for the app's Labs screen) sits on top of Indexing and Imaging. Nothing here imports UIKit,
-// AppKit or SwiftUI.
+// and the card test for the app's Labs screen) sits on top of Indexing,
+// Imaging and Sidecar. Nothing here imports UIKit, AppKit or SwiftUI.
 import PackageDescription
 
 let package = Package(
@@ -31,7 +31,7 @@ let package = Package(
         .target(name: "PhotoXIndexing", dependencies: ["PhotoXModel", "PhotoXFiles", "PhotoXMetadata", "PhotoXSidecar"]),
         .target(name: "PhotoXImaging", dependencies: ["PhotoXModel", "PhotoXFiles"]),
         .target(name: "PhotoXOverlay", dependencies: ["PhotoXModel"]),
-        .target(name: "PhotoXLabs", dependencies: ["PhotoXModel", "PhotoXFiles", "PhotoXIndexing", "PhotoXImaging"]),
+        .target(name: "PhotoXLabs", dependencies: ["PhotoXModel", "PhotoXFiles", "PhotoXIndexing", "PhotoXImaging", "PhotoXSidecar"]),
         .target(name: "PhotoXTestSupport", dependencies: ["PhotoXModel", "PhotoXFiles"]),
 
         .testTarget(name: "PhotoXModelTests", dependencies: ["PhotoXModel"]),
@@ -41,6 +41,6 @@ let package = Package(
         .testTarget(name: "PhotoXIndexingTests", dependencies: ["PhotoXIndexing", "PhotoXModel", "PhotoXFiles", "PhotoXSidecar", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXImagingTests", dependencies: ["PhotoXImaging", "PhotoXModel", "PhotoXFiles", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXOverlayTests", dependencies: ["PhotoXOverlay"]),
-        .testTarget(name: "PhotoXLabsTests", dependencies: ["PhotoXLabs", "PhotoXIndexing", "PhotoXModel", "PhotoXFiles", "PhotoXTestSupport"]),
+        .testTarget(name: "PhotoXLabsTests", dependencies: ["PhotoXLabs", "PhotoXIndexing", "PhotoXModel", "PhotoXFiles", "PhotoXSidecar", "PhotoXTestSupport"]),
     ]
 )

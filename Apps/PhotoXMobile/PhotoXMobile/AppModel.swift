@@ -93,6 +93,8 @@ final class AppModel {
     let settings: AppSettings
     /// Benchmarks, checks and every folder open's time.
     let labs: LabsModel
+    /// Labs' card test (Dangerous section).
+    let cardTest: CardTestModel
     /// Star and Label tap values (pins change them in the value list).
     var defaultRating: Rating {
         get { settings.defaultRating }
@@ -120,9 +122,10 @@ final class AppModel {
 
     init(fileSystem: any FileSystem = LocalFileSystem(), writeFS: any SidecarFileSystem = LocalFileSystem(),
          journalURL: URL = AppModel.defaultJournalURL, labsURL: URL? = LabsModel.defaultHistoryURL,
-         defaults: UserDefaults = .standard) {
+         cardTestURL: URL? = CardTestModel.defaultURL, defaults: UserDefaults = .standard) {
         self.fileSystem = fileSystem
         labs = LabsModel(historyURL: labsURL)
+        cardTest = CardTestModel(url: cardTestURL)
         self.writeFS = writeFS
         self.defaults = defaults
         settings = AppSettings(defaults: defaults)
@@ -261,27 +264,61 @@ final class AppModel {
     // MARK: Scoring
 
     /// Why `id` can't be scored now, or nil.
-    func scoringBlocked(_ id: String) -> String? {
+    /// `forCardTest`: the card test's own change, which may change its photos.
+    func scoringBlocked(_ id: String, forCardTest: Bool = false) -> String? {
         if let scoringUnavailable { return scoringUnavailable }
         guard case .shoot(let shoot) = screen else { return "No shoot open." }
         guard !readOnlyFolders.contains(shoot.folder.standardizedFileURL.path) else { return "This folder is read-only." }
         guard shoot.volume != nil else { return "This location can’t be written to." }
         guard let photo = shoot.index.photos.first(where: { $0.id == id }) else { return "Unknown photo." }
         if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
+        if !forCardTest, let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),
+           test.holds(sidecarName: photo.photo.sidecarName, photo: Self.check(photo)) {
+            return "This photo is in a Labs card test. Restore its rating in Settings → Labs first."
+        }
         return nil
     }
+
+    /// A change by Labs' card test: only on this photo (by its check) in
+    /// this folder, and only over a sidecar that's there already.
+    struct CardTestPin: Equatable {
+        var folder: URL
+        var photo: PhotoCheck
+    }
+
+    /// Why the card test's last change didn't go through (kept apart from
+    /// `lastError`, which the viewer shows as an alert).
+    private(set) var cardTestError: String?
 
     /// Applies `action` to the photo `id`: shown at once, saved on the
     /// device, then written by the queue. Returns false (nothing changed)
     /// when it can't be saved or scoring is blocked.
+    /// `pin`: Labs' card test (see `CardTestPin`).
     @discardableResult
-    func score(_ action: ScoreAction, photo id: String) async -> Bool {
+    func score(_ action: ScoreAction, photo id: String, pin: CardTestPin? = nil) async -> Bool {
         // One at a time, each from the score the previous one left, so
         // quick presses never compute from a stale score.
         let previous = scoringTail
         let task = Task { @MainActor in
             _ = await previous?.value
-            return await self.scoreNow(action, photo: id)
+            return await self.scoreNow(action, photo: id, pin: pin)
+        }
+        scoringTail = task
+        return await task.value
+    }
+
+    /// Sets the photo's `xmp:Rating` to exactly `rating` (nil: none), the
+    /// same way a tap changes it. Labs' card test restores ratings with it.
+    @discardableResult
+    func setRating(_ rating: String?, photo id: String, pin: CardTestPin) async -> Bool {
+        let previous = scoringTail
+        let task = Task { @MainActor in
+            _ = await previous?.value
+            return await self.change(photo: id, pin: pin) { before in
+                var fields = SidecarFields(before)
+                fields.rating = rating
+                return (SidecarIntent(rating: .some(rating)), fields.score)
+            }
         }
         scoringTail = task
         return await task.value
@@ -289,27 +326,43 @@ final class AppModel {
 
     private var scoringTail: Task<Bool, Never>?
 
-    private func scoreNow(_ action: ScoreAction, photo id: String) async -> Bool {
-        if let reason = scoringBlocked(id) {
-            lastError = reason
+    private func scoreNow(_ action: ScoreAction, photo id: String, pin: CardTestPin?) async -> Bool {
+        await change(photo: id, pin: pin) { before in
+            let after = before.applying(action)
+            guard after != before else { return nil }
+            var intent = SidecarIntent()
+            let (b, a) = (SidecarFields(before), SidecarFields(after))
+            if a.rating != b.rating { intent.rating = .some(a.rating) }
+            if a.label != b.label { intent.label = .some(a.label) }
+            return (intent, after)
+        }
+    }
+
+    /// Journals and queues the change `make` derives from the photo's shown
+    /// score (nil: nothing to change), then shows the new score.
+    private func change(photo id: String, pin: CardTestPin?, _ make: (Score) -> (SidecarIntent, Score)?) async -> Bool {
+        func refuse(_ reason: String) -> Bool {
+            if pin == nil { lastError = reason } else { cardTestError = reason }
             return false
+        }
+        if pin != nil { cardTestError = nil }
+        if let reason = scoringBlocked(id, forCardTest: pin != nil) { return refuse(reason) }
+        if let pin {
+            guard case .shoot(let open) = screen, open.folder == pin.folder,
+                  let photo = open.index.photos.first(where: { $0.id == id }), Self.check(photo) == pin.photo,
+                  case .fields = photo.sidecar else {
+                return refuse("The tested shoot isn’t the open one any more.")
+            }
         }
         guard case .shoot(let shoot) = screen, let volume = shoot.volume,
               let photo = shoot.index.photos.first(where: { $0.id == id }), let onDisk = photo.sidecar.fields else { return false }
-        let before = shoot.score(id)
-        let after = before.applying(action)
-        guard after != before else { return true }
-        var intent = SidecarIntent()
-        let (b, a) = (SidecarFields(before), SidecarFields(after))
-        if a.rating != b.rating { intent.rating = .some(a.rating) }
-        if a.label != b.label { intent.label = .some(a.label) }
+        guard let (intent, after) = make(shoot.score(id)) else { return true }
         let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
         let check = Self.check(photo)
         do {
             try await queue.enqueue(intent, at: location, shownOnDisk: onDisk, photo: check)
         } catch {
-            lastError = "Couldn’t save the change on this device: \(error)"
-            return false
+            return refuse("Couldn’t save the change on this device: \(error)")
         }
         guard case .shoot(var current) = screen, current.folder == shoot.folder else { return true }
         current.scores[id] = after

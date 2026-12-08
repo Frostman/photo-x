@@ -13,6 +13,9 @@ final class LabsTests: XCTestCase {
         var labsLastIndexed: Int?
         var labsLastLoads: Int?
         var labsLastError: String?
+        var cardTestState: String
+        var cardTestSent: Int
+        var cardTestUnrestored: Int?
     }
 
     private var sample: URL {
@@ -150,6 +153,48 @@ final class LabsTests: XCTestCase {
         XCTAssertTrue(newest.label.contains("Folder open"), newest.label)
         XCTAssertTrue(newest.label.contains("40 photos"), newest.label)
         screenshot(app, "settings")
+    }
+
+    /// Dangerous: the card test changes the ratings of photos that have a
+    /// sidecar, stops, and puts every rating back. Debug builds show it.
+    @MainActor
+    func testCardTestChangesRatingsAndRestoresThem() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:12", "-PhotoXFixtureSidecars", "4"]
+        app.launch()
+        XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 20))
+        element(app, "grid.settings").tap()
+        XCTAssertTrue(element(app, "settings.labs").waitForExistence(timeout: 5))
+        element(app, "settings.labs").tap()
+
+        reveal(app, "labs.cardTest.start").tap()
+        let confirm = app.buttons.matching(identifier: "labs.cardTest.confirm").firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let deadline = Date().addingTimeInterval(20)
+        var s = try snapshot(app)
+        while s.cardTestSent < 6, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.3)
+            s = try snapshot(app)
+        }
+        XCTAssertEqual(s.cardTestState, "running")
+        XCTAssertGreaterThanOrEqual(s.cardTestSent, 6)
+        XCTAssertEqual(s.cardTestUnrestored, 4)
+        screenshot(app, "card-test-running")
+        reveal(app, "labs.cardTest.stop").tap()
+
+        reveal(app, "labs.cardTest.restore").tap()
+        let restoreDeadline = Date().addingTimeInterval(20)
+        s = try snapshot(app)
+        while s.cardTestState != "restored", Date() < restoreDeadline {
+            Thread.sleep(forTimeInterval: 0.3)
+            s = try snapshot(app)
+        }
+        XCTAssertEqual(s.cardTestState, "restored")
+        XCTAssertNil(s.cardTestUnrestored)
+        let status = reveal(app, "labs.cardTest.status")
+        XCTAssertTrue(status.label.contains("All 4 ratings are back"), status.label)
+        screenshot(app, "card-test-restored")
     }
 
     /// The real sample shoot: photos load as the viewer loads them.

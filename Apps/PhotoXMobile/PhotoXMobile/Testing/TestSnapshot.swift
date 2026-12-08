@@ -35,8 +35,23 @@ struct TestSnapshot: Codable, Equatable {
     var labsLastIndexed: Int?
     var labsLastLoads: Int?
     var labsLastError: String?
+    /// Labs' card test: state, changes sent, a test waiting for Restore.
+    var cardTestState: String
+    var cardTestSent: Int
+    var cardTestUnrestored: Int?
 
     @MainActor init(_ model: AppModel) {
+        cardTestState = switch model.cardTest.state {
+        case .idle: "idle"
+        case .starting: "starting"
+        case .running: "running"
+        case .stopped: "stopped"
+        case .restoring: "restoring"
+        case .restored: "restored"
+        case .failed: "failed"
+        }
+        cardTestSent = model.cardTest.sent
+        cardTestUnrestored = model.cardTest.unrestored?.entries.count
         labsRuns = model.labs.contents.runs.count
         labsOpens = model.labs.contents.opens.count
         labsRunning = model.labs.running
