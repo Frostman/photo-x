@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import PhotoXFiles
+import PhotoXIndexing
 @testable import PhotoXLabs
 import PhotoXModel
 import PhotoXTestSupport
@@ -94,10 +95,18 @@ struct LabsTests {
         #expect(result.screenLoadMs.n == Benchmark.loadCount)
         #expect(result.fullLoadMs.n == Benchmark.loadCount)
         #expect(result.loadFailures == 0)
+        #expect(result.loadReadMs?.n == Benchmark.loadCount)
+        #expect(result.screenDecodeMs?.n == Benchmark.loadCount)
+        #expect(result.fullDecodeMs?.n == Benchmark.loadCount)
+        #expect(result.loadReadMB?.n == Benchmark.loadCount)
         #expect(result.rawReadMBps.n == Benchmark.readCount)
         #expect(result.hifJPGReadMBps.n == Benchmark.readCount)
         #expect(result.thermalStart == "nominal" && result.thermalEnd == "nominal")
         #expect(phases.value.contains(.indexing(done: 20, total: 20)))
+        // The parallel-reads passes: every photo, once per setting, in order.
+        #expect(result.parallel?.map(\.inFlight) == Benchmark.compareInFlight)
+        #expect(result.parallel?.allSatisfy { $0.photos == 20 } == true)
+        #expect(phases.value.contains(.comparing(inFlight: 16, done: 20, total: 20)))
         // Nothing written: the same files, and no write-side call at all.
         #expect(try fs.names(in: Self.folder).sorted() == before)
         #expect(fs.counts.writeSteps.isEmpty)
@@ -127,6 +136,40 @@ struct LabsTests {
         let result = await task.value
         #expect(result.stopped)
         #expect(result.screenLoadMs.n == 0)
+        #expect(result.parallel == nil)
+    }
+
+    @Test func parallelPassesIndexAtMostCompareCountPhotosSpreadThroughTheShoot() async throws {
+        let fs = try Self.shoot(Benchmark.compareCount + 30)
+        let index = try await Indexer.index(Self.folder, using: fs)
+        let runs = await Benchmark.compare(index, using: fs, clock: { ProcessInfo.processInfo.systemUptime },
+                                           progress: { _ in })
+        #expect(runs.count == Benchmark.compareInFlight.count)
+        #expect(runs.allSatisfy { $0.photos == Benchmark.compareCount })
+        // The subset keeps whole photos: the sidecar of a chosen photo too.
+        let subset = SubsetFileSystem(fs, names: ["DSC00002.ARW", "DSC00002.JPG", "DSC00002.xmp"])
+        #expect(try subset.names(in: Self.folder).sorted() == ["DSC00002.ARW", "DSC00002.JPG", "DSC00002.xmp"])
+        #expect(try subset.read(Self.folder.appending(path: "DSC00001.JPG"), offset: 0, length: 4).count == 4)
+        #expect(fs.counts.writeSteps.isEmpty)
+    }
+
+    /// Results saved before the read/decode split and the parallel passes
+    /// still load (a phone keeps its history across app updates).
+    @Test func historySavedBeforeNewFieldsStillLoads() throws {
+        let run = BenchmarkResult(date: Date(), context: Self.context, repeatRun: false, thermalStart: "nominal")
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(LabsHistory.Contents(runs: [run])))
+            as? [String: Any])
+        var runs = try #require(json["runs"] as? [[String: Any]])
+        for key in ["loadReadMs", "loadReadMB", "screenDecodeMs", "fullDecodeMs", "parallel"] { runs[0][key] = nil }
+        json["runs"] = runs
+        let url = FileManager.default.temporaryDirectory.appending(path: "photox-labs-\(UUID().uuidString)/labs.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        let loaded = LabsHistory(url: url).current.runs
+        #expect(loaded.count == 1)
+        #expect(loaded.first?.loadReadMs == nil && loaded.first?.parallel == nil)
+        #expect(!LabsReport.text(loaded[0], includeNames: false).contains("of which"))
     }
 
     @Test func historyKeepsNewestFirstCapsAndSurvivesReload() throws {
@@ -172,6 +215,22 @@ struct LabsTests {
         #expect(plain.contains("5.0 photos/s"))
         #expect(plain.contains("RAW median 90.0 MB/s, slowest 80.0 MB/s (3)"))
         #expect(plain.contains("repeat run"))
+        #expect(!plain.contains("of which"))
+        run.screenLoadMs = Stats([210, 230])
+        run.loadReadMs = Stats([200, 220])
+        run.loadReadMB = Stats([12.5])
+        run.screenDecodeMs = Stats([10])
+        run.fullDecodeMs = Stats([30])
+        run.parallel = [ParallelRun(inFlight: 4, photos: 200, seconds: 4), ParallelRun(inFlight: 16, photos: 200, seconds: 1),
+                        ParallelRun(inFlight: 4, photos: 200, seconds: 3.9)]
+        let split = LabsReport.text(run, includeNames: false)
+        #expect(split.contains("of which reading the file median 220 ms"), "\(split)")
+        #expect(split.contains("12.5 MB median"))
+        #expect(split.contains("of which decoding at screen size median 10.0 ms"))
+        #expect(split.contains("Indexing 200 photos again"))
+        #expect(split.contains("  4 at a time (the app's setting): 4.0 s, 50.0 photos/s"))
+        #expect(split.contains("  16 at a time: 1.0 s, 200 photos/s"))
+        #expect(split.contains("  4 at a time again (the app's setting): 3.9 s, 51.3 photos/s"))
         #expect(!plain.lowercased().contains("preview"))
         #expect(LabsReport.f(0.04) == "0.04")
         #expect(LabsReport.f(12.34) == "12.3")

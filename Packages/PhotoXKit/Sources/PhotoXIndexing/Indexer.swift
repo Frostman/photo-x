@@ -73,7 +73,10 @@ public enum IndexError: Error, Sendable, Equatable {
 /// the main image's first bytes (metadata and thumbnail), and the sidecar.
 /// `inFlight` photos at a time.
 public enum Indexer {
-    public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = 4,
+    /// Photos read at a time when opening a folder.
+    public static let defaultInFlight = 4
+
+    public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = defaultInFlight,
                              clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
                              progress: @escaping @Sendable (IndexProgress) -> Void = { _ in }) async throws -> ShootIndex {
         var names: [String] = []

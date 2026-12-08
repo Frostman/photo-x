@@ -43,6 +43,10 @@ struct ImageLoaderTests {
                                         in: Self.folder, using: fs2, maxPixelSize: nil)
         #expect(full.width == 300)
         #expect(fs2.counts.bytesRead["DSC00001.ARW"] == jpeg.count)
+        // `read` hands back exactly the bytes `load` decodes.
+        let bytes = try ImageLoader.read(Self.photo(raw: true, compressed: false), embeddedJPEGs: [range],
+                                         in: Self.folder, using: fs2)
+        #expect(bytes == jpeg)
     }
 
     @Test func noImageFileIsAFailure() {

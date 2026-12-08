@@ -23,15 +23,21 @@ public enum ImageLoader {
     /// side (nil: full size).
     public static func load(_ photo: Photo, embeddedJPEGs: [Range<Int64>], in folder: URL,
                             using fs: some FileSystem, maxPixelSize: Int?) throws -> CGImage {
+        try ImageDecoder.decode(read(photo, embeddedJPEGs: embeddedJPEGs, in: folder, using: fs),
+                                maxPixelSize: maxPixelSize)
+    }
+
+    /// The bytes `load` decodes: the whole HIF/JPG, or the embedded JPEG's range.
+    public static func read(_ photo: Photo, embeddedJPEGs: [Range<Int64>], in folder: URL,
+                            using fs: some FileSystem) throws -> Data {
         guard let (file, range) = source(of: photo, embeddedJPEGs: embeddedJPEGs) else {
             throw ImageDecoder.Failure(reason: "no image file")
         }
         let url = folder.appending(path: file.name)
-        let data = if let range {
+        return if let range {
             try fs.read(url, offset: range.lowerBound, length: range.count)
         } else {
             try fs.read(url, offset: 0, length: maxWholeFile)
         }
-        return try ImageDecoder.decode(data, maxPixelSize: maxPixelSize)
     }
 }

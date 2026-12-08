@@ -1,5 +1,6 @@
 import Foundation
 import PhotoXFiles
+import PhotoXIndexing
 
 /// How long one real folder open took (the indexer, start to finish). Taken
 /// from every open, so the cold number for each card, SSD or share builds
@@ -116,8 +117,24 @@ public enum LabsReport {
         lines.append("Viewer loads (HIF/JPG, or a lone RAW's embedded JPEG):")
         lines.append("  screen size (\(run.screenPixels) px) " + ms(run.screenLoadMs))
         lines.append("  full size " + ms(run.fullLoadMs))
+        if let read = run.loadReadMs {
+            lines.append("  of which reading the file " + ms(read)
+                + (run.loadReadMB.map { $0.n > 0 ? ", \(f($0.p50)) MB median" : "" } ?? ""))
+            if let decode = run.screenDecodeMs { lines.append("  of which decoding at screen size " + ms(decode)) }
+            if let decode = run.fullDecodeMs { lines.append("  of which decoding at full size " + ms(decode)) }
+        }
         if run.loadFailures > 0 { lines.append("  failed: \(run.loadFailures)") }
         lines.append("Whole-file reads: RAW " + rate(run.rawReadMBps) + "; HIF/JPG " + rate(run.hifJPGReadMBps))
+        if let passes = run.parallel, let first = passes.first {
+            lines.append("Indexing \(first.photos) photos again, after the first index (photos read at a time):")
+            var seen = Set<Int>()
+            for pass in passes {
+                let again = seen.insert(pass.inFlight).inserted ? "" : " again"
+                let setting = pass.inFlight == Indexer.defaultInFlight ? " (the app's setting)" : ""
+                lines.append("  \(pass.inFlight) at a time\(again)\(setting): \(f(pass.seconds)) s, "
+                    + "\(f(pass.photosPerSecond)) photos/s")
+            }
+        }
         lines.append("Heat: \(run.thermalStart) → \(run.thermalEnd); whole run \(f(run.seconds)) s")
         return lines.joined(separator: "\n")
     }

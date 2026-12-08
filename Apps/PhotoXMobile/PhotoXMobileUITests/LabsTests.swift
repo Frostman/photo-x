@@ -116,6 +116,8 @@ final class LabsTests: XCTestCase {
         let text = element(app, "labs.resultText")
         XCTAssertTrue(text.waitForExistence(timeout: 5))
         XCTAssertTrue(text.label.contains("30 of 30 photos"), text.label)
+        XCTAssertTrue(text.label.contains("Indexing 30 photos again"), text.label)
+        XCTAssertTrue(text.label.contains("4 at a time (the app's setting)"), text.label)
         XCTAssertFalse(text.label.contains("PhotoXFixture"), "names stay out unless included")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
@@ -173,6 +175,9 @@ final class LabsTests: XCTestCase {
         XCTAssertTrue(text.label.contains("screen size"), text.label)
         XCTAssertFalse(text.label.contains("failed:"), text.label)
         XCTAssertTrue(text.label.contains("MB/s"), text.label)
+        XCTAssertTrue(text.label.contains("of which reading the file"), text.label)
+        XCTAssertTrue(text.label.contains("of which decoding at screen size"), text.label)
+        XCTAssertTrue(text.label.contains("16 at a time"), text.label)
         screenshot(app, "sample-result")
     }
 }

@@ -225,7 +225,8 @@ struct LabsView: View {
         } footer: {
             Text("""
                 Benchmark: indexes the whole folder as opening it would, loads a few photos as the viewer does, \
-                and times whole-file reads. Folder location: whether the card, drive or share looks the same as \
+                times whole-file reads, then indexes up to \(Benchmark.compareCount) photos again with different \
+                numbers read at a time. Folder location: whether the card, drive or share looks the same as \
                 the last time a folder of this name was opened or checked (try it after replugging). \
                 Both only read; nothing is written on the card, drive or share.
                 """)
@@ -283,6 +284,8 @@ struct LabsView: View {
         case .indexing(let done, let total)?: total > 0 ? "Indexing \(done.formatted()) / \(total.formatted())" : "Listing…"
         case .loading(let done, let total)?: "Loading photos \(done + 1) / \(total)"
         case .reading(let done, let total)?: "Reading files \(done + 1) / \(total)"
+        case .comparing(let inFlight, let done, let total)?:
+            "Indexing again, \(inFlight) at a time: \(done.formatted()) / \(total.formatted())"
         case nil: ""
         }
     }

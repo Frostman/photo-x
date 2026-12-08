@@ -56,11 +56,37 @@ public struct BenchmarkResult: Codable, Sendable, Identifiable, Equatable {
     public var screenPixels = 0
     public var loadFailures = 0
 
+    // The same loads split: reading the bytes, then decoding them. Nil in
+    // results saved before the split (as are the fields below).
+    public var loadReadMs: Stats?
+    public var loadReadMB: Stats?
+    public var screenDecodeMs: Stats?
+    public var fullDecodeMs: Stats?
+
     // Whole-file reads in 8 MB chunks.
     public var rawReadMBps = Stats([])
     public var hifJPGReadMBps = Stats([])
 
+    /// Indexing part of the folder again with different numbers of photos
+    /// read at a time.
+    public var parallel: [ParallelRun]?
+
     public var photosPerSecond: Double { indexSeconds > 0 ? Double(indexed) / indexSeconds : 0 }
+}
+
+/// One indexing pass of the parallel-reads comparison.
+public struct ParallelRun: Codable, Sendable, Equatable {
+    public var inFlight: Int
+    public var photos: Int
+    public var seconds: Double
+
+    public init(inFlight: Int, photos: Int, seconds: Double) {
+        self.inFlight = inFlight
+        self.photos = photos
+        self.seconds = seconds
+    }
+
+    public var photosPerSecond: Double { seconds > 0 ? Double(photos) / seconds : 0 }
 }
 
 /// Runs a benchmark on one folder. Read-only: files are only opened for
@@ -73,10 +99,16 @@ public enum Benchmark {
         case indexing(done: Int, total: Int)
         case loading(done: Int, total: Int)
         case reading(done: Int, total: Int)
+        case comparing(inFlight: Int, done: Int, total: Int)
     }
 
     public static let loadCount = 8
     public static let readCount = 5
+    /// Photos indexed in each pass of the parallel-reads comparison.
+    public static let compareCount = 200
+    /// Photos read at a time in each pass, in order. The app's setting comes
+    /// again at the end: if the two differ a lot, caching moved the numbers.
+    public static let compareInFlight = [Indexer.defaultInFlight, 2, 8, 16, Indexer.defaultInFlight]
     static let chunk = 8 * 1024 * 1024
 
     /// Stops when the task is cancelled, keeping what was measured.
@@ -119,17 +151,38 @@ public enum Benchmark {
             let photos = index.photos.filter { ImageLoader.source(of: $0.photo, embeddedJPEGs: $0.embeddedJPEGs) != nil }
             let loaded = spread(photos, count: loadCount)
 
-            // 2. The viewer's image loading: screen size, then full size.
+            // 2. The viewer's image loading, read once and decoded at screen
+            // size and at full size. A load is the read plus one decode.
+            var reads: [Double] = [], readMB: [Double] = []
+            var screenDecode: [Double] = [], fullDecode: [Double] = []
             var screen: [Double] = [], full: [Double] = []
             for (i, photo) in loaded.enumerated() {
                 if Task.isCancelled { result.stopped = true; break }
                 progress(.loading(done: i, total: loaded.count))
-                for (size, into) in [(Optional(screenPixels), 0), (nil, 1)] {
+                let readStart = clock()
+                let data: Data
+                do {
+                    data = try ImageLoader.read(photo.photo, embeddedJPEGs: photo.embeddedJPEGs, in: index.folder,
+                                                using: base)
+                } catch {
+                    result.loadFailures += 2
+                    continue
+                }
+                let readMs = (clock() - readStart) * 1000
+                reads.append(readMs)
+                readMB.append(Double(data.count) / 1e6)
+                for size in [Optional(screenPixels), nil] {
                     let t = clock()
                     do {
-                        _ = try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs, in: index.folder,
-                                                 using: base, maxPixelSize: size)
-                        if into == 0 { screen.append((clock() - t) * 1000) } else { full.append((clock() - t) * 1000) }
+                        _ = try ImageDecoder.decode(data, maxPixelSize: size)
+                        let ms = (clock() - t) * 1000
+                        if size != nil {
+                            screenDecode.append(ms)
+                            screen.append(readMs + ms)
+                        } else {
+                            fullDecode.append(ms)
+                            full.append(readMs + ms)
+                        }
                     } catch {
                         result.loadFailures += 1
                     }
@@ -137,6 +190,10 @@ public enum Benchmark {
             }
             result.screenLoadMs = Stats(screen)
             result.fullLoadMs = Stats(full)
+            result.loadReadMs = Stats(reads)
+            result.loadReadMB = Stats(readMB)
+            result.screenDecodeMs = Stats(screenDecode)
+            result.fullDecodeMs = Stats(fullDecode)
 
             // 3. Whole-file read speed on photos the loads didn't touch.
             let used = Set(loaded.map(\.id))
@@ -154,11 +211,41 @@ public enum Benchmark {
             }
             result.rawReadMBps = Stats(rawRates)
             result.hifJPGReadMBps = Stats(hifRates)
+
+            // 4. Parallel reads: the real indexer again on part of the folder,
+            // reading different numbers of photos at a time. Every pass comes
+            // after the first index, so all start from the same warm state.
+            if !Task.isCancelled {
+                result.parallel = await compare(index, using: base, clock: clock, progress: progress)
+                if Task.isCancelled { result.stopped = true }
+            }
         }
         if Task.isCancelled { result.stopped = true }
         result.thermalEnd = thermal()
         result.seconds = clock() - start
         return result
+    }
+
+    /// Indexes up to `compareCount` photos of `index` once per
+    /// `compareInFlight` entry. Stops at cancellation, keeping finished passes.
+    static func compare(_ index: ShootIndex, using base: any FileSystem, clock: @escaping @Sendable () -> Double,
+                        progress: @escaping @Sendable (Phase) -> Void) async -> [ParallelRun] {
+        let sample = spread(index.photos, count: compareCount).map(\.photo)
+        let names = Set(sample.flatMap { p in
+            ([p.raw, p.compressed, p.sidecar, p.voiceMemo].compactMap { $0 } + p.ignored).map(\.name)
+        })
+        let subset = SubsetFileSystem(base, names: names)
+        var runs: [ParallelRun] = []
+        for inFlight in compareInFlight {
+            if Task.isCancelled { break }
+            let start = clock()
+            guard let pass = try? await Indexer.index(index.folder, using: subset, inFlight: inFlight, clock: clock,
+                                                      progress: { p in
+                                                          progress(.comparing(inFlight: inFlight, done: p.done, total: p.total))
+                                                      }) else { break }
+            runs.append(ParallelRun(inFlight: inFlight, photos: pass.photos.count, seconds: clock() - start))
+        }
+        return runs
     }
 
     /// Up to `count` items spread evenly through `items`, first and last included.
@@ -200,4 +287,26 @@ final class Box<T: Sendable>: @unchecked Sendable {
     init(_ value: T) { stored = value }
     var value: T { lock.withLock { stored } }
     func set(_ value: T) { lock.withLock { stored = value } }
+}
+
+/// Shows only the named files when listing a folder; everything else goes
+/// to `base` unchanged. Lets the real indexer run on part of a folder.
+final class SubsetFileSystem: FileSystem, @unchecked Sendable {
+    private let base: any FileSystem
+    private let names: Set<String>
+
+    init(_ base: any FileSystem, names: Set<String>) {
+        self.base = base
+        self.names = names
+    }
+
+    func names(in folder: URL) throws(FileSystemError) -> [String] {
+        try base.names(in: folder).filter(names.contains)
+    }
+
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        try base.read(file, offset: offset, length: length)
+    }
 }
