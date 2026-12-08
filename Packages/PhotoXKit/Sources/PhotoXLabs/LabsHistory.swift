@@ -114,6 +114,10 @@ public enum LabsReport {
         lines.append("  photo header reads " + ms(run.photoReadMs) + ", \(f(run.photoReadKB.p50)) KB median")
         lines.append("  sidecar reads " + ms(run.sidecarReadMs))
         if run.problems > 0 { lines.append("  photos with problems: \(run.problems)") }
+        if let decode = run.thumbnailDecodeMs, decode.n > 0 {
+            lines.append("Grid thumbnails: decode " + ms(decode)
+                + (run.thumbnailBandsMs.map { "; black-band removal " + ms($0) } ?? ""))
+        }
         lines.append("Viewer loads (HIF/JPG, or a lone RAW's embedded JPEG):")
         lines.append("  screen size (\(run.screenPixels) px) " + ms(run.screenLoadMs))
         lines.append("  full size " + ms(run.fullLoadMs))

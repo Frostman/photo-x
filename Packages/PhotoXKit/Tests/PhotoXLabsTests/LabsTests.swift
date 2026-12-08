@@ -99,6 +99,7 @@ struct LabsTests {
         #expect(result.screenDecodeMs?.n == Benchmark.loadCount)
         #expect(result.fullDecodeMs?.n == Benchmark.loadCount)
         #expect(result.loadReadMB?.n == Benchmark.loadCount)
+        #expect(result.thumbnailDecodeMs != nil && result.thumbnailBandsMs != nil)
         #expect(result.rawReadMBps.n == Benchmark.readCount)
         #expect(result.hifJPGReadMBps.n == Benchmark.readCount)
         #expect(result.thermalStart == "nominal" && result.thermalEnd == "nominal")
@@ -225,7 +226,11 @@ struct LabsTests {
         run.fullDecodeMs = Stats([30])
         run.parallel = [ParallelRun(inFlight: 4, photos: 200, seconds: 4), ParallelRun(inFlight: 16, photos: 200, seconds: 1, peakCalls: 6),
                         ParallelRun(inFlight: 4, photos: 200, seconds: 3.9)]
+        run.thumbnailDecodeMs = Stats([0.07, 0.08])
+        run.thumbnailBandsMs = Stats([0.03])
         let split = LabsReport.text(run, includeNames: false)
+        #expect(split.contains("Grid thumbnails: decode median 0.08 ms"), "\(split)")
+        #expect(split.contains("black-band removal median 0.03 ms"))
         #expect(split.contains("of which reading the file median 220 ms"), "\(split)")
         #expect(split.contains("12.5 MB median"))
         #expect(split.contains("of which decoding at screen size median 10.0 ms"))

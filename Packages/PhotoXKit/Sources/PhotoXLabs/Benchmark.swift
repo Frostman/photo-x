@@ -63,6 +63,11 @@ public struct BenchmarkResult: Codable, Sendable, Identifiable, Equatable {
     public var screenDecodeMs: Stats?
     public var fullDecodeMs: Stats?
 
+    // Grid thumbnails as the grid makes them: decoding the embedded JPEG,
+    // then removing its black bands. Nil in results saved before.
+    public var thumbnailDecodeMs: Stats?
+    public var thumbnailBandsMs: Stats?
+
     // Whole-file reads in 8 MB chunks.
     public var rawReadMBps = Stats([])
     public var hifJPGReadMBps = Stats([])
@@ -156,6 +161,19 @@ public enum Benchmark {
         if let index, !Task.isCancelled {
             let photos = index.photos.filter { ImageLoader.source(of: $0.photo, embeddedJPEGs: $0.embeddedJPEGs) != nil }
             let loaded = spread(photos, count: loadCount)
+
+            // Grid thumbnails (from memory: the indexer already read them).
+            var decodes: [Double] = [], bands: [Double] = []
+            for photo in spread(index.photos.filter { $0.thumbnail != nil }, count: compareCount) {
+                let t = clock()
+                guard let data = photo.thumbnail, let image = ThumbnailBands.decode(data) else { continue }
+                let decoded = clock()
+                _ = ThumbnailBands.cropped(image, photoSize: photo.metadata?.pixelSize)
+                decodes.append((decoded - t) * 1000)
+                bands.append((clock() - decoded) * 1000)
+            }
+            result.thumbnailDecodeMs = Stats(decodes)
+            result.thumbnailBandsMs = Stats(bands)
 
             // 2. The viewer's image loading, read once and decoded at screen
             // size and at full size. A load is the read plus one decode.

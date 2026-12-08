@@ -1,4 +1,5 @@
 import ImageIO
+import PhotoXImaging
 import PhotoXIndexing
 import PhotoXModel
 import PhotoXSidecar
@@ -178,7 +179,8 @@ struct Tile: View {
     }
 }
 
-/// Decoded embedded thumbnails, kept while the shoot is open.
+/// Decoded embedded thumbnails, without the camera's black bands
+/// (`ThumbnailBands`), kept while the shoot is open.
 @MainActor
 final class ThumbnailCache {
     private let cache = NSCache<NSString, UIImage>()
@@ -186,9 +188,8 @@ final class ThumbnailCache {
     func image(for photo: IndexedPhoto) -> UIImage? {
         let key = photo.id as NSString
         if let hit = cache.object(forKey: key) { return hit }
-        guard let data = photo.thumbnail,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        guard let data = photo.thumbnail, let decoded = ThumbnailBands.decode(data) else { return nil }
+        let cg = ThumbnailBands.cropped(decoded, photoSize: photo.metadata?.pixelSize)
         let image = UIImage(cgImage: cg, scale: 1, orientation: Self.orientation(photo.metadata?.displayOrientation ?? .up))
         cache.setObject(image, forKey: key)
         return image
