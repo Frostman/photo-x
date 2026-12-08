@@ -50,6 +50,7 @@ targets:
           - PhotoXIndexing
           - PhotoXImaging
           - PhotoXOverlay
+          - PhotoXLabs
     info:
       path: PhotoXMobile/Info.plist
       properties:

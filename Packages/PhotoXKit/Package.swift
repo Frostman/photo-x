@@ -3,7 +3,8 @@
 // (Apps/PhotoXMobile) now and by the Mac rebuild later.
 //
 // Dependencies run one way: Model ← Files ← Metadata ← Sidecar / Indexing;
-// Imaging and Overlay depend on Model only. Nothing here imports UIKit,
+// Imaging reads through Files; Overlay depends on Model only; Labs (timings
+// for the app's Labs screen) sits on top of Indexing and Imaging. Nothing here imports UIKit,
 // AppKit or SwiftUI.
 import PackageDescription
 
@@ -18,6 +19,7 @@ let package = Package(
         .library(name: "PhotoXIndexing", targets: ["PhotoXIndexing"]),
         .library(name: "PhotoXImaging", targets: ["PhotoXImaging"]),
         .library(name: "PhotoXOverlay", targets: ["PhotoXOverlay"]),
+        .library(name: "PhotoXLabs", targets: ["PhotoXLabs"]),
         // Fakes for tests (in-memory FileSystem). Never linked into the app.
         .library(name: "PhotoXTestSupport", targets: ["PhotoXTestSupport"]),
     ],
@@ -27,8 +29,9 @@ let package = Package(
         .target(name: "PhotoXMetadata", dependencies: ["PhotoXModel", "PhotoXFiles"]),
         .target(name: "PhotoXSidecar", dependencies: ["PhotoXModel", "PhotoXFiles", "PhotoXMetadata"]),
         .target(name: "PhotoXIndexing", dependencies: ["PhotoXModel", "PhotoXFiles", "PhotoXMetadata", "PhotoXSidecar"]),
-        .target(name: "PhotoXImaging", dependencies: ["PhotoXModel"]),
+        .target(name: "PhotoXImaging", dependencies: ["PhotoXModel", "PhotoXFiles"]),
         .target(name: "PhotoXOverlay", dependencies: ["PhotoXModel"]),
+        .target(name: "PhotoXLabs", dependencies: ["PhotoXModel", "PhotoXFiles", "PhotoXIndexing", "PhotoXImaging"]),
         .target(name: "PhotoXTestSupport", dependencies: ["PhotoXModel", "PhotoXFiles"]),
 
         .testTarget(name: "PhotoXModelTests", dependencies: ["PhotoXModel"]),
@@ -36,7 +39,8 @@ let package = Package(
         .testTarget(name: "PhotoXMetadataTests", dependencies: ["PhotoXMetadata", "PhotoXModel", "PhotoXFiles", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXSidecarTests", dependencies: ["PhotoXSidecar", "PhotoXModel", "PhotoXFiles", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXIndexingTests", dependencies: ["PhotoXIndexing", "PhotoXModel", "PhotoXFiles", "PhotoXSidecar", "PhotoXTestSupport"]),
-        .testTarget(name: "PhotoXImagingTests", dependencies: ["PhotoXImaging"]),
+        .testTarget(name: "PhotoXImagingTests", dependencies: ["PhotoXImaging", "PhotoXModel", "PhotoXFiles", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXOverlayTests", dependencies: ["PhotoXOverlay"]),
+        .testTarget(name: "PhotoXLabsTests", dependencies: ["PhotoXLabs", "PhotoXIndexing", "PhotoXModel", "PhotoXFiles", "PhotoXTestSupport"]),
     ]
 )

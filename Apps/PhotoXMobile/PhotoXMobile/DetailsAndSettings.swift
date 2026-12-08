@@ -50,6 +50,16 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    NavigationLink {
+                        LabsView(shootFolder: app.openFolder)
+                    } label: {
+                        Label("Labs", systemImage: "flask")
+                    }
+                    .accessibilityIdentifier("settings.labs")
+                } footer: {
+                    Text("Benchmarks and checks for cards, drives, shares and this device.")
+                }
+                Section {
                     Text(BuildInfo.label).font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }

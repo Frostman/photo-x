@@ -28,6 +28,7 @@ struct StartView: View {
     @Environment(AppModel.self) private var model
     var message: String?
     @State private var picking = false
+    @State private var showingLabs = false
 
     var body: some View {
         VStack(spacing: 18) {
@@ -54,13 +55,28 @@ struct StartView: View {
                     .accessibilityIdentifier("start.message")
             }
             Spacer()
-            Text(BuildInfo.label)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.tertiary)
-                .accessibilityIdentifier("start.version")
+            HStack(spacing: 12) {
+                Button("Labs", systemImage: "flask") { showingLabs = true }
+                    .font(.footnote)
+                    .accessibilityIdentifier("start.labs")
+                Text(BuildInfo.label)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .accessibilityIdentifier("start.version")
+            }
         }
         .padding()
         .frame(maxWidth: 520)
+        .sheet(isPresented: $showingLabs) {
+            NavigationStack {
+                LabsView(shootFolder: nil)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingLabs = false }.accessibilityIdentifier("labs.done")
+                        }
+                    }
+            }
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { Task { await model.open(url) } }
         }

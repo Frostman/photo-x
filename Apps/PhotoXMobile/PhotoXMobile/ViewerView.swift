@@ -79,21 +79,18 @@ final class ViewerModel {
 
     private func load(_ photo: IndexedPhoto, fullSize: Bool) {
         let key = ImageCache.Key(photoID: photo.id, fullSize: fullSize)
-        guard !loading.contains(key), let file = photo.photo.compressed ?? photo.photo.raw else { return }
+        guard !loading.contains(key),
+              let file = ImageLoader.source(of: photo.photo, embeddedJPEGs: photo.embeddedJPEGs)?.file else { return }
         loading.insert(key)
-        let url = folder.appending(path: file.name)
         let fs = self.fs
+        let folder = self.folder
         let maxSize = fullSize ? nil : screenPixels
         let cache = self.cache
-        let isRAW = photo.photo.compressed == nil
-        let preview = photo.embeddedJPEGs.last
         Task.detached(priority: .userInitiated) {
             let result: Result<CGImage, any Error> = Result {
                 // A lone ARW shows its largest embedded JPEG.
-                let data = isRAW && preview != nil
-                    ? try fs.read(url, offset: preview!.lowerBound, length: preview!.count)
-                    : try fs.read(url, offset: 0, length: 512 * 1024 * 1024)
-                return try ImageDecoder.decode(data, maxPixelSize: maxSize)
+                try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs, in: folder,
+                                     using: fs, maxPixelSize: maxSize)
             }
             await MainActor.run {
                 self.loading.remove(key)

@@ -28,8 +28,21 @@ struct TestSnapshot: Codable, Equatable {
     var lastViewed: String?
     /// Photos with changes not yet confirmed on disk.
     var unsaved: Int?
+    /// Labs: results kept, whether a benchmark runs, the newest run's counts.
+    var labsRuns: Int
+    var labsOpens: Int
+    var labsRunning: Bool
+    var labsLastIndexed: Int?
+    var labsLastLoads: Int?
+    var labsLastError: String?
 
     @MainActor init(_ model: AppModel) {
+        labsRuns = model.labs.contents.runs.count
+        labsOpens = model.labs.contents.opens.count
+        labsRunning = model.labs.running
+        labsLastIndexed = model.labs.contents.runs.first?.indexed
+        labsLastLoads = model.labs.contents.runs.first.map { $0.screenLoadMs.n + $0.loadFailures }
+        labsLastError = model.labs.contents.runs.first?.error
         switch model.screen {
         case .start(let message):
             screen = "start"

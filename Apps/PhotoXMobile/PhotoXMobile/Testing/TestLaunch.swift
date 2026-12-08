@@ -11,6 +11,8 @@ import PhotoXModel
 ///   photos in the app's own temp folder and open it without the picker.
 /// - `-PhotoXFixture <absolute path>`: open that folder without the picker,
 ///   read-only: scoring is off there (e.g. `sample/` from the host).
+/// - `-PhotoXLabsFolder synthetic:<count>` or `<absolute path>`: Labs on
+///   the start screen starts with that folder chosen (no picker).
 /// - `-PhotoXSlowReads <ms>`: every file read waits that long first, so UI
 ///   tests can see and cancel the indexing screen.
 enum TestLaunch {
@@ -23,6 +25,7 @@ enum TestLaunch {
         var uiTest = false
         var fixture: Fixture?
         var slowReadsMs: Int?
+        var labsFolder: Fixture?
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -36,13 +39,9 @@ enum TestLaunch {
             case "-PhotoXSlowReads":
                 if let value, let ms = Int(value), (1 ... 5_000).contains(ms) { options.slowReadsMs = ms }
             case "-PhotoXFixture":
-                if let value {
-                    if value.hasPrefix("synthetic:"), let n = Int(value.dropFirst("synthetic:".count)), (0 ... 100_000).contains(n) {
-                        options.fixture = .synthetic(count: n)
-                    } else if value.hasPrefix("/") {
-                        options.fixture = .path(value)
-                    }
-                }
+                options.fixture = value.flatMap(fixture)
+            case "-PhotoXLabsFolder":
+                options.labsFolder = value.flatMap(fixture)
             default:
                 break
             }
@@ -51,7 +50,23 @@ enum TestLaunch {
         return options
     }
 
+    private static func fixture(_ value: String) -> Fixture? {
+        if value.hasPrefix("synthetic:"), let n = Int(value.dropFirst("synthetic:".count)), (0 ... 100_000).contains(n) {
+            return .synthetic(count: n)
+        }
+        return value.hasPrefix("/") ? .path(value) : nil
+    }
+
     static let current = parse(ProcessInfo.processInfo.arguments)
+
+    /// The folder Labs starts with in UI tests.
+    static func labsFolder() -> URL? {
+        switch current.labsFolder {
+        case .synthetic(let count)?: try? makeSyntheticFolder(count: count, folderName: "PhotoXFixture-labs")
+        case .path(let path)?: URL(filePath: path, directoryHint: .isDirectory)
+        case nil: nil
+        }
+    }
 
     /// The file system the app uses: the real one, slowed down on request.
     static var fileSystem: any FileSystem {

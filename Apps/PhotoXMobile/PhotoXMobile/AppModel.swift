@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import PhotoXFiles
 import PhotoXIndexing
+import PhotoXLabs
 import PhotoXModel
 import PhotoXSidecar
 import UIKit
@@ -71,6 +72,11 @@ final class AppModel {
     }
 
     private(set) var screen: Screen = .start(message: nil)
+    /// The open shoot's folder, if any.
+    var openFolder: URL? {
+        if case .shoot(let shoot) = screen { return shoot.folder }
+        return nil
+    }
     /// The photo last opened from the grid, outlined when you come back.
     var lastViewed: String?
     /// The open viewer, over the grid.
@@ -85,6 +91,8 @@ final class AppModel {
     /// is scored (a change must be saved on the device before it's written).
     private(set) var scoringUnavailable: String?
     let settings: AppSettings
+    /// Benchmarks, checks and every folder open's time.
+    let labs: LabsModel
     /// Star and Label tap values (pins change them in the value list).
     var defaultRating: Rating {
         get { settings.defaultRating }
@@ -111,8 +119,10 @@ final class AppModel {
     private var accessed: URL?
 
     init(fileSystem: any FileSystem = LocalFileSystem(), writeFS: any SidecarFileSystem = LocalFileSystem(),
-         journalURL: URL = AppModel.defaultJournalURL, defaults: UserDefaults = .standard) {
+         journalURL: URL = AppModel.defaultJournalURL, labsURL: URL? = LabsModel.defaultHistoryURL,
+         defaults: UserDefaults = .standard) {
         self.fileSystem = fileSystem
+        labs = LabsModel(historyURL: labsURL)
         self.writeFS = writeFS
         self.defaults = defaults
         settings = AppSettings(defaults: defaults)
@@ -155,6 +165,7 @@ final class AppModel {
         screen = .indexing(Indexing(folderName: name, location: location))
         let fs = fileSystem
         let start = ProcessInfo.processInfo.systemUptime
+        let thermalStart = Benchmark.thermalState()
         let reporter = ProgressThrottle { [weak self] progress in
             Task { @MainActor in self?.update(progress, generation: mine, since: start) }
         }
@@ -171,6 +182,8 @@ final class AppModel {
         running = nil
         switch result {
         case .success(let index):
+            labs.recordOpen(url, location: location, photos: index.photos.count,
+                            seconds: ProcessInfo.processInfo.systemUptime - start, thermalStart: thermalStart)
             let volume = try? writeFS.volumeIdentity(of: url)
             // On screen first, so the queue's events for it land.
             screen = .shoot(Shoot(folder: url, folderName: name, location: location, index: index, volume: volume))

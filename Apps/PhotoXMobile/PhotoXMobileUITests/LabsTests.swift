@@ -1,0 +1,178 @@
+import XCTest
+
+/// Labs: from the start screen on a folder chosen just for Labs, and from
+/// Settings inside a shoot. Checks the model (test snapshot) and the screen.
+final class LabsTests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    private struct Snapshot: Decodable {
+        var screen: String
+        var labsRuns: Int
+        var labsOpens: Int
+        var labsRunning: Bool
+        var labsLastIndexed: Int?
+        var labsLastLoads: Int?
+        var labsLastError: String?
+    }
+
+    private var sample: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "sample")
+    }
+
+    @MainActor
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id]
+    }
+
+    /// Scrolls the Labs form until `id` is on screen: a Form only builds
+    /// rows near the visible part, and on iPads Labs is a smaller sheet.
+    @MainActor @discardableResult
+    private func reveal(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        let e = element(app, id)
+        let form = app.collectionViews.firstMatch
+        // Clear of the see-through navigation bar too: a row under it
+        // counts as hittable, but the bar takes the tap.
+        // (Frames, not isHittable: asking that of an off-screen row can fail
+        // the test instead of answering no.)
+        func clear() -> Bool {
+            guard e.exists else { return false }
+            let f = e.frame, visible = form.frame
+            return !f.isEmpty && f.minY >= app.navigationBars.firstMatch.frame.maxY && f.maxY <= visible.maxY
+        }
+        for direction in [0, 1] {
+            for _ in 0 ..< 6 {
+                if clear() { return e }
+                if direction == 0 { form.swipeUp() } else { form.swipeDown() }
+            }
+        }
+        XCTAssertTrue(e.waitForExistence(timeout: 2), "\(id) never came on screen")
+        return e
+    }
+
+    @MainActor
+    private func snapshot(_ app: XCUIApplication) throws -> Snapshot {
+        let element = element(app, "test.snapshot")
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "test snapshot missing")
+        let json = try XCTUnwrap(element.value as? String)
+        return try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+    }
+
+    /// Waits until a benchmark started from `runsBefore` results has finished.
+    @MainActor
+    private func waitForRun(_ app: XCUIApplication, after runsBefore: Int, timeout: TimeInterval) throws -> Snapshot {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let s = try snapshot(app)
+            if !s.labsRunning, s.labsRuns > runsBefore { return s }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTFail("benchmark didn't finish in \(Int(timeout)) s")
+        return try snapshot(app)
+    }
+
+    @MainActor
+    private func screenshot(_ app: XCUIApplication, _ name: String) {
+        let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.name
+        for (i, screen) in XCUIScreen.screens.enumerated() {
+            let shot = XCTAttachment(screenshot: screen.screenshot())
+            shot.name = "labs-\(name)-\(device)-screen\(i)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    @MainActor
+    func testLabsFromStartScreenBenchmarksAFolderWithoutOpeningIt() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXLabsFolder", "synthetic:30"]
+        app.launch()
+        XCTAssertTrue(element(app, "start.labs").waitForExistence(timeout: 10))
+        element(app, "start.labs").tap()
+
+        let folder = element(app, "labs.folder")
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        XCTAssertTrue(folder.label.contains("PhotoXFixture-labs"), folder.label)
+        XCTAssertTrue(element(app, "labs.chooseFolder").exists, "the start screen's Labs can pick a folder")
+        let before = try snapshot(app)
+
+        element(app, "labs.run").tap()
+        let after = try waitForRun(app, after: before.labsRuns, timeout: 60)
+        XCTAssertEqual(after.labsRuns, before.labsRuns + 1)
+        XCTAssertEqual(after.labsLastIndexed, 30)
+        XCTAssertNil(after.labsLastError)
+        XCTAssertEqual(after.screen, "start", "Labs never opens the folder as a shoot")
+        XCTAssertEqual(after.labsOpens, before.labsOpens, "a benchmark isn't a folder open")
+        XCTAssertTrue(element(app, "labs.run").waitForExistence(timeout: 5))
+
+        let newest = reveal(app, "labs.result.0")
+        XCTAssertTrue(newest.label.contains("Benchmark"), newest.label)
+        reveal(app, "labs.share")
+        screenshot(app, "start-after-run")
+
+        reveal(app, "labs.result.0").tap()
+        let text = element(app, "labs.resultText")
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertTrue(text.label.contains("30 of 30 photos"), text.label)
+        XCTAssertFalse(text.label.contains("PhotoXFixture"), "names stay out unless included")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        reveal(app, "labs.check").tap()
+        let check = reveal(app, "labs.checkResult")
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertTrue(check.label.contains("PhotoXFixture-labs"), check.label)
+
+        element(app, "labs.done").tap()
+        XCTAssertTrue(element(app, "start.openFolder").waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testOpeningAFolderRecordsItsTimeAndSettingsLabsUsesTheShoot() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:40"]
+        app.launch()
+        XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 20))
+        XCTAssertGreaterThanOrEqual(try snapshot(app).labsOpens, 1)
+
+        element(app, "grid.settings").tap()
+        let labs = element(app, "settings.labs")
+        XCTAssertTrue(labs.waitForExistence(timeout: 5))
+        labs.tap()
+        let folder = element(app, "labs.folder")
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        XCTAssertTrue(folder.label.contains("PhotoXFixture-synthetic"), folder.label)
+        XCTAssertFalse(element(app, "labs.chooseFolder").exists, "inside a shoot, Labs uses the shoot")
+        let newest = reveal(app, "labs.result.0")
+        XCTAssertTrue(newest.label.contains("Folder open"), newest.label)
+        XCTAssertTrue(newest.label.contains("40 photos"), newest.label)
+        screenshot(app, "settings")
+    }
+
+    /// The real sample shoot: photos load as the viewer loads them.
+    @MainActor
+    func testBenchmarkOnTheSampleShootLoadsPhotos() throws {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot")
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXLabsFolder", sample.path]
+        app.launch()
+        XCTAssertTrue(element(app, "start.labs").waitForExistence(timeout: 10))
+        element(app, "start.labs").tap()
+        XCTAssertTrue(element(app, "labs.run").waitForExistence(timeout: 5))
+        let before = try snapshot(app)
+        element(app, "labs.run").tap()
+        let after = try waitForRun(app, after: before.labsRuns, timeout: 240)
+        XCTAssertNil(after.labsLastError)
+        XCTAssertGreaterThan(after.labsLastIndexed ?? 0, 10)
+        XCTAssertEqual(after.labsLastLoads, 8)
+
+        reveal(app, "labs.result.0").tap()
+        let text = element(app, "labs.resultText")
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertTrue(text.label.contains("screen size"), text.label)
+        XCTAssertFalse(text.label.contains("failed:"), text.label)
+        XCTAssertTrue(text.label.contains("MB/s"), text.label)
+        screenshot(app, "sample-result")
+    }
+}
