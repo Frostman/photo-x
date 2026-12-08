@@ -2,11 +2,11 @@
 # mobile-testflight.sh — archive the PhotoX mobile app (Apps/PhotoXMobile,
 # dev.frostman.PhotoX) and upload it to TestFlight, internal testing only.
 #
-# Same signing flow as probe-testflight.sh: the App Store Connect API key
-# from ~/.asc/config with -allowProvisioningUpdates; no Apple ID in Xcode;
-# cloud-managed distribution certificate. Side effects outside the repo,
-# inherent to Xcode's automatic signing: an API-created development
-# certificate in the login keychain and provisioning profiles cached under
+# Signing: the App Store Connect API key from ~/.asc/config with
+# -allowProvisioningUpdates; no Apple ID in Xcode; cloud-managed
+# distribution certificate. Side effects outside the repo, inherent to
+# Xcode's automatic signing: an API-created development certificate in the
+# login keychain and provisioning profiles cached under
 # ~/Library/Developer/Xcode/UserData/. Build products stay in
 # build/mobile/testflight/ (own -derivedDataPath).
 #

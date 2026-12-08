@@ -4,7 +4,7 @@
 # Simulators run on the host, headless; the Mac app's tests stay in the
 # Tart VM. Only the dedicated "PhotoX …" simulators are ever booted,
 # installed onto, folded or turned, so simulators used by other projects on the
-# same machine (including the probe's "PhotoXProbe …") are untouched.
+# same machine are untouched.
 #
 #   mobile-sim.sh create          create any missing PhotoX simulators
 #   mobile-sim.sh list            name → UDID

@@ -21,7 +21,8 @@ public struct FolderLocation: Sendable, Equatable {
         self.volumeName = volumeName
     }
 
-    /// As the probe measured on cards, SSDs and Files-app SMB shares.
+    /// Classifies the folder's volume (card, SSD, network share), as measured
+    /// on device with cards, SSDs and Files-app SMB shares.
     public static func of(_ folder: URL) -> FolderLocation {
         let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeIsRemovableKey, .volumeIsInternalKey, .volumeNameKey]
         let values = try? URL(fileURLWithPath: folder.path, isDirectory: true).resourceValues(forKeys: keys)

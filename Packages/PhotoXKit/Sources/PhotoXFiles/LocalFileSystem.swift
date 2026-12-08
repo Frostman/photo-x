@@ -14,7 +14,7 @@ public struct LocalFileSystem: FileSystem {
     }
 
     public func names(in folder: URL) throws(FileSystemError) -> [String] {
-        // Names only, as the probe measured fastest on cards and shares; no
+        // Names only, measured fastest on device for cards and shares; no
         // per-file attribute lookups.
         guard let dir = opendir(folder.path) else {
             throw FileSystemError(.list, name: folder.lastPathComponent, code: errno)

@@ -34,7 +34,7 @@ extension LocalFileSystem: SidecarFileSystem {
         }
         guard VolumeIdentity.isShareSource(source) else { return nil }
         // The source alone can repeat across shares of one server; with the
-        // volume name it tells them apart (as the probe measured).
+        // volume name it tells them apart (as measured on device).
         let name = (try? fresh.resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? ""
         return VolumeIdentity(kind: .shareSource, value: source + "|" + name)
     }

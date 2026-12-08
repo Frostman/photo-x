@@ -7,7 +7,7 @@ import Foundation
 public struct VolumeIdentity: Sendable, Hashable, Codable {
     /// A network share's mount source: `//user@server/share` (macOS style)
     /// or `scheme://[user@]server/share` (what the iOS Files app's SMB
-    /// client reports), never a device (`diskN…`). As the probe measured.
+    /// client reports), never a device (`diskN…`). As measured on device.
     public static func isShareSource(_ source: String) -> Bool {
         let parts = source.hasPrefix("//")
             ? source.dropFirst(2).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
