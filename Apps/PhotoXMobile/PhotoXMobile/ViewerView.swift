@@ -118,6 +118,15 @@ struct ViewerView: View {
     @State var model: ViewerModel
     @State private var showingSettings = false
     @State private var stripHeight: CGFloat = 0
+    @State private var columnSize: CGSize = .zero
+    @State private var viewHeight: CGFloat = 0
+
+    /// The rating column sits beside the details strip instead of above it
+    /// when stacking them doesn't fit (a phone held sideways). A narrower
+    /// strip only gets taller, so this doesn't flip back and forth.
+    private var columnBesideStrip: Bool {
+        app.detailsOpen && columnSize.height + stripHeight + 8 + 24 > viewHeight
+    }
 
     var body: some View {
         ZStack {
@@ -142,6 +151,7 @@ struct ViewerView: View {
                 ProgressView().tint(.white)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewHeight = $0 }
         .overlay(alignment: .topLeading) { infoPill.padding(12) }
         .overlay(alignment: .topTrailing) {
             if app.settings.showExposurePill { exposurePill.padding(12) }
@@ -171,6 +181,8 @@ struct ViewerView: View {
                 DetailsStrip(photo: model.current, image: model.image, close: { app.detailsOpen = false },
                              onHeight: { stripHeight = $0 })
                     .padding(.bottom, 8)
+                    .padding(app.settings.leftHanded ? .leading : .trailing,
+                             columnBesideStrip ? columnSize.width + 12 : 0)
                     .transition(.move(edge: .bottom))
             }
         }
@@ -179,8 +191,9 @@ struct ViewerView: View {
             VStack(alignment: app.settings.leftHanded ? .leading : .trailing, spacing: 10) {
                 if let reason = app.scoringBlocked(model.current.id) {
                     Text(reason)
-                        .font(.caption2).multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 220, alignment: .trailing)
+                        .font(.caption2)
+                        .multilineTextAlignment(app.settings.leftHanded ? .leading : .trailing)
+                        .frame(maxWidth: 220, alignment: app.settings.leftHanded ? .leading : .trailing)
                         .padding(8).glassEffect(in: .rect(cornerRadius: 10))
                         .accessibilityIdentifier("rating.blockedReason")
                 }
@@ -190,8 +203,9 @@ struct ViewerView: View {
                 }
                 ScorePill(photoID: model.current.id)
             }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { columnSize = $0 }
             .padding(12)
-            .padding(.bottom, app.detailsOpen ? stripHeight + 8 : 0)
+            .padding(.bottom, app.detailsOpen && !columnBesideStrip ? stripHeight + 8 : 0)
         }
         .modifier(ScoringErrorAlert())
         .environment(\.colorScheme, .dark)

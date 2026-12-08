@@ -3,7 +3,7 @@
 # (Apps/PhotoXMobile) and the PhotoXKit package (Packages/PhotoXKit).
 # Simulators run on the host, headless; the Mac app's tests stay in the
 # Tart VM. Only the dedicated "PhotoX …" simulators are ever booted,
-# installed onto or folded, so simulators used by other projects on the
+# installed onto, folded or turned, so simulators used by other projects on the
 # same machine (including the probe's "PhotoXProbe …") are untouched.
 #
 #   mobile-sim.sh create          create any missing PhotoX simulators
@@ -12,9 +12,13 @@
 #                                 Max sim; log build/mobile/kit-test.log
 #   mobile-sim.sh unit [filter]   app unit tests on the iPhone 17 Pro Max
 #                                 sim; log build/mobile/unit-test.log
-#   mobile-sim.sh ui [filter]     app UI tests on all four sims; result
-#                                 bundle build/mobile/ui.xcresult,
-#                                 screenshots in build/mobile/ui-attachments/
+#   mobile-sim.sh ui [filter]     app UI tests on all four sims, the Duo
+#                                 unfolded in landscape (needs `axe`);
+#                                 result bundle build/mobile/ui.xcresult,
+#                                 screenshots in build/mobile/ui-attachments/.
+#                                 LayoutTests then run again on the Duo
+#                                 turned to portrait: ui-duo-portrait.xcresult,
+#                                 ui-duo-portrait-test.log, ui-attachments/duo-portrait/
 #
 # [filter] is an xcodebuild -only-testing suffix inside the test target,
 # e.g. `StartScreenTests` or `StartScreenTests/testNoFixtureShowsEmptyStart`
@@ -136,8 +140,65 @@ cmd_unit() {
   require_tests_ran build/mobile/unit-test.log "Test run with [1-9][0-9]* tests? .*passed|Test Case .* passed"
 }
 
+DUO="iPhone Duo"
+
+# The Duo boots folded (outer screen active) and forgets its hinge on every
+# boot. PhotoX is mostly used unfolded, so UI tests run on the inner screen,
+# in landscape: boot and unfold it before xcodebuild, which then reuses the
+# booted simulator. Right after boot the display report can be stale, so
+# close and open the hinge, then check `axe displays` names the inner screen
+# active. As a backstop, LayoutTests fails if the app's window is still the
+# folded size.
+open_duo() { # udid
+  command -v axe >/dev/null || die "axe missing (brew install cameroncooke/axe/axe)"
+  xcrun simctl bootstatus "$1" -b >/dev/null
+  local try
+  for try in 1 2 3; do
+    axe hinge set closed --timeout 15 --udid "$1" >/dev/null 2>&1 || true
+    axe hinge set open --timeout 15 --udid "$1" >/dev/null 2>&1 || true
+    if duo_shows "$1" "inner"; then
+      # Left in portrait by an earlier run that didn't finish: turn it back.
+      duo_shows "$1" "inner.*landscape" || axe rotate right --udid "$1" >/dev/null 2>&1 || true
+      duo_shows "$1" "inner.*landscape" \
+        || die "couldn't turn the ${PREFIX} ${DUO} to landscape: $(duo_displays "$1")"
+      log "${PREFIX} ${DUO}: unfolded, $(duo_screen "$1")"
+      return 0
+    fi
+    log "${PREFIX} ${DUO}: not unfolded yet (try ${try})"
+  done
+  die "couldn't unfold the ${PREFIX} ${DUO} simulator: $(duo_displays "$1")"
+}
+
+duo_displays() { # udid → the first lines of `axe displays`, errors included
+  axe displays --udid "$1" 2>&1 | head -3 || true
+}
+
+duo_screen() { # udid → e.g. "inner  951×669 pt @3x  landscape"
+  axe displays --udid "$1" 2>/dev/null | sed -n 's/^Active  *//p' | head -1 || true
+}
+
+# `axe displays` sometimes fails while the screens settle ("still changing",
+# "inconsistent screen layout"), so read it up to three times.
+duo_shows() { # udid, pattern for the active screen
+  local try
+  for try in 1 2 3; do
+    if duo_screen "$1" | grep -q -- "$2"; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+# Turns the unfolded Duo to portrait; XCUIDevice can't turn its inner
+# screen from inside a test.
+duo_portrait() { # udid
+  axe rotate left --udid "$1" >/dev/null 2>&1 || true
+  duo_shows "$1" "inner.*portrait" \
+    || die "couldn't turn the ${PREFIX} ${DUO} to portrait: $(duo_displays "$1")"
+  log "${PREFIX} ${DUO}: turned, $(duo_screen "$1")"
+}
+
 cmd_ui() {
-  local row name u rc=0 only="PhotoXMobileUITests" dests=() udids=()
+  local row name u rc=0 only="PhotoXMobileUITests" dests=() udids=() duo=""
   check_filter "${1:-}"
   [[ -n "${1:-}" ]] && only="PhotoXMobileUITests/$1"
   for row in "${SIMS[@]}"; do
@@ -146,8 +207,11 @@ cmd_ui() {
     udids+=("${u}")
     BOOTED+=("${u}")
     dests+=(-destination "platform=iOS Simulator,id=${u}")
+    [[ "${name}" == "${DUO}" ]] && duo="${u}"
   done
-  rm -rf build/mobile/ui.xcresult build/mobile/ui-attachments
+  [[ -n "${duo}" ]] && open_duo "${duo}"
+  rm -rf build/mobile/ui.xcresult build/mobile/ui-attachments \
+    build/mobile/ui-duo-portrait.xcresult build/mobile/ui-duo-portrait-test.log
   mkdir -p build/mobile/ui-attachments
   log "UI tests (${only}) on ${#udids[@]} simulators → build/mobile/ui-test.log"
   xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
@@ -156,8 +220,40 @@ cmd_ui() {
   grep -E "Test case .*(passed|failed)|error:" build/mobile/ui-test.log || true
   xcrun xcresulttool export attachments --path build/mobile/ui.xcresult \
     --output-path build/mobile/ui-attachments >/dev/null 2>&1 || true
+  if [[ -n "${duo}" ]] && ! duo_shows "${duo}" "inner.*landscape"; then
+    log "${PREFIX} ${DUO} wasn't confirmed unfolded at the end of the run; its results may be from the outer screen"
+    [[ "${rc}" -eq 0 ]] && rc=1
+  fi
+
+  # LayoutTests again on the Duo, turned to portrait (whole suite or a
+  # LayoutTests filter only; skipped when the main run ran no test).
+  local layout="" drc=0
+  case "${1:-}" in
+    "") layout="PhotoXMobileUITests/LayoutTests" ;;
+    LayoutTests|LayoutTests/*) layout="${only}" ;;
+  esac
+  grep -q "Test case " build/mobile/ui-test.log || layout=""
+  if [[ -n "${duo}" && -n "${layout}" ]]; then
+    duo_portrait "${duo}"
+    log "UI tests (${layout}) on ${PREFIX} ${DUO} in portrait → build/mobile/ui-duo-portrait-test.log"
+    xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
+      -only-testing:"${layout}" -resultBundlePath build/mobile/ui-duo-portrait.xcresult \
+      -destination "platform=iOS Simulator,id=${duo}" \
+      > build/mobile/ui-duo-portrait-test.log 2>&1 || drc=$?
+    # One destination prints "Test Case", several print "Test case".
+    grep -E "Test [Cc]ase .*(passed|failed)|error:" build/mobile/ui-duo-portrait-test.log || true
+    mkdir -p build/mobile/ui-attachments/duo-portrait
+    xcrun xcresulttool export attachments --path build/mobile/ui-duo-portrait.xcresult \
+      --output-path build/mobile/ui-attachments/duo-portrait >/dev/null 2>&1 || true
+    duo_shows "${duo}" "inner.*portrait" || {
+      log "${PREFIX} ${DUO} wasn't confirmed unfolded in portrait at the end of the run"
+      [[ "${drc}" -eq 0 ]] && drc=1
+    }
+    [[ "${drc}" -eq 0 ]] && require_tests_ran build/mobile/ui-duo-portrait-test.log "Test [Cc]ase .* passed"
+  fi
   shutdown_ours
   [[ "${rc}" -eq 0 ]] || return "${rc}"
+  [[ "${drc}" -eq 0 ]] || return "${drc}"
   require_tests_ran build/mobile/ui-test.log "Test case .* passed"
 }
 

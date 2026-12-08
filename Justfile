@@ -642,7 +642,8 @@ mobile-sims:
     ./scripts/mobile-sim.sh list
 
 # PhotoXKit tests on the iPhone 17 Pro Max simulator, app unit tests on
-# the same, then UI tests on all four. Logs and screenshots: build/mobile/.
+# the same, then UI tests on all four (see mobile-ui). Logs and
+# screenshots: build/mobile/.
 # All mobile tests on the PhotoX simulators.
 mobile-test: mobile-gen
     ./scripts/mobile-sim.sh kit
@@ -655,6 +656,9 @@ mobile-unit filter="": mobile-gen
     ./scripts/mobile-sim.sh unit {{quote(filter)}}
 
 # filter: a test class or Class/testMethod in PhotoXMobileUITests.
+# The iPhone Duo runs unfolded (inner screen, landscape) and LayoutTests
+# run there a second time turned to portrait. Needs `axe`
+# (brew install cameroncooke/axe/axe) to unfold and turn the Duo.
 # App UI tests on the four PhotoX simulators.
 mobile-ui filter="": mobile-gen
     ./scripts/mobile-sim.sh ui {{quote(filter)}}
