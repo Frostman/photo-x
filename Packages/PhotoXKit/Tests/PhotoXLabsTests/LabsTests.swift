@@ -146,6 +146,8 @@ struct LabsTests {
                                            progress: { _ in })
         #expect(runs.count == Benchmark.compareInFlight.count)
         #expect(runs.allSatisfy { $0.photos == Benchmark.compareCount })
+        // Never more calls at once than photos asked for at a time.
+        #expect(runs.allSatisfy { ($0.peakCalls ?? 0) >= 1 && ($0.peakCalls ?? .max) <= $0.inFlight })
         // The subset keeps whole photos: the sidecar of a chosen photo too.
         let subset = SubsetFileSystem(fs, names: ["DSC00002.ARW", "DSC00002.JPG", "DSC00002.xmp"])
         #expect(try subset.names(in: Self.folder).sorted() == ["DSC00002.ARW", "DSC00002.JPG", "DSC00002.xmp"])
@@ -221,7 +223,7 @@ struct LabsTests {
         run.loadReadMB = Stats([12.5])
         run.screenDecodeMs = Stats([10])
         run.fullDecodeMs = Stats([30])
-        run.parallel = [ParallelRun(inFlight: 4, photos: 200, seconds: 4), ParallelRun(inFlight: 16, photos: 200, seconds: 1),
+        run.parallel = [ParallelRun(inFlight: 4, photos: 200, seconds: 4), ParallelRun(inFlight: 16, photos: 200, seconds: 1, peakCalls: 6),
                         ParallelRun(inFlight: 4, photos: 200, seconds: 3.9)]
         let split = LabsReport.text(run, includeNames: false)
         #expect(split.contains("of which reading the file median 220 ms"), "\(split)")
@@ -229,7 +231,7 @@ struct LabsTests {
         #expect(split.contains("of which decoding at screen size median 10.0 ms"))
         #expect(split.contains("Indexing 200 photos again"))
         #expect(split.contains("  4 at a time (the app's setting): 4.0 s, 50.0 photos/s"))
-        #expect(split.contains("  16 at a time: 1.0 s, 200 photos/s"))
+        #expect(split.contains("  16 at a time: 1.0 s, 200 photos/s; at most 6 file calls at once"))
         #expect(split.contains("  4 at a time again (the app's setting): 3.9 s, 51.3 photos/s"))
         #expect(!plain.lowercased().contains("preview"))
         #expect(LabsReport.f(0.04) == "0.04")

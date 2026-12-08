@@ -132,7 +132,8 @@ public enum LabsReport {
                 let again = seen.insert(pass.inFlight).inserted ? "" : " again"
                 let setting = pass.inFlight == Indexer.defaultInFlight ? " (the app's setting)" : ""
                 lines.append("  \(pass.inFlight) at a time\(again)\(setting): \(f(pass.seconds)) s, "
-                    + "\(f(pass.photosPerSecond)) photos/s")
+                    + "\(f(pass.photosPerSecond)) photos/s"
+                    + (pass.peakCalls.map { "; at most \($0) file calls at once" } ?? ""))
             }
         }
         lines.append("Heat: \(run.thermalStart) → \(run.thermalEnd); whole run \(f(run.seconds)) s")

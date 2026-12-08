@@ -76,14 +76,20 @@ public struct BenchmarkResult: Codable, Sendable, Identifiable, Equatable {
 
 /// One indexing pass of the parallel-reads comparison.
 public struct ParallelRun: Codable, Sendable, Equatable {
+    /// Photos the indexer was asked to read at a time.
     public var inFlight: Int
     public var photos: Int
     public var seconds: Double
+    /// File calls that really ran at once, at most: the indexer's blocking
+    /// reads share Swift's thread pool (about one thread per core), so this
+    /// can stay below `inFlight`. Nil in results saved before it was taken.
+    public var peakCalls: Int?
 
-    public init(inFlight: Int, photos: Int, seconds: Double) {
+    public init(inFlight: Int, photos: Int, seconds: Double, peakCalls: Int? = nil) {
         self.inFlight = inFlight
         self.photos = photos
         self.seconds = seconds
+        self.peakCalls = peakCalls
     }
 
     public var photosPerSecond: Double { seconds > 0 ? Double(photos) / seconds : 0 }
@@ -234,16 +240,17 @@ public enum Benchmark {
         let names = Set(sample.flatMap { p in
             ([p.raw, p.compressed, p.sidecar, p.voiceMemo].compactMap { $0 } + p.ignored).map(\.name)
         })
-        let subset = SubsetFileSystem(base, names: names)
         var runs: [ParallelRun] = []
         for inFlight in compareInFlight {
             if Task.isCancelled { break }
+            let subset = SubsetFileSystem(base, names: names)
             let start = clock()
             guard let pass = try? await Indexer.index(index.folder, using: subset, inFlight: inFlight, clock: clock,
                                                       progress: { p in
                                                           progress(.comparing(inFlight: inFlight, done: p.done, total: p.total))
                                                       }) else { break }
-            runs.append(ParallelRun(inFlight: inFlight, photos: pass.photos.count, seconds: clock() - start))
+            runs.append(ParallelRun(inFlight: inFlight, photos: pass.photos.count, seconds: clock() - start,
+                                    peakCalls: subset.peakCalls))
         }
         return runs
     }
@@ -291,22 +298,39 @@ final class Box<T: Sendable>: @unchecked Sendable {
 
 /// Shows only the named files when listing a folder; everything else goes
 /// to `base` unchanged. Lets the real indexer run on part of a folder.
+/// Counts the most calls that were running at once.
 final class SubsetFileSystem: FileSystem, @unchecked Sendable {
     private let base: any FileSystem
     private let names: Set<String>
+    private let lock = NSLock()
+    private var running = 0
+    private var peak = 0
 
     init(_ base: any FileSystem, names: Set<String>) {
         self.base = base
         self.names = names
     }
 
-    func names(in folder: URL) throws(FileSystemError) -> [String] {
-        try base.names(in: folder).filter(names.contains)
+    var peakCalls: Int { lock.withLock { peak } }
+
+    private func counted<T>(_ body: () throws(FileSystemError) -> T) throws(FileSystemError) -> T {
+        lock.withLock {
+            running += 1
+            peak = max(peak, running)
+        }
+        defer { lock.withLock { running -= 1 } }
+        return try body()
     }
 
-    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+    func names(in folder: URL) throws(FileSystemError) -> [String] {
+        try counted { () throws(FileSystemError) in try base.names(in: folder).filter(names.contains) }
+    }
+
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+        try counted { () throws(FileSystemError) in try base.fingerprint(of: file) }
+    }
 
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
-        try base.read(file, offset: offset, length: length)
+        try counted { () throws(FileSystemError) in try base.read(file, offset: offset, length: length) }
     }
 }
