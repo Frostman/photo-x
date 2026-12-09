@@ -47,6 +47,14 @@ struct GridView: View {
                     .padding(.bottom, 16)
                 }
                 .scrollPosition(id: $topID, anchor: .top)
+                .onAppear {
+                    // Back from the viewer (the grid is built anew): the photo
+                    // it showed last is in the middle, outlined.
+                    guard topID == nil, let id = model.lastViewed else { return }
+                    proxy.scrollTo(id, anchor: .center)
+                    // Again once the lazy grid has laid out the rows around it.
+                    DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+                }
                 .onChange(of: columns) {
                     // The same photos stay in view as the tiles resize.
                     if let anchor = pinchAnchor ?? topID { proxy.scrollTo(anchor, anchor: .top) }
@@ -190,6 +198,7 @@ struct Tile: View {
             .contentShape(.rect)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.accessibilityText(photo, score: score))
+            .accessibilityValue(isLastViewed ? "last viewed" : "")
     }
 
     static func color(_ label: ColorLabel) -> Color {

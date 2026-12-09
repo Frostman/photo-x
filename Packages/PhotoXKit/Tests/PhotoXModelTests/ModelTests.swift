@@ -101,6 +101,13 @@ struct ScoreActionTests {
         #expect(Self.rated2.applying(.rejectTap) == Self.rejected, "stars gone")
     }
 
+    @Test func unreject() {
+        #expect(Self.rejected.applying(.unreject) == .none)
+        #expect(Score(label: .red, isRejected: true).applying(.unreject) == Score(label: .red), "the label stays")
+        #expect(Self.rated2.applying(.unreject) == Self.rated2, "only a rejected photo changes")
+        #expect(Self.unrated.applying(.unreject) == Self.unrated)
+    }
+
     @Test func valueListAndKeys() {
         for start in [Self.rejected, Self.unrated, Self.rated2, Self.rated3] {
             #expect(start.applying(.setRating(Rating(5)!)) == Score(rating: Rating(5)!))
@@ -120,6 +127,7 @@ struct ScoreActionTests {
     @Test func whichActionsMoveOn() {
         #expect(ScoreAction.starTap(default: Self.d).movesToNextPhoto)
         #expect(ScoreAction.rejectTap.movesToNextPhoto)
+        #expect(!ScoreAction.unreject.movesToNextPhoto, "fixing this photo stays on it")
         #expect(!ScoreAction.labelTap(default: .green).movesToNextPhoto)
         #expect(!ScoreAction.setLabel(.red).movesToNextPhoto)
     }

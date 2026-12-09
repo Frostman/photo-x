@@ -807,7 +807,7 @@ struct ZoomableImage: UIViewRepresentable {
 }
 
 /// Label · Star · Reject on the thumb edge: a tap sets the default; a long
-/// press opens the value list.
+/// press opens the value list. On a rejected photo Reject is Unreject.
 struct RatingButtons: View {
     @Environment(AppModel.self) private var app
     var photoID: String
@@ -878,11 +878,22 @@ struct RatingButtons: View {
                 .accessibilityLabel("Star, \(app.defaultRating.stars)")
                 .accessibilityIdentifier("rating.star")
 
-                Button { act(.rejectTap) } label: {
-                    Image(systemName: "xmark").font(.title2.bold()).foregroundStyle(.red).frame(width: 52, height: 52)
+                // The same slot either way, so the bar doesn't move. Like the
+                // other buttons it shows what a tap sets: on a rejected photo
+                // that's unrated, a thin empty star.
+                let rejected = app.currentScore(photoID).isRejected
+                Button { act(rejected ? .unreject : .rejectTap) } label: {
+                    Group {
+                        if rejected {
+                            Image(systemName: "star").font(.title2.weight(.light)).foregroundStyle(.white)
+                        } else {
+                            Image(systemName: "xmark").font(.title2.bold()).foregroundStyle(.red)
+                        }
+                    }
+                    .frame(width: 52, height: 52)
                 }
                 .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Reject")
+                .accessibilityLabel(rejected ? "Unreject" : "Reject")
                 .accessibilityIdentifier("rating.reject")
             }
         }

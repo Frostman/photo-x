@@ -202,6 +202,26 @@ final class StartScreenTests: XCTestCase {
         for _ in 0 ..< 50 where (try snapshot(app).unsaved ?? 0) > 0 { Thread.sleep(forTimeInterval: 0.1) }
         XCTAssertEqual(try snapshot(app).unsaved, 0, "everything written")
         XCTAssertFalse(app.descendants(matching: .any)["banner.unsaved"].exists)
+
+        // On the rejected photo, Reject is Unreject: back to unrated, and it
+        // stays on that photo.
+        app.descendants(matching: .any)["grid.tile.DSC00002"].tap()
+        let reject = app.descendants(matching: .any)["rating.reject"]
+        XCTAssertTrue(reject.waitForExistence(timeout: 10))
+        XCTAssertEqual(reject.label, "Unreject")
+        XCTAssertEqual(app.descendants(matching: .any)["score.pill"].label, "rejected")
+        screenshot(app, "viewer-unreject")
+        reject.tap()
+        expectation(for: NSPredicate(format: "label == %@", "unrated"), evaluatedWith: app.descendants(matching: .any)["score.pill"])
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(reject.label, "Reject")
+        XCTAssertTrue(app.staticTexts["viewer.info"].label.hasPrefix("DSC00002"), "Unreject doesn't move on")
+        app.buttons["viewer.close"].tap()
+        let unrejected = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "1 rated", "0 rejected")
+        expectation(for: unrejected, evaluatedWith: stats)
+        waitForExpectations(timeout: 5)
+        for _ in 0 ..< 50 where (try snapshot(app).unsaved ?? 0) > 0 { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertEqual(try snapshot(app).unsaved, 0, "the unreject written too")
     }
 
     @MainActor

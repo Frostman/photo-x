@@ -102,6 +102,34 @@ final class GridAndRawTests: XCTestCase {
         XCTAssertFalse(app.buttons["settings.gridReset"].isEnabled)
     }
 
+    /// Closing the viewer brings the grid back at the photo it showed
+    /// last (the grid is built anew, at its top), outlined.
+    @MainActor
+    func testClosingTheViewerScrollsTheGridToTheLastPhoto() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:200"]
+        app.launch()
+        let scroll = app.descendants(matching: .any)["grid.scroll"]
+        XCTAssertTrue(app.descendants(matching: .any)["grid.tile.DSC00001"].waitForExistence(timeout: 20))
+        scroll.swipeUp()
+        scroll.swipeUp()
+        scroll.swipeUp()
+        Thread.sleep(forTimeInterval: 1)
+        let id = try XCTUnwrap(visibleTiles(app).last, "a tile in view")
+        let tile = app.descendants(matching: .any)[id]
+        tile.tap()
+        XCTAssertTrue(app.buttons["viewer.close"].waitForExistence(timeout: 10))
+        app.buttons["viewer.close"].tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["shoot.stats"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.5)
+        screenshot(app, "grid-back-from-viewer")
+        let visible = visibleTiles(app)
+        XCTAssertTrue(visible.contains(id), "\(id) in view: \(visible)")
+        XCTAssertFalse(visible.contains("grid.tile.DSC00001"), "not back at the top: \(visible)")
+        XCTAssertEqual(tile.value as? String, "last viewed")
+    }
+
     private var sample: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appending(path: "sample")
