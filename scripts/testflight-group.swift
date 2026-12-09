@@ -7,8 +7,9 @@
 //
 // Waits until App Store Connect has processed the build (polls every 30 s,
 // up to <wait-minutes>), then adds it to the group. A group that already
-// gets every build automatically is left alone. Uploads are internal-only
-// (testFlightInternalTestingOnly), so only internal groups are accepted.
+// gets every build automatically is left alone. Only internal groups are
+// accepted: builds could go to external testers, but that's a manual step
+// in App Store Connect (it starts Beta App Review), never this tool.
 // Warns when the group has no testers.
 // Nothing is kept on disk: an ephemeral URL session, no cache. Output goes
 // to the terminal; App Store Connect error details are passed through and
@@ -163,7 +164,7 @@ func run() async throws {
     switch attributes(group)["isInternalGroup"] as? Bool {
     case true?: break
     case false?:
-        throw Failure(description: "\"\(groupName)\" is an external group; builds are uploaded for internal testing only, so they can't go there")
+        throw Failure(description: "\"\(groupName)\" is an external group; external testing is set up by hand in App Store Connect, not by this tool")
     case nil:
         throw Failure(description: "App Store Connect didn't say whether \"\(groupName)\" is internal")
     }

@@ -682,8 +682,9 @@ kit-test:
 
 # Signs with the App Store Connect API key (cloud signing; Xcode caches a
 # development cert in the login keychain and profiles under ~/Library).
-# Clean committed tree only; internal TestFlight testing only; refuses an
-# archive that contains the Debug-only test hooks.
+# Clean committed tree only; refuses an archive that contains the
+# Debug-only test hooks. Builds can also go on an App Store release
+# draft (submitting stays manual).
 # Log: build/mobile/testflight/. Needs the PhotoX: Photo Culling record.
 # Before installing a build, App Store Connect must have "Make this app
 # available" for Apple silicon Macs (and Vision Pro) off: the Mac's own
@@ -696,7 +697,8 @@ mobile-testflight:
 
 # `build` is the build number (CFBundleVersion, e.g. 202612070556), shown
 # in TestFlight next to the version. Every upload already goes to "Dev";
-# use this for a retry or another group. "Friends & Family" gets a build
+# use this for a retry or another internal group (external groups are
+# refused; external testing stays manual). "Friends & Family" gets a build
 # only after the owner has said so for that build (quote the name:
 # just mobile-testflight-group 202612070556 "Friends & Family").
 # Add an uploaded mobile build to a TestFlight group.

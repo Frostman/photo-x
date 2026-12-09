@@ -1,6 +1,11 @@
 #!/bin/bash
 # mobile-testflight.sh — archive the PhotoX mobile app (Apps/PhotoXMobile,
-# dev.frostman.PhotoX) and upload it to TestFlight, internal testing only.
+# dev.frostman.PhotoX) and upload it to TestFlight.
+#
+# Uploads aren't marked internal-only, so a build can also be attached to
+# an App Store release draft. The script itself only ever delivers to the
+# internal Dev group (testflight-group refuses external groups); external
+# testing and App Store submission stay manual.
 #
 # Signing: the App Store Connect API key from ~/.asc/config with
 # -allowProvisioningUpdates; no Apple ID in Xcode; cloud-managed
@@ -113,7 +118,7 @@ cat > "${OUT}/ExportOptions.plist" <<PLIST
   <key>teamID</key><string>${TEAM}</string>
   <key>signingStyle</key><string>automatic</string>
   <key>uploadSymbols</key><true/>
-  <key>testFlightInternalTestingOnly</key><true/>
+  <key>testFlightInternalTestingOnly</key><false/>
   <key>manageAppVersionAndBuildNumber</key><false/>
 </dict></plist>
 PLIST
