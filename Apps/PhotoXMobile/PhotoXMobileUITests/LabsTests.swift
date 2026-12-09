@@ -227,7 +227,9 @@ final class LabsTests: XCTestCase {
         // RAW through the viewer's own path; the sample is all A1 II.
         XCTAssertTrue(text.label.contains("RAW (Show RAW, decoded by Core Image):"), text.label)
         XCTAssertTrue(text.label.contains("of which decoding at full size"), text.label)
-        XCTAssertTrue(text.label.contains("app memory with a full-size RAW held"), text.label)
+        XCTAssertTrue(text.label.contains("app memory: "), text.label)
+        XCTAssertTrue(text.label.contains("with a full-size RAW held"), text.label)
+        XCTAssertTrue(text.label.contains("after clearing Core Image's caches"), text.label)
         XCTAssertTrue(text.label.contains("Details histogram"), text.label)
         XCTAssertFalse(text.label.contains("camera not supported"), text.label)
         screenshot(app, "sample-result")

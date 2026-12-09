@@ -48,6 +48,10 @@ public enum RawDecoder {
         return supportedModels.contains { $0 == model || $0.hasSuffix(" " + model) }
     }
 
+    /// Drops what Core Image keeps between decodes (its buffers and
+    /// cached state); the next decode rebuilds them.
+    public static func clearCaches() { context.clearCaches() }
+
     /// Core Image's list, e.g. "Sony Alpha ILCE-1M2" (read once).
     private static let supportedModels: [String] = CIRAWFilter.supportedCameraModels
 

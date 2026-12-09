@@ -163,13 +163,26 @@ public enum LabsReport {
         }
         if let d = run.rawScreenDecodeMs { lines.append("  of which decoding at screen size " + ms(d)) }
         if let d = run.rawFullDecodeMs { lines.append("  of which decoding at full size " + ms(d)) }
-        if let m = run.rawFullMemoryMB, m.n > 0 {
-            lines.append("  app memory with a full-size RAW held: median \(f(m.p50)) MB, max \(f(m.max)) MB")
-        }
+        lines += memory(run)
         if let n = run.rawFailures, n > 0 { lines.append("  failed: \(n)") }
         if let n = run.rawUnsupported, n > 0 { lines.append("  camera not supported by this system: \(n)") }
         return lines
     }
+
+    /// The app's memory around the RAW stage; empty when nothing was read.
+    static func memory(_ run: BenchmarkResult) -> [String] {
+        var parts: [String] = []
+        if let limit = run.memoryLimitMB { parts.append("iOS limit \(f(limit)) MB") }
+        if let before = run.rawMemoryBeforeMB { parts.append("before RAW \(f(before)) MB") }
+        if let m = run.rawFullMemoryMB, m.n > 0 { parts.append("with a full-size RAW held \(mbRange(m))") }
+        if let m = run.rawMemoryAfterMB, m.n > 0 { parts.append("after letting go of it \(mbRange(m))") }
+        if let cleared = run.rawMemoryClearedMB { parts.append("after clearing Core Image's caches \(f(cleared)) MB") }
+        if let peak = run.memoryPeakMB { parts.append("most since launch \(f(peak)) MB") }
+        guard !parts.isEmpty else { return [] }
+        return ["  app memory: " + parts.joined(separator: "; ")]
+    }
+
+    static func mbRange(_ s: Stats) -> String { "median \(f(s.p50)) MB, max \(f(s.max)) MB" }
 
     public static func text(_ open: OpenRecord, includeNames: Bool) -> String {
         [header("Folder open", open.date, open.context, includeNames: includeNames),

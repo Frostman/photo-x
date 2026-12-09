@@ -106,6 +106,13 @@ struct LabsTests {
         #expect(result.rawFailures == 2 * Benchmark.rawCount)
         #expect(result.rawScreenLoadMs?.n == 0)
         #expect(result.rawUnsupported == 0)
+        #expect(result.rawMemoryAfterMB?.n == Benchmark.rawCount)
+        #expect(result.rawMemoryBeforeMB != nil && result.memoryPeakMB != nil)
+        #if os(iOS)
+        #expect((result.memoryLimitMB ?? 0) >= (result.rawMemoryBeforeMB ?? .infinity), "iOS says how much is left")
+        #else
+        #expect(result.memoryLimitMB == nil, "macOS doesn't say")
+        #endif
         #expect(phases.value.contains(.decodingRAW(done: 0, total: Benchmark.rawCount)))
         #expect(result.rawReadMBps.n == Benchmark.readCount)
         #expect(result.hifJPGReadMBps.n == Benchmark.readCount)
@@ -247,6 +254,11 @@ struct LabsTests {
         run.rawScreenLoadMs = Stats([720])
         run.rawFullLoadMs = Stats([2400])
         run.rawFullMemoryMB = Stats([380, 410])
+        run.rawMemoryBeforeMB = 150
+        run.rawMemoryAfterMB = Stats([300, 310])
+        run.rawMemoryClearedMB = 160
+        run.memoryPeakMB = 1200
+        run.memoryLimitMB = 6144
         run.rawFailures = 1
         run.rawUnsupported = 0
         let split = LabsReport.text(run, includeNames: false)
@@ -256,7 +268,9 @@ struct LabsTests {
         #expect(split.contains("of which reading the ARW median 300 ms"))
         #expect(split.contains("51.2 MB median"))
         #expect(split.contains("of which decoding at full size median 2100 ms"))
-        #expect(split.contains("app memory with a full-size RAW held: median 410 MB, max 410 MB"))
+        #expect(split.contains("  app memory: iOS limit 6144 MB; before RAW 150 MB; with a full-size RAW held median 410 MB, "
+            + "max 410 MB; after letting go of it median 310 MB, max 310 MB; after clearing Core Image's caches 160 MB; "
+            + "most since launch 1200 MB"), "\(split)")
         #expect(split.contains("  failed: 1"))
         #expect(!split.contains("camera not supported"))
         #expect(split.contains("Grid thumbnails: decode median 0.08 ms"), "\(split)")
@@ -311,6 +325,9 @@ struct BenchmarkRawTests {
         #expect(result.rawFullDecodeMs?.n == 2)
         #expect(result.rawScreenLoadMs?.n == 2 && result.rawFullLoadMs?.n == 2)
         #expect(result.rawFullMemoryMB?.n == 2)
+        #expect(result.rawMemoryAfterMB?.n == 2)
+        #expect(result.rawMemoryBeforeMB != nil && result.rawMemoryClearedMB != nil)
+        #expect((result.memoryPeakMB ?? 0) >= (result.rawFullMemoryMB?.max ?? .infinity), "the peak covers a held RAW")
         #expect(phases.value == [.decodingRAW(done: 0, total: 2), .decodingRAW(done: 1, total: 2)])
     }
 }

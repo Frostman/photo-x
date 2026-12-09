@@ -1,5 +1,8 @@
 import Darwin
 import Foundation
+#if os(iOS)
+import os
+#endif
 import PhotoXFiles
 import PhotoXImaging
 import PhotoXIndexing
@@ -88,6 +91,16 @@ public struct BenchmarkResult: Codable, Sendable, Identifiable, Equatable {
     public var rawFullLoadMs: Stats?
     /// The app's memory right after each full-size decode, the image still held.
     public var rawFullMemoryMB: Stats?
+    /// The app's memory before the RAW stage, after each photo's images
+    /// are released, and once Core Image's caches are cleared at the end.
+    public var rawMemoryBeforeMB: Double?
+    public var rawMemoryAfterMB: Stats?
+    public var rawMemoryClearedMB: Double?
+    /// The most the app has used since launch, read at the end of the stage.
+    public var memoryPeakMB: Double?
+    /// What iOS lets the app use: memory in use plus what's left before
+    /// it's stopped. Nil where the system doesn't say (macOS).
+    public var memoryLimitMB: Double?
     public var rawFailures: Int?
     /// Photos whose camera this system's Core Image can't decode.
     public var rawUnsupported: Int?
@@ -300,45 +313,61 @@ public enum Benchmark {
                          clock: @Sendable () -> Double,
                          progress: @Sendable (Phase) -> Void) -> RawLoads {
         var out = RawLoads()
+        let before = memory()
+        out.memoryBeforeMB = before?.inUse
+        out.memoryLimitMB = before?.limit
         for (i, photo) in photos.enumerated() {
             if Task.isCancelled { break }
-            progress(.decodingRAW(done: i, total: photos.count))
-            guard RawDecoder.supports(cameraModel: photo.metadata?.model) else {
-                out.unsupported += 1
-                continue
-            }
-            let readStart = clock()
-            guard let data = try? ImageLoader.readRAW(photo.photo, in: folder, using: fs) else {
-                out.failures += 2
-                continue
-            }
-            let readMs = (clock() - readStart) * 1000
-            out.read.append(readMs)
-            out.readMB.append(Double(data.count) / 1e6)
-            if !RawDecoder.isWarm {
-                let t = clock()
-                RawDecoder.warmUp(with: data)
-                out.warmUpMs = Stats.round((clock() - t) * 1000)
-            }
-            for size in [Optional(screenPixels), nil] {
-                let t = clock()
-                guard let image = try? RawDecoder.decode(data, maxPixelSize: size) else {
-                    out.failures += 1
-                    continue
-                }
-                let ms = (clock() - t) * 1000
-                if size != nil {
-                    out.screenDecode.append(ms)
-                    out.screen.append(readMs + ms)
-                } else {
-                    out.fullDecode.append(ms)
-                    out.full.append(readMs + ms)
-                    if let mb = memoryInUseMB() { out.fullMemoryMB.append(mb) }
-                }
-                withExtendedLifetime(image) {}
-            }
+            autoreleasepool { rawLoad(photo, index: i, of: photos.count, in: folder, using: fs, screenPixels: screenPixels,
+                                      clock: clock, progress: progress, into: &out) }
+            if let after = memory() { out.memoryAfterMB.append(after.inUse) }
         }
+        RawDecoder.clearCaches()
+        let end = memory()
+        out.memoryClearedMB = end?.inUse
+        out.memoryPeakMB = end?.peak
         return out
+    }
+
+    /// One photo of `rawLoads`; its images and bytes are released on return.
+    private static func rawLoad(_ photo: IndexedPhoto, index i: Int, of count: Int, in folder: URL,
+                                using fs: any FileSystem, screenPixels: Int, clock: @Sendable () -> Double,
+                                progress: @Sendable (Phase) -> Void, into out: inout RawLoads) {
+        progress(.decodingRAW(done: i, total: count))
+        guard RawDecoder.supports(cameraModel: photo.metadata?.model) else {
+            out.unsupported += 1
+            return
+        }
+        let readStart = clock()
+        guard let data = try? ImageLoader.readRAW(photo.photo, in: folder, using: fs) else {
+            out.failures += 2
+            return
+        }
+        let readMs = (clock() - readStart) * 1000
+        out.read.append(readMs)
+        out.readMB.append(Double(data.count) / 1e6)
+        if !RawDecoder.isWarm {
+            let t = clock()
+            RawDecoder.warmUp(with: data)
+            out.warmUpMs = Stats.round((clock() - t) * 1000)
+        }
+        for size in [Optional(screenPixels), nil] {
+            let t = clock()
+            guard let image = try? RawDecoder.decode(data, maxPixelSize: size) else {
+                out.failures += 1
+                continue
+            }
+            let ms = (clock() - t) * 1000
+            if size != nil {
+                out.screenDecode.append(ms)
+                out.screen.append(readMs + ms)
+            } else {
+                out.fullDecode.append(ms)
+                out.full.append(readMs + ms)
+                if let mb = memory()?.inUse { out.fullMemoryMB.append(mb) }
+            }
+            withExtendedLifetime(image) {}
+        }
     }
 
     struct RawLoads {
@@ -347,6 +376,9 @@ public enum Benchmark {
         var screenDecode: [Double] = [], fullDecode: [Double] = []
         var screen: [Double] = [], full: [Double] = []
         var fullMemoryMB: [Double] = []
+        var memoryBeforeMB: Double?, memoryLimitMB: Double?
+        var memoryAfterMB: [Double] = []
+        var memoryClearedMB: Double?, memoryPeakMB: Double?
         var failures = 0, unsupported = 0
 
         func apply(to result: inout BenchmarkResult) {
@@ -358,13 +390,19 @@ public enum Benchmark {
             result.rawScreenLoadMs = Stats(screen)
             result.rawFullLoadMs = Stats(full)
             result.rawFullMemoryMB = Stats(fullMemoryMB)
+            result.rawMemoryBeforeMB = memoryBeforeMB.map(Stats.round)
+            result.rawMemoryAfterMB = Stats(memoryAfterMB)
+            result.rawMemoryClearedMB = memoryClearedMB.map(Stats.round)
+            result.memoryPeakMB = memoryPeakMB.map(Stats.round)
+            result.memoryLimitMB = memoryLimitMB.map(Stats.round)
             result.rawFailures = failures
             result.rawUnsupported = unsupported
         }
     }
 
-    /// The app's memory footprint (what iOS counts against its limit), MB.
-    static func memoryInUseMB() -> Double? {
+    /// The app's memory footprint (what iOS counts against its limit), the
+    /// most it has been since launch, and (on iOS) the limit, all in MB.
+    static func memory() -> (inUse: Double, peak: Double, limit: Double?)? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let status = withUnsafeMutablePointer(to: &info) {
@@ -373,7 +411,14 @@ public enum Benchmark {
             }
         }
         guard status == KERN_SUCCESS else { return nil }
-        return Double(info.phys_footprint) / 1_048_576
+        let mb = 1_048_576.0
+        let inUse = Double(info.phys_footprint) / mb
+        #if os(iOS)
+        let limit: Double? = inUse + Double(os_proc_available_memory()) / mb
+        #else
+        let limit: Double? = nil
+        #endif
+        return (inUse, Double(info.ledger_phys_footprint_peak) / mb, limit)
     }
 
     /// Indexes up to `compareCount` photos of `index` once per
