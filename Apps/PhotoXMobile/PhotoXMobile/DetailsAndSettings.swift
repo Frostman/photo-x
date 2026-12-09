@@ -1,4 +1,5 @@
 import ImageIO
+import PhotoXImaging
 import PhotoXIndexing
 import PhotoXModel
 import PhotoXSidecar
@@ -175,7 +176,7 @@ struct DetailsPanel: View {
     var openSettings: () -> Void
     /// Reports the panel's height, so the photo can fit above it.
     var onHeight: (CGFloat) -> Void = { _ in }
-    @State private var histogram: [Double] = []
+    @State private var histogram = RGBHistogram.empty
     @State private var histogramFor: String?
     @State private var contentHeight: CGFloat = 0
 
@@ -313,7 +314,7 @@ struct DetailsPanel: View {
             }
         }
         column("Histogram") {
-            Histogram(values: histogram).frame(width: 150, height: 52)
+            Histogram(histogram: histogram).frame(width: 150, height: 52)
         }
     }
 
@@ -327,42 +328,32 @@ struct DetailsPanel: View {
     private func computeHistogram() async {
         guard let image, histogramFor != photo.id else { return }
         histogramFor = photo.id
-        histogram = await Task.detached(priority: .utility) { Self.luminance(image) }.value
-    }
-
-    /// 64-bin luminance histogram, normalised to the tallest bin, from a
-    /// small copy of the image.
-    nonisolated static func luminance(_ image: CGImage) -> [Double] {
-        let w = 256, h = max(1, 256 * image.height / max(image.width, 1))
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return [] }
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        var bins = [Double](repeating: 0, count: 64)
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            let y = 0.2126 * Double(pixels[i]) + 0.7152 * Double(pixels[i + 1]) + 0.0722 * Double(pixels[i + 2])
-            bins[min(63, Int(y / 4))] += 1
-        }
-        let top = bins.max() ?? 1
-        return bins.map { $0 / max(top, 1) }
+        histogram = await Task.detached(priority: .utility) { RGBHistogram(image) }.value
     }
 }
 
+/// Red, green and blue drawn over each other, as in the Mac app's sidebar.
 struct Histogram: View {
-    var values: [Double]
+    var histogram: RGBHistogram
 
     var body: some View {
         Canvas { ctx, size in
-            guard !values.isEmpty else { return }
-            let w = size.width / CGFloat(values.count)
-            var path = Path()
-            for (i, v) in values.enumerated() {
-                path.addRect(CGRect(x: CGFloat(i) * w, y: size.height * (1 - v), width: w, height: size.height * v))
+            guard histogram.pixels > 0 else { return }
+            let top = CGFloat(histogram.scaleMax)
+            for (bins, color) in [(histogram.red, Color.red), (histogram.green, .green), (histogram.blue, .blue)] {
+                var path = Path()
+                let step = size.width / CGFloat(bins.count)
+                path.move(to: CGPoint(x: 0, y: size.height))
+                for (i, count) in bins.enumerated() {
+                    path.addLine(to: CGPoint(x: CGFloat(i) * step, y: size.height * (1 - min(CGFloat(count) / top, 1))))
+                }
+                path.addLine(to: CGPoint(x: size.width, y: size.height))
+                path.closeSubpath()
+                ctx.fill(path, with: .color(color.opacity(0.55)))
             }
-            ctx.fill(path, with: .color(.white.opacity(0.75)))
         }
-        .background(.black.opacity(0.25), in: .rect(cornerRadius: 4))
+        .background(.black.opacity(0.35), in: .rect(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.1), lineWidth: 1))
         .accessibilityElement()
         .accessibilityLabel("Histogram")
         .accessibilityIdentifier("details.histogram")
