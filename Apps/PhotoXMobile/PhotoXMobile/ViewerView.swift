@@ -287,9 +287,21 @@ struct ViewerView: View {
                 ProgressView().tint(.white)
             }
         }
-        .overlay(alignment: .topLeading) { infoPill.padding(12) }
-        .overlay(alignment: .topTrailing) {
-            if app.settings.showExposurePill { exposurePill.padding(12) }
+        .overlay(alignment: .top) {
+            // Info top left, exposure top right; stacked when large text
+            // won't fit them side by side.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top) {
+                    infoPill
+                    Spacer(minLength: 8)
+                    if app.settings.showExposurePill { exposurePill }
+                }
+                VStack(spacing: 8) {
+                    HStack { infoPill; Spacer(minLength: 0) }
+                    if app.settings.showExposurePill { HStack { Spacer(minLength: 0); exposurePill } }
+                }
+            }
+            .padding(12)
         }
         .overlay(alignment: .top) { UnsavedBanner().padding(.top, 56) }
         .overlay(alignment: app.settings.leftHanded ? .bottomTrailing : .bottomLeading) {
@@ -673,6 +685,8 @@ struct RatingButtons: View {
         }
         .disabled(blocked != nil)
         .opacity(blocked != nil ? 0.4 : 1)
+        // Icons in fixed 52 pt circles: they don't grow past this.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     private func act(_ action: ScoreAction) {

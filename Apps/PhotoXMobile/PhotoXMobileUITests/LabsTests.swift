@@ -142,9 +142,8 @@ final class LabsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try snapshot(app).labsOpens, 1)
 
         element(app, "grid.settings").tap()
-        let labs = element(app, "settings.labs")
-        XCTAssertTrue(labs.waitForExistence(timeout: 5))
-        labs.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        reveal(app, "settings.labs").tap()
         let folder = element(app, "labs.folder")
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         XCTAssertTrue(folder.label.contains("PhotoXFixture-synthetic"), folder.label)
@@ -164,8 +163,8 @@ final class LabsTests: XCTestCase {
         app.launch()
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 20))
         element(app, "grid.settings").tap()
-        XCTAssertTrue(element(app, "settings.labs").waitForExistence(timeout: 5))
-        element(app, "settings.labs").tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        reveal(app, "settings.labs").tap()
 
         reveal(app, "labs.cardTest.start").tap()
         let confirm = app.buttons.matching(identifier: "labs.cardTest.confirm").firstMatch

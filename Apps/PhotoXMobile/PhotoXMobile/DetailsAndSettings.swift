@@ -15,6 +15,15 @@ final class AppSettings {
     var nextPhotoAfterRating: Bool { didSet { defaults.set(nextPhotoAfterRating, forKey: "nextPhotoAfterRating") } }
     var defaultRating: Rating { didSet { defaults.set(defaultRating.stars, forKey: "defaultRating") } }
     var defaultLabel: ColorLabel { didSet { defaults.set(defaultLabel.rawValue, forKey: "defaultLabel") } }
+    /// nil: the system's text size.
+    var textSize: DynamicTypeSize? {
+        didSet {
+            // Optionals start as nil, so loading it in init lands here too:
+            // save only a real change (a test's launch-only value never).
+            let name = textSize.map(TextSize.name)
+            if defaults.string(forKey: "textSize") != name { defaults.set(name, forKey: "textSize") }
+        }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -24,6 +33,49 @@ final class AppSettings {
         nextPhotoAfterRating = defaults.object(forKey: "nextPhotoAfterRating") as? Bool ?? true
         defaultRating = Rating(defaults.object(forKey: "defaultRating") as? Int ?? 3) ?? Rating(3)!
         defaultLabel = ColorLabel(rawValue: defaults.string(forKey: "defaultLabel") ?? "") ?? .green
+        textSize = defaults.string(forKey: "textSize").flatMap(TextSize.size(named:))
+    }
+}
+
+/// The text size setting: the system's, or one of its sizes for this app.
+enum TextSize {
+    /// Stored names, stable across releases.
+    static let names: [(DynamicTypeSize, String)] = [
+        (.xSmall, "xSmall"), (.small, "small"), (.medium, "medium"), (.large, "large"), (.xLarge, "xLarge"),
+        (.xxLarge, "xxLarge"), (.xxxLarge, "xxxLarge"), (.accessibility1, "accessibility1"),
+        (.accessibility2, "accessibility2"), (.accessibility3, "accessibility3"),
+        (.accessibility4, "accessibility4"), (.accessibility5, "accessibility5"),
+    ]
+
+    static func name(_ size: DynamicTypeSize) -> String { names.first { $0.0 == size }?.1 ?? "large" }
+    static func size(named name: String) -> DynamicTypeSize? { names.first { $0.1 == name }?.0 }
+
+    /// What Settings shows.
+    static func title(_ size: DynamicTypeSize) -> String {
+        switch size {
+        case .xSmall: "Extra Small"
+        case .small: "Small"
+        case .medium: "Medium"
+        case .large: "Default"
+        case .xLarge: "Large"
+        case .xxLarge: "Extra Large"
+        case .xxxLarge: "Extra Extra Large"
+        case .accessibility1: "Larger Accessibility 1"
+        case .accessibility2: "Larger Accessibility 2"
+        case .accessibility3: "Larger Accessibility 3"
+        case .accessibility4: "Larger Accessibility 4"
+        case .accessibility5: "Larger Accessibility 5"
+        @unknown default: "\(size)"
+        }
+    }
+}
+
+/// Applies the text size setting (nothing for "System").
+struct TextSizeSetting: ViewModifier {
+    var size: DynamicTypeSize?
+
+    func body(content: Content) -> some View {
+        if let size { content.dynamicTypeSize(size) } else { content }
     }
 }
 
@@ -39,6 +91,17 @@ struct SettingsView: View {
                     Toggle("Left-handed", isOn: $settings.leftHanded).accessibilityIdentifier("settings.leftHanded")
                     Toggle("Exposure pill", isOn: $settings.showExposurePill)
                     Toggle("AF overlay", isOn: $settings.showAFOverlay).accessibilityIdentifier("settings.afOverlay")
+                }
+                Section {
+                    Picker("Text size", selection: $settings.textSize) {
+                        Text("System").tag(DynamicTypeSize?.none)
+                        ForEach(TextSize.names, id: \.1) { size, _ in
+                            Text(TextSize.title(size)).tag(Optional(size))
+                        }
+                    }
+                    .accessibilityIdentifier("settings.textSize")
+                } footer: {
+                    Text("System follows Settings → Display & Brightness → Text Size.")
                 }
                 Section("Rating") {
                     Toggle("Next photo after rating", isOn: $settings.nextPhotoAfterRating)

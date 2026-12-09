@@ -217,4 +217,43 @@ final class LayoutTests: XCTestCase {
             app.terminate()
         }
     }
+
+    /// The largest text size the app is checked at: every screen's controls
+    /// stay on screen, tappable and apart (the text size setting, set for
+    /// this launch only).
+    @MainActor
+    func testLargeTextBothWays() throws {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot")
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", sample.path, "-textSize", "accessibility3"]
+        app.launch()
+        checkDuoIsOpen(app)
+        XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 30))
+        for o in orientations {
+            let name = rotate(app, o)
+            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "shoot.stats"], "large text grid \(name)")
+            screenshot(app, "large-grid-\(name)")
+        }
+        if !isDuo { rotate(app, .portrait) }
+        let tile = element(app, "grid.tile.DSC04176")
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        tile.tap()
+        XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
+        for o in orientations {
+            let name = rotate(app, o)
+            checkControls(app, ["viewer.close", "viewer.details", "viewer.info", "viewer.exposure", "viewer.position",
+                                "score.pill", "rating.star", "rating.label", "rating.reject", "rating.blockedReason"],
+                          "large text viewer \(name)")
+            screenshot(app, "large-viewer-\(name)")
+            app.buttons["viewer.details"].tap()
+            XCTAssertTrue(element(app, "details.panel").waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 0.6)
+            checkControls(app, ["details.afToggle", "details.exposureToggle", "viewer.settings",
+                                "rating.star", "rating.reject", "viewer.close", "viewer.details"],
+                          "large text details \(name)")
+            screenshot(app, "large-details-\(name)")
+            app.buttons["viewer.details"].tap()
+            XCTAssertFalse(element(app, "details.panel").waitForExistence(timeout: 2))
+        }
+    }
 }

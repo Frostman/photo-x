@@ -15,6 +15,7 @@ struct PhotoXMobileApp: App {
                 .overlay(alignment: .topLeading) { TestSnapshotView() }
                 .task { await TestLaunch.apply(to: model) }
                 #endif
+                .modifier(TextSizeSetting(size: model.settings.textSize))
                 .environment(model)
         }
         .commands { ViewerMenuCommands(model: model) }
