@@ -130,6 +130,46 @@ final class GridAndRawTests: XCTestCase {
         XCTAssertEqual(tile.value as? String, "last viewed")
     }
 
+    /// Share asks HIF, RAW or both, then opens the system share sheet.
+    @MainActor
+    func testShareAsksWhichFileThenOpensTheShareSheet() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:3"]
+        app.launch()
+        let tile = app.descendants(matching: .any)["grid.tile.DSC00001"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 20))
+        tile.tap()
+        let share = app.buttons["viewer.share"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        share.tap()
+
+        let both = app.buttons["HIF + RAW"]
+        XCTAssertTrue(both.waitForExistence(timeout: 5), "the menu asks which file")
+        XCTAssertTrue(app.buttons["HIF"].exists)
+        XCTAssertTrue(app.buttons["RAW (ARW)"].exists)
+        screenshot(app, "share-menu")
+        both.tap()
+
+        let sheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the share sheet opens")
+        Thread.sleep(forTimeInterval: 1)
+        screenshot(app, "share-sheet")
+
+        // Closing it gives the viewer back: Share works again.
+        let close = app.buttons["Close"]
+        if close.waitForExistence(timeout: 2) {
+            close.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        }
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: sheet)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(share.isEnabled)
+        share.tap()
+        XCTAssertTrue(app.buttons["HIF"].waitForExistence(timeout: 5), "the menu again")
+    }
+
     private var sample: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appending(path: "sample")

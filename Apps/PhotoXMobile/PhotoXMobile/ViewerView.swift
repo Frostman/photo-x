@@ -41,7 +41,7 @@ final class ViewerModel {
     /// Loads under way at once: the current photo and one more.
     static let maxLoads = 2
 
-    private let fs: any FileSystem
+    let fs: any FileSystem
     private let cache: ImageCache
     private let screenPixels: Int
     private let byID: [String: IndexedPhoto]
@@ -330,6 +330,8 @@ struct ViewerView: View {
     @State private var showingSettings = false
     @State private var showingHelp = false
     @State private var jumping = false
+    /// Share is copying or its sheet is up: the viewer's keys are off.
+    @State private var sharing = false
     @State private var jumpText = ""
     /// The photo a score key is being saved for.
     @State private var scoringKey: String?
@@ -417,7 +419,7 @@ struct ViewerView: View {
 
     /// The keyboard and the menu bar's viewer items.
     private var keys: some View {
-        let presented = showingSettings || showingHelp || jumping || app.lastError != nil
+        let presented = showingSettings || showingHelp || jumping || sharing || app.lastError != nil
         return ViewerKeys(token: "\(model.current.id) \(presented) \(app.detailsOpen)",
                           perform: perform, isEnabled: isEnabled, isOn: isOn, onMake: { app.viewerKeys = $0 })
             .accessibilityHidden(true)
@@ -446,7 +448,8 @@ struct ViewerView: View {
     }
 
     private func isEnabled(_ command: ViewerCommand) -> Bool {
-        switch command {
+        if sharing { return false }
+        return switch command {
         // A blocked photo's buttons are off; its keys are quiet too.
         case .score: app.scoringBlocked(model.current.id) == nil
         case .step(let n): n > 0 ? model.index < model.photos.count - 1 : model.index > 0
@@ -519,6 +522,8 @@ struct ViewerView: View {
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("viewer.details")
                 .accessibilityValue(app.detailsOpen ? "open" : "closed")
+                ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
+                            isCurrent: { [model] id in model.current.id == id })
             }
             .padding(12)
         }
@@ -570,7 +575,7 @@ struct ViewerView: View {
             .accessibilityIdentifier("viewer.position")
     }
 
-    static func typeName(_ name: String) -> String {
+    nonisolated static func typeName(_ name: String) -> String {
         let ext = name.split(separator: ".").last.map { $0.uppercased() } ?? ""
         return ["HIF", "HEIF", "HEIC"].contains(ext) ? "HIF" : ext == "JPEG" ? "JPG" : ext
     }

@@ -8,6 +8,11 @@ struct PhotoXMobileApp: App {
     @State private var model = AppModel()
     #endif
 
+    init() {
+        // Share copies an earlier run left behind (it quit mid-share).
+        ShareCopies.removeAll()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
