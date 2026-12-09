@@ -3,11 +3,27 @@ import Foundation
 import PhotoXFiles
 import PhotoXModel
 
-/// Reads and decodes what the viewer shows for a photo: its HIF/JPG, or a
-/// lone ARW's largest embedded JPEG (M1 has no RAW decode). The viewer and
-/// the Labs benchmarks both go through here, so a benchmark times exactly
-/// what the viewer does.
+/// Reads and decodes what the viewer shows for a photo: its HIF/JPG (or a
+/// lone ARW's largest embedded JPEG), or the ARW itself decoded. The viewer
+/// and the Labs benchmarks both go through here, so a benchmark times
+/// exactly what the viewer does.
 public enum ImageLoader {
+    /// Which image of a photo.
+    public enum Variant: Sendable, Equatable {
+        /// The HIF/JPG, or a lone ARW's embedded JPEG.
+        case standard
+        /// The ARW, decoded.
+        case raw
+    }
+
+    /// The decoded ARW, upright, no larger than `maxPixelSize` (nil: full
+    /// size). Reads the whole ARW once.
+    public static func loadRAW(_ photo: Photo, in folder: URL, using fs: some FileSystem, maxPixelSize: Int?) throws -> CGImage {
+        guard let raw = photo.raw else { throw ImageDecoder.Failure(reason: "no RAW file") }
+        let data = try fs.read(folder.appending(path: raw.name), offset: 0, length: maxWholeFile)
+        return try RawDecoder.decode(data, maxPixelSize: maxPixelSize)
+    }
+
     /// The file the viewer reads for `photo`, and the byte range in it
     /// (nil: the whole file). Nil when the photo has no image file.
     public static func source(of photo: Photo, embeddedJPEGs: [Range<Int64>]) -> (file: PhotoFile, range: Range<Int64>?)? {

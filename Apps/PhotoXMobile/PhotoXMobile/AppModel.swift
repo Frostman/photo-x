@@ -83,8 +83,11 @@ final class AppModel {
     private(set) var viewer: ViewerModel?
     /// The viewer's key responder, for the menu bar's viewer items.
     @ObservationIgnored weak var viewerKeys: KeyResponderView?
-    /// Grid column counts the user pinched to, by window width and orientation.
-    private var columnCounts: [String: Int]
+    /// Grid column counts the user pinched to, by screen and orientation
+    /// (`GridColumns.Place.key`).
+    private(set) var columnCounts: [String: Int]
+    /// Where the grid shows now (Settings shows its columns).
+    var gridPlace: GridColumns.Place?
     private let defaults: UserDefaults
     private let fileSystem: any FileSystem
     private let writeFS: any SidecarFileSystem
@@ -131,7 +134,9 @@ final class AppModel {
         self.writeFS = writeFS
         self.defaults = defaults
         settings = AppSettings(defaults: defaults)
-        columnCounts = defaults.dictionary(forKey: "grid.columns") as? [String: Int] ?? [:]
+        columnCounts = defaults.dictionary(forKey: Self.gridColumnsKey) as? [String: Int] ?? [:]
+        // Saved by window width before 0.466; not used any more.
+        defaults.removeObject(forKey: "grid.columns")
         var journal: PendingScoresJournal?
         do {
             journal = try PendingScoresJournal(url: journalURL)
@@ -149,13 +154,23 @@ final class AppModel {
         URL.applicationSupportDirectory.appending(path: "PhotoX/pending-scores.log")
     }
 
-    func gridColumns(for key: String) -> Int {
-        columnCounts[key] ?? GridColumns.defaultCount(forKey: key)
+    static let gridColumnsKey = "grid.columnsByPlace"
+
+    func gridColumns(for place: GridColumns.Place) -> Int {
+        columnCounts[place.key] ?? place.defaultCount
     }
 
-    func setGridColumns(_ count: Int, for key: String) {
-        columnCounts[key] = min(max(count, GridColumns.range.lowerBound), GridColumns.range.upperBound)
-        defaults.set(columnCounts, forKey: "grid.columns")
+    func setGridColumns(_ count: Int, for place: GridColumns.Place) {
+        let clamped = min(max(count, GridColumns.range.lowerBound), GridColumns.range.upperBound)
+        // The default isn't saved, so a later change of default applies.
+        columnCounts[place.key] = clamped == place.defaultCount ? nil : clamped
+        defaults.set(columnCounts, forKey: Self.gridColumnsKey)
+    }
+
+    /// Back to the default for every screen and orientation.
+    func resetAllGridColumns() {
+        columnCounts = [:]
+        defaults.removeObject(forKey: Self.gridColumnsKey)
     }
 
     /// Indexes `url` (from the folder picker, or a test fixture) and opens

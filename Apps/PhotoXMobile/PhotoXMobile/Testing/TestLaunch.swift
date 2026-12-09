@@ -17,6 +17,7 @@ import PhotoXModel
 ///   also get a sidecar (2★), e.g. for Labs' card test.
 /// - `-PhotoXSlowReads <ms>`: every file read waits that long first, so UI
 ///   tests can see and cancel the indexing screen.
+/// - `-PhotoXResetGrid YES`: forget every saved grid column count first.
 enum TestLaunch {
     enum Fixture: Equatable {
         case synthetic(count: Int)
@@ -29,6 +30,7 @@ enum TestLaunch {
         var slowReadsMs: Int?
         var labsFolder: Fixture?
         var fixtureSidecars = 0
+        var resetGrid = false
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -45,6 +47,8 @@ enum TestLaunch {
                 options.fixture = value.flatMap(fixture)
             case "-PhotoXFixtureSidecars":
                 if let value, let n = Int(value), (0 ... 1_000).contains(n) { options.fixtureSidecars = n }
+            case "-PhotoXResetGrid":
+                options.resetGrid = value == "YES" || value == "1" || value == "true"
             case "-PhotoXLabsFolder":
                 options.labsFolder = value.flatMap(fixture)
             default:
@@ -90,6 +94,7 @@ enum TestLaunch {
 
     @MainActor
     static func apply(to model: AppModel) async {
+        if current.resetGrid { model.resetAllGridColumns() }
         guard let fixture = current.fixture else { return }
         switch fixture {
         case .synthetic(let count):

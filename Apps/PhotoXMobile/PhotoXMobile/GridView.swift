@@ -11,17 +11,25 @@ struct GridView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.displayScale) private var displayScale
     var shoot: AppModel.Shoot
-    @State private var pinch: CGFloat = 1
+    /// Columns while a pinch is under way (saved when it ends), and the
+    /// count it started from.
+    @State private var pinchColumns: Int?
+    @State private var pinchBase: Int?
+    /// The photo at the top of the grid, kept in view when columns change;
+    /// fixed when a pinch starts (the top moves while tiles resize).
+    @State private var topID: String?
+    @State private var pinchAnchor: String?
     @State private var thumbnails = ThumbnailCache()
     @State private var showingSettings = false
 
     var body: some View {
         GeometryReader { geo in
-            let key = GridColumns.key(for: geo.size)
-            let columns = model.gridColumns(for: key)
+            let place = model.gridPlace
+            let columns = pinchColumns ?? place.map(model.gridColumns(for:)) ?? GridColumns.defaultCount(width: geo.size.width)
             VStack(spacing: 0) {
                 header(compact: geo.size.width < 700)
                 UnsavedBanner().padding(.bottom, 6)
+                ScrollViewReader { proxy in
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
                         ForEach(shoot.index.photos) { photo in
@@ -34,22 +42,52 @@ struct GridView: View {
                                 .accessibilityIdentifier("grid.tile.\(photo.photo.stem)")
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.horizontal, 8)
                     .padding(.bottom, 16)
+                }
+                .scrollPosition(id: $topID, anchor: .top)
+                .onChange(of: columns) {
+                    // The same photos stay in view as the tiles resize.
+                    if let anchor = pinchAnchor ?? topID { proxy.scrollTo(anchor, anchor: .top) }
                 }
                 .scrollIndicators(.visible)
                 .modifier(ScoringErrorAlert())
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
                 .accessibilityIdentifier("grid.scroll")
-                .gesture(MagnifyGesture()
-                    .onChanged { pinch = $0.magnification }
-                    .onEnded { value in
-                        let step = value.magnification > 1.2 ? -1 : value.magnification < 0.83 ? 1 : 0
-                        if step != 0 { model.setGridColumns(columns + step, for: key) }
-                        pinch = 1
+                .simultaneousGesture(MagnifyGesture()
+                    .onChanged { value in
+                        let base = pinchBase ?? columns
+                        if pinchBase == nil { pinchAnchor = rowStart(of: topID, columns: base) }
+                        pinchBase = base
+                        let next = GridColumns.pinched(from: base, scale: value.magnification)
+                        if next != columns { withAnimation(.snappy(duration: 0.25)) { pinchColumns = next } }
+                    }
+                    .onEnded { _ in
+                        if let pinchColumns, let place { model.setGridColumns(pinchColumns, for: place) }
+                        pinchColumns = nil
+                        pinchBase = nil
+                        if let anchor = pinchAnchor {
+                            // Again once the tiles have settled at their new size:
+                            // mid-animation the grid's row positions are estimates.
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                proxy.scrollTo(anchor, anchor: .top)
+                            }
+                        }
+                        pinchAnchor = nil
                     })
+                }
             }
+            .background { ScreenSizeReader { screen, window in model.gridPlace = GridColumns.place(screen: screen, window: window) } }
         }
+    }
+
+    /// The first photo in the row of `id` (the grid's top can report any
+    /// photo of its top row; with fewer columns the row's start is what
+    /// keeps all of it in view).
+    private func rowStart(of id: String?, columns: Int) -> String? {
+        guard let id, columns > 0, let i = shoot.index.photos.firstIndex(where: { $0.id == id }) else { return id }
+        return shoot.index.photos[i - i % columns].id
     }
 
     @ViewBuilder private func header(compact: Bool) -> some View {
@@ -214,9 +252,33 @@ final class ThumbnailCache {
 enum GridColumns {
     static let range = 2 ... 12
 
-    /// Width bucket (50 pt) and orientation.
-    static func key(for size: CGSize) -> String {
-        "\(Int(size.width / 50) * 50)-\(size.width > size.height ? "landscape" : "portrait")"
+    /// Where the grid is: which screen (its size; the Duo's inner and outer
+    /// screens differ), turned which way, and the window's width when it's
+    /// narrower than the screen (a resized iPad window). Columns are saved
+    /// for each.
+    struct Place: Equatable {
+        /// Saved under this.
+        var key: String
+        /// Settings shows this.
+        var title: String
+        /// Columns before any pinch, from the window's width.
+        var defaultCount: Int
+    }
+
+    static func place(screen: CGSize, window: CGSize) -> Place {
+        let long = Int(max(screen.width, screen.height).rounded())
+        let short = Int(min(screen.width, screen.height).rounded())
+        let landscape = window.width > window.height
+        let turn = landscape ? "landscape" : "portrait"
+        let screenWide = CGFloat(landscape ? long : short)
+        var key = "\(long)x\(short)-\(turn)"
+        var title = "\(long) × \(short) pt screen, \(turn)"
+        if window.width < screenWide - 20 {
+            let bucket = Int(window.width / 50) * 50
+            key += "-w\(bucket)"
+            title += ", window about \(bucket) pt wide"
+        }
+        return Place(key: key, title: title, defaultCount: defaultCount(width: window.width))
     }
 
     /// iPad Pro 11″: 8 landscape, 6 portrait; iPad mini and Duo unfolded: 7
@@ -232,7 +294,47 @@ enum GridColumns {
         }
     }
 
-    static func defaultCount(forKey key: String) -> Int {
-        defaultCount(width: CGFloat(Int(key.split(separator: "-").first ?? "") ?? 800) + 25)
+    /// The count a pinch shows: spreading the fingers (scale > 1) makes the
+    /// tiles bigger, so fewer columns.
+    static func pinched(from base: Int, scale: CGFloat) -> Int {
+        guard scale > 0 else { return base }
+        return min(max(Int((CGFloat(base) / scale).rounded()), range.lowerBound), range.upperBound)
+    }
+}
+
+/// Reports the grid's window size and the size of the screen it's on
+/// (the window's own bounds: SwiftUI's sizes leave out the safe area).
+struct ScreenSizeReader: UIViewRepresentable {
+    var onChange: (_ screen: CGSize, _ window: CGSize) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.onChange = onChange
+        return probe
+    }
+
+    func updateUIView(_ probe: Probe, context: Context) { probe.onChange = onChange }
+
+    final class Probe: UIView {
+        var onChange: (CGSize, CGSize) -> Void = { _, _ in }
+        private var last: [CGSize] = []
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            report()
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            report()
+        }
+
+        private func report() {
+            guard let window, let screen = window.windowScene?.screen.bounds.size,
+                  [screen, window.bounds.size] != last else { return }
+            last = [screen, window.bounds.size]
+            let send = onChange, size = window.bounds.size
+            DispatchQueue.main.async { send(screen, size) }
+        }
     }
 }

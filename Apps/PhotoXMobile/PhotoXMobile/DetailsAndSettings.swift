@@ -17,6 +17,8 @@ final class AppSettings {
     var defaultRating: Rating { didSet { defaults.set(defaultRating.stars, forKey: "defaultRating") } }
     var defaultLabel: ColorLabel { didSet { defaults.set(defaultLabel.rawValue, forKey: "defaultLabel") } }
     /// nil: the system's text size.
+    /// Zooming up to 100% switches the HIF/JPG to the RAW (off by default).
+    var switchToRAWAbove100: Bool { didSet { defaults.set(switchToRAWAbove100, forKey: "switchToRAWAbove100") } }
     var textSize: DynamicTypeSize? {
         didSet {
             // Optionals start as nil, so loading it in init lands here too:
@@ -34,6 +36,7 @@ final class AppSettings {
         nextPhotoAfterRating = defaults.object(forKey: "nextPhotoAfterRating") as? Bool ?? true
         defaultRating = Rating(defaults.object(forKey: "defaultRating") as? Int ?? 3) ?? Rating(3)!
         defaultLabel = ColorLabel(rawValue: defaults.string(forKey: "defaultLabel") ?? "") ?? .green
+        switchToRAWAbove100 = defaults.bool(forKey: "switchToRAWAbove100")
         textSize = defaults.string(forKey: "textSize").flatMap(TextSize.size(named:))
     }
 }
@@ -109,6 +112,8 @@ struct SettingsView: View {
                     Toggle("Left-handed", isOn: $settings.leftHanded).accessibilityIdentifier("settings.leftHanded")
                     Toggle("Exposure pill", isOn: $settings.showExposurePill)
                     Toggle("AF overlay", isOn: $settings.showAFOverlay).accessibilityIdentifier("settings.afOverlay")
+                    Toggle("Switch to RAW above 100%", isOn: $settings.switchToRAWAbove100)
+                        .accessibilityIdentifier("settings.autoRAW")
                 }
                 Section {
                     Picker("Text size", selection: $settings.textSize) {
@@ -121,6 +126,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("System follows Settings → Display & Brightness → Text Size. Alerts and menus always use the system size.")
                 }
+                GridSettings()
                 Section("Rating") {
                     Toggle("Next photo after rating", isOn: $settings.nextPhotoAfterRating)
                     Picker("Star sets", selection: $settings.defaultRating) {
@@ -150,6 +156,40 @@ struct SettingsView: View {
     }
 }
 
+/// The grid's columns where it shows now (each screen and orientation
+/// keeps its own), with the default and a reset.
+struct GridSettings: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Section {
+            if let place = app.gridPlace {
+                let count = app.gridColumns(for: place)
+                Stepper(value: Binding(get: { count }, set: { app.setGridColumns($0, for: place) }),
+                        in: GridColumns.range) {
+                    LabeledContent("Columns", value: "\(count)")
+                }
+                .accessibilityIdentifier("settings.gridColumns")
+                .accessibilityValue("\(count)")
+                LabeledContent("Default here", value: "\(place.defaultCount)")
+                    .accessibilityIdentifier("settings.gridDefault")
+                Button("Reset to Default") { app.setGridColumns(place.defaultCount, for: place) }
+                    .disabled(count == place.defaultCount)
+                    .accessibilityIdentifier("settings.gridReset")
+            }
+            if !app.columnCounts.isEmpty {
+                Button("Reset All Screens", role: .destructive) { app.resetAllGridColumns() }
+                    .accessibilityIdentifier("settings.gridResetAll")
+            }
+        } header: {
+            Text("Grid")
+        } footer: {
+            Text(app.gridPlace.map { "For this \($0.title). Pinch the grid to change it; each screen and orientation keeps its own." }
+                 ?? "Pinch the grid to change its columns; each screen and orientation keeps its own.")
+        }
+    }
+}
+
 /// Sony AF values PhotoX names, in camera-menu words; only values seen on
 /// real files. Anything else reads "Unknown (n)".
 enum SonyAFNames {
@@ -165,6 +205,17 @@ enum SonyAFNames {
 /// to fit above it), or on the side of a phone held sideways. Its top row
 /// holds the viewer's quick toggles and Settings, so they stay off the
 /// photo. Stays open across photos until closed with ⓘ or a swipe down.
+/// The details panel's RAW button: what it switches between, and why the
+/// RAW couldn't be shown.
+struct RawToggle {
+    /// RAW asked for (shown, or decoding).
+    var showsRAW: Bool
+    var problem: String?
+    /// "HIF", "JPG" or "embedded JPG".
+    var standardName: String
+    var toggle: () -> Void
+}
+
 struct DetailsPanel: View {
     @Environment(AppModel.self) private var app
     var photo: IndexedPhoto
@@ -173,6 +224,8 @@ struct DetailsPanel: View {
     var edge: Edge
     /// Under the photo it scrolls past this height.
     var maxHeight: CGFloat
+    /// The RAW ↔ HIF/JPG button; nil without an ARW.
+    var raw: RawToggle?
     var openSettings: () -> Void
     /// Reports the panel's height, so the photo can fit above it.
     var onHeight: (CGFloat) -> Void = { _ in }
@@ -213,6 +266,13 @@ struct DetailsPanel: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            // Its own row: clear to see, and room for large text.
+            if let raw { rawButton(raw) }
+            if let problem = raw?.problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("details.rawProblem")
+            }
             camera
             // 2 columns on an iPhone, more on an iPad.
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16, alignment: .topLeading)],
@@ -245,6 +305,20 @@ struct DetailsPanel: View {
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("viewer.settings")
         }
+    }
+
+    private func rawButton(_ raw: RawToggle) -> some View {
+        Button {
+            raw.toggle()
+        } label: {
+            Text(raw.showsRAW ? "Show \(raw.standardName)" : "Show RAW")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+        }
+        .buttonStyle(.glass)
+        .tint(raw.showsRAW ? .yellow : nil)
+        .accessibilityIdentifier("details.rawToggle")
+        .accessibilityValue(raw.showsRAW ? "raw" : "standard")
     }
 
     private func quickToggle(_ title: String, _ symbol: String, isOn: Binding<Bool>, id: String) -> some View {

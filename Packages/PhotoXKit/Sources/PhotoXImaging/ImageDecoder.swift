@@ -54,9 +54,12 @@ public final class ImageCache: @unchecked Sendable {
     public struct Key: Hashable, Sendable {
         public var photoID: String
         public var fullSize: Bool
-        public init(photoID: String, fullSize: Bool) {
+        /// Decoded from the ARW rather than the HIF/JPG (or embedded JPEG).
+        public var raw: Bool
+        public init(photoID: String, fullSize: Bool, raw: Bool = false) {
             self.photoID = photoID
             self.fullSize = fullSize
+            self.raw = raw
         }
     }
 

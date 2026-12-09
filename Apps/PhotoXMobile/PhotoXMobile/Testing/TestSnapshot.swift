@@ -19,6 +19,9 @@ struct TestSnapshot: Codable, Equatable {
     var unrated: Int?
     var viewerStem: String?
     var viewerZoomPercent: Int?
+    /// RAW on screen, and RAW asked for.
+    var viewerShowsRAW: Bool?
+    var viewerWantsRAW: Bool?
     var viewerAFPoints: Int?
     var viewerAFFrame: Bool?
     /// Viewer settings the details panel's quick toggles change.
@@ -30,6 +33,10 @@ struct TestSnapshot: Codable, Equatable {
     /// Viewer commands run by key commands, by key presses and on key-up.
     var keyRuns: String?
     var lastViewed: String?
+    /// The grid's place (screen and orientation) and its columns.
+    var gridPlace: String?
+    var gridColumns: Int?
+    var gridDefaultColumns: Int?
     /// Photos with changes not yet confirmed on disk.
     var unsaved: Int?
     /// Labs: results kept, whether a benchmark runs, the newest run's counts.
@@ -79,10 +86,17 @@ struct TestSnapshot: Codable, Equatable {
             rejected = shoot.rejected
             unrated = shoot.unrated
             lastViewed = model.lastViewed
+            if let place = model.gridPlace {
+                gridPlace = place.key
+                gridColumns = model.gridColumns(for: place)
+                gridDefaultColumns = place.defaultCount
+            }
             unsaved = shoot.problems + shoot.statuses.values.count { if case .pending = $0 { return true }; return false }
             if let viewer = model.viewer {
                 viewerStem = viewer.current.photo.stem
                 viewerZoomPercent = viewer.zoom > 0 ? Int((viewer.zoom * 100).rounded()) : nil
+                viewerShowsRAW = viewer.showsRAW
+                viewerWantsRAW = viewer.variant == .raw
                 let af = viewer.current.metadata.flatMap(AFOverlay.init(metadata:))
                 viewerAFPoints = af?.points.count ?? 0
                 viewerAFFrame = af?.focusFrame != nil

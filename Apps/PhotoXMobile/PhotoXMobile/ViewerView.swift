@@ -12,15 +12,27 @@ import UIKit
 /// run off the main actor, at most `maxLoads` at a time, newest want first:
 /// a held arrow passes photos faster than they load, so a photo passed by
 /// is never read (only the loads already under way finish).
+///
+/// Each photo opens as its HIF/JPG. "Show RAW" (or the zoom crossing 100%
+/// with "Switch to RAW above 100%" on) decodes its ARW; the HIF/JPG stays on
+/// screen until the RAW is ready. Nothing switches back on its own; the next
+/// photo opens as its HIF/JPG again.
 @MainActor @Observable
 final class ViewerModel {
+    typealias Key = ImageCache.Key
+
     let folder: URL
     let photos: [IndexedPhoto]
     private(set) var index: Int
-    /// Screen-size image of the current photo, then full size once zoomed in.
+    /// What's on screen: screen size, then full size once zoomed in.
     private(set) var image: CGImage?
-    private(set) var fullSize = false
+    /// Which image `image` is.
+    private(set) var shown: Key?
     private(set) var problem: String?
+    /// Which image of the current photo is wanted (shown once decoded).
+    private(set) var variant = ImageLoader.Variant.standard
+    /// Why the current photo's RAW couldn't be shown (it stays on HIF/JPG).
+    private(set) var rawProblem: String?
     /// Zoom as a share of 100% (1 = one photo pixel per screen pixel).
     var zoom: Double = 0
     /// Bumped to toggle Fit ↔ 100% (Space).
@@ -33,19 +45,22 @@ final class ViewerModel {
     private let cache: ImageCache
     private let screenPixels: Int
     private let byID: [String: IndexedPhoto]
-    /// What the current photo needs, most wanted first: its screen-size
-    /// image, its full size once zoomed in, then the next and previous photo.
-    private var wanted: [ImageCache.Key] = []
-    private var loading: Set<ImageCache.Key> = []
+    /// What the current photo needs, most wanted first (see `plan`).
+    private var wanted: [Key] = []
+    private var loading: Set<Key> = []
     /// Loads started since the photo was shown: each is tried once, so an
     /// image the cache dropped to make room isn't read again and again.
-    private var attempted: Set<ImageCache.Key> = []
+    private var attempted: Set<Key> = []
     /// Images that couldn't be loaded, with why (tried again when their
     /// photo is shown, not while passing by as a neighbour).
-    private var failures: [ImageCache.Key: String] = [:]
+    private var failures: [Key: String] = [:]
     /// When the full size last failed: zooming in again tries it again,
     /// at most every few seconds.
     private var fullSizeFailedAt: Double?
+    /// Zoomed in past fit: the full-size image is wanted.
+    private var wantsFull = false
+    /// The zoom last reported for this photo (nil until its first report).
+    private var lastZoom: Double?
     /// Set when the viewer closes: nothing more is loaded.
     private var closed = false
 
@@ -59,12 +74,31 @@ final class ViewerModel {
         // About 4 screen-size images plus one full size, at 4 bytes a pixel.
         cache = ImageCache(limitBytes: 4 * screenPixels * screenPixels * 3 + 260_000_000)
         show()
+        warmUpRAW()
+    }
+
+    /// Core Image's first RAW decode in a session takes seconds; do it
+    /// once, tiny and in the background, so the first "Show RAW" (or the
+    /// switch at 100%) doesn't wait for it. Reads one ARW once per launch.
+    private func warmUpRAW() {
+        guard !RawDecoder.isWarm, hasRAW, let raw = current.photo.raw else { return }
+        let fs = self.fs, url = folder.appending(path: raw.name)
+        Task.detached(priority: .utility) {
+            guard let data = try? fs.read(url, offset: 0, length: 512 << 20) else { return }
+            RawDecoder.warmUp(with: data)
+        }
     }
 
     var current: IndexedPhoto { photos[index] }
 
     /// Whether any load is under way (tests).
     var isLoading: Bool { !loading.isEmpty }
+
+    /// The current photo has an ARW this device can decode.
+    var hasRAW: Bool { current.photo.raw != nil && RawDecoder.supports(cameraModel: current.metadata?.model) }
+    var showsRAW: Bool { shown?.raw == true }
+    /// RAW asked for, not on screen yet.
+    var rawLoading: Bool { variant == .raw && !showsRAW }
 
     /// The photo's full width in pixels, upright (0 when unknown).
     var photoWidth: CGFloat {
@@ -108,13 +142,58 @@ final class ViewerModel {
         wanted = []
     }
 
+    /// RAW ↔ HIF/JPG for the current photo (the details panel's button).
+    func toggleRAW() {
+        guard hasRAW else { return }
+        if variant == .raw {
+            variant = .standard
+            // Back at once to what's already decoded.
+            let id = current.id
+            for key in [Key(photoID: id, fullSize: true), Key(photoID: id, fullSize: false)]
+            where key.fullSize == wantsFull || !key.fullSize {
+                if let ready = cache.image(key) {
+                    display(ready, key)
+                    break
+                }
+            }
+        } else {
+            variant = .raw
+            // Asked for by hand: a failed RAW is tried again.
+            rawProblem = nil
+            for full in [false, true] {
+                let key = Key(photoID: current.id, fullSize: full, raw: true)
+                failures[key] = nil
+                attempted.remove(key)
+            }
+        }
+        plan()
+    }
+
+    /// "Switch to RAW above 100%": only when the zoom crosses up to 100%
+    /// while the HIF/JPG shows, never back (as on the Mac).
+    nonisolated static func switchesToRAW(previous: Double, now: Double, showingStandard: Bool,
+                                          setting: Bool, hasRAW: Bool) -> Bool {
+        let hundred = 0.995
+        return setting && hasRAW && showingStandard && previous < hundred && now >= hundred
+    }
+
+    /// The zoom changed (the image view reports it).
+    func zoomChanged(to now: Double, autoRAW: Bool) {
+        defer { lastZoom = now }
+        guard let previous = lastZoom,
+              Self.switchesToRAW(previous: previous, now: now, showingStandard: variant == .standard && rawProblem == nil,
+                                 setting: autoRAW, hasRAW: hasRAW) else { return }
+        variant = .raw
+        plan()
+    }
+
     /// Asks for the full-size image of the current photo (zoomed past fit).
     func needFullSize() {
-        guard !fullSize else { return }
-        let key = ImageCache.Key(photoID: current.id, fullSize: true)
+        let key = Key(photoID: current.id, fullSize: true, raw: variant == .raw)
+        guard shown != key else { return }
+        wantsFull = true
         if let full = cache.image(key) {
-            image = full
-            fullSize = true
+            display(full, key)
             return
         }
         if failures[key] != nil, !loading.contains(key),
@@ -123,27 +202,50 @@ final class ViewerModel {
             failures[key] = nil
             attempted.remove(key)
         }
-        if !wanted.contains(key) { wanted.insert(key, at: min(1, wanted.count)) }
-        pump()
+        plan()
     }
 
     private func show() {
-        let photo = current
-        let screen = ImageCache.Key(photoID: photo.id, fullSize: false)
-        fullSize = false
-        image = cache.image(screen)
+        let id = current.id
+        variant = .standard
+        wantsFull = false
+        lastZoom = nil
+        rawProblem = nil
         problem = nil
+        let screen = Key(photoID: id, fullSize: false)
+        shown = nil
+        image = nil
+        if let ready = cache.image(screen) { display(ready, screen) }
         // Coming to a photo tries it again (the card may be back).
-        failures[screen] = nil
-        failures[.init(photoID: photo.id, fullSize: true)] = nil
+        for full in [false, true] {
+            for raw in [false, true] { failures[Key(photoID: id, fullSize: full, raw: raw)] = nil }
+        }
         attempted = []
-        var next = [screen]
+        plan()
+    }
+
+    /// Decides what to load: the wanted image of this photo (a RAW decode
+    /// at screen size, or only at full size once zoomed in; while it
+    /// decodes, the HIF/JPG shows), then the neighbours' HIF/JPG at screen
+    /// size. Keeps nothing else, and only one full-size image.
+    private func plan() {
+        let id = current.id
+        let screen = Key(photoID: id, fullSize: false)
+        var next: [Key] = []
+        if variant == .raw {
+            if image == nil { next.append(screen) }
+            next.append(Key(photoID: id, fullSize: wantsFull, raw: true))
+        } else {
+            next.append(screen)
+            if wantsFull { next.append(Key(photoID: id, fullSize: true)) }
+        }
         for n in [index + 1, index - 1] where photos.indices.contains(n) {
-            next.append(.init(photoID: photos[n].id, fullSize: false))
+            next.append(Key(photoID: photos[n].id, fullSize: false))
         }
         wanted = next
-        // Neighbours at screen size and this photo's full size; nothing else.
-        cache.retain(only: Set(next + [.init(photoID: photo.id, fullSize: true)]))
+        var keep = Set(next + [screen])
+        if let shown, !shown.fullSize || shown.raw == (variant == .raw) { keep.insert(shown) }
+        cache.retain(only: keep)
         pump()
     }
 
@@ -157,8 +259,9 @@ final class ViewerModel {
         }
     }
 
-    private func start(_ photo: IndexedPhoto, _ key: ImageCache.Key) {
-        guard let file = ImageLoader.source(of: photo.photo, embeddedJPEGs: photo.embeddedJPEGs)?.file else {
+    private func start(_ photo: IndexedPhoto, _ key: Key) {
+        let file = key.raw ? photo.photo.raw : ImageLoader.source(of: photo.photo, embeddedJPEGs: photo.embeddedJPEGs)?.file
+        guard let file else {
             finish(key, .failure(CocoaError(.fileNoSuchFile)), name: photo.photo.stem)
             return
         }
@@ -169,31 +272,54 @@ final class ViewerModel {
         let maxSize = key.fullSize ? nil : screenPixels
         Task.detached(priority: .userInitiated) {
             let result: Result<CGImage, any Error> = Result {
+                if key.raw {
+                    return try ImageLoader.loadRAW(photo.photo, in: folder, using: fs, maxPixelSize: maxSize)
+                }
                 // A lone ARW shows its largest embedded JPEG.
-                try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs, in: folder,
-                                     using: fs, maxPixelSize: maxSize)
+                return try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs, in: folder,
+                                            using: fs, maxPixelSize: maxSize)
             }
             await MainActor.run { self.finish(key, result, name: file.name) }
         }
     }
 
-    private func finish(_ key: ImageCache.Key, _ result: Result<CGImage, any Error>, name: String) {
+    private func finish(_ key: Key, _ result: Result<CGImage, any Error>, name: String) {
         loading.remove(key)
         let isCurrent = current.id == key.photoID
         switch result {
         case .success(let loaded):
             // Kept only while still wanted (a held arrow may be far past it).
-            if wanted.contains(key) { cache.insert(loaded, for: key) }
-            if isCurrent, key.fullSize || !fullSize {
-                image = loaded
-                fullSize = key.fullSize
+            if wanted.contains(key) || (isCurrent && key == Key(photoID: key.photoID, fullSize: false)) {
+                cache.insert(loaded, for: key)
             }
+            if isCurrent, accepts(key) { display(loaded, key) }
         case .failure(let error):
             failures[key] = "Couldn’t show \(name): \(error)"
+            if isCurrent, key.raw {
+                rawProblem = "The RAW couldn’t be shown: \(error)"
+                variant = .standard
+                plan()
+                return
+            }
             if key.fullSize, isCurrent { fullSizeFailedAt = ProcessInfo.processInfo.systemUptime }
             if isCurrent, image == nil { problem = failures[key] }
         }
         pump()
+    }
+
+    /// Whether `key`, just decoded for the current photo, should replace
+    /// what's on screen: anything beats nothing; then only the wanted
+    /// variant, and full size over screen size, never the other way.
+    private func accepts(_ key: Key) -> Bool {
+        guard let shown else { return true }
+        guard key.raw == (variant == .raw) else { return false }
+        return shown.raw != key.raw || key.fullSize || !shown.fullSize
+    }
+
+    private func display(_ decoded: CGImage, _ key: Key) {
+        image = decoded
+        shown = key
+        problem = nil
     }
 }
 
@@ -231,6 +357,8 @@ struct ViewerView: View {
             if open {
                 DetailsPanel(photo: model.current, image: model.image, edge: edge,
                              maxHeight: max(200, viewSize.height * 0.5),
+                             raw: model.hasRAW ? .init(showsRAW: model.variant == .raw, problem: model.rawProblem,
+                                                       standardName: standardName, toggle: { model.toggleRAW() }) : nil,
                              openSettings: { showingSettings = true },
                              onHeight: { panelHeight = $0 })
                     .frame(width: edge == .bottom ? nil : Self.sidePanelWidth)
@@ -240,6 +368,7 @@ struct ViewerView: View {
         .background(Color.black.ignoresSafeArea())
         .background { keys }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
+        .onChange(of: model.zoom) { _, now in model.zoomChanged(to: now, autoRAW: app.settings.switchToRAWAbove100) }
         .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
         .sheet(isPresented: $showingHelp) { KeyboardHelp().appTextSize() }
         .alert("Go to photo", isPresented: $jumping) {
@@ -254,6 +383,12 @@ struct ViewerView: View {
         .modifier(ScoringErrorAlert())
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
+    }
+
+    /// What the photo shows when not RAW: "HIF", "JPG" or a lone ARW's
+    /// "embedded JPG".
+    private var standardName: String {
+        model.current.photo.compressed.map { Self.typeName($0.name) } ?? "embedded JPG"
     }
 
     private func setDetails(_ open: Bool) {
@@ -405,7 +540,9 @@ struct ViewerView: View {
 
     private var infoPill: some View {
         let photo = model.current
-        let type = photo.photo.compressed.map { Self.typeName($0.name) } ?? "RAW"
+        // What's on screen (a lone ARW first shows the JPEG inside it).
+        let type = model.showsRAW ? "RAW" : (photo.photo.compressed.map { Self.typeName($0.name) } ?? "embedded JPG")
+            + (model.rawLoading ? " · decoding RAW…" : "")
         let zoom = model.zoom > 0 ? " · \(Int((model.zoom * 100).rounded()))%" : ""
         return Text("\(photo.photo.stem) · \(type)\(zoom)")
             .font(.caption.monospacedDigit())

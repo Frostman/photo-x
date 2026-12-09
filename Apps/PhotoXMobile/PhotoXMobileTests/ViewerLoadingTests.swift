@@ -13,12 +13,15 @@ import Testing
 @MainActor
 struct ViewerLoadingTests {
     /// Reads wait until `open()`; counts them and how many ran at once.
+    /// ARW reads (the viewer's once-per-launch RAW warm-up) don't wait and
+    /// are counted apart.
     final class GatedFileSystem: FileSystem {
         private struct State {
             var open = false
             var running = 0
             var peak = 0
             var names: [String] = []
+            var rawReads = 0
         }
 
         private let state = Mutex(State())
@@ -26,6 +29,7 @@ struct ViewerLoadingTests {
 
         var peak: Int { state.withLock { $0.peak } }
         var names: [String] { state.withLock { $0.names } }
+        var rawReads: Int { state.withLock { $0.rawReads } }
 
         func open() { state.withLock { $0.open = true } }
 
@@ -33,6 +37,10 @@ struct ViewerLoadingTests {
         func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
 
         func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            if file.pathExtension.uppercased() == "ARW" {
+                state.withLock { $0.rawReads += 1 }
+                return try base.read(file, offset: offset, length: length)
+            }
             state.withLock {
                 $0.running += 1
                 $0.peak = max($0.peak, $0.running)
@@ -59,6 +67,7 @@ struct ViewerLoadingTests {
         #expect(model.index == 20)
         #expect(fs.peak <= ViewerModel.maxLoads)
         #expect(fs.names.count <= ViewerModel.maxLoads, "only the first loads started: \(fs.names)")
+        #expect(fs.rawReads <= 1, "at most the RAW warm-up")
 
         fs.open()
         for _ in 0 ..< 300 where model.isLoading { try await Task.sleep(for: .milliseconds(10)) }
