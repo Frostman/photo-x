@@ -98,7 +98,7 @@ final class KeyResponderView: UIView {
     private var reclaiming = false
 
     private func tryReclaim() {
-        guard window != nil, !isFirstResponder else {
+        guard window != nil, !leaving, !isFirstResponder else {
             reclaiming = false
             return
         }
@@ -107,7 +107,7 @@ final class KeyResponderView: UIView {
             reclaiming = false
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.tryReclaim() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.tryReclaim() }
     }
 
     override func resignFirstResponder() -> Bool {
@@ -235,8 +235,8 @@ struct KeyboardHelp: View {
     @Environment(\.dismiss) private var dismiss
 
     private static let sections: [(String, [ViewerCommand])] = [
-        ("Rating", Array(ViewerCommand.all[0 ..< 7])),
-        ("Label", Array(ViewerCommand.all[7 ..< 13])),
+        ("Rating", ViewerCommand.ratingCommands),
+        ("Label", ViewerCommand.labelCommands),
         ("Go", [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .nextUnrated, .previousUnrated, .jump, .grid]),
         ("View", [.toggleDetails, .toggleAFOverlay, .toggleZoom, .help]),
     ]
@@ -275,9 +275,9 @@ struct ViewerMenuCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Photo") {
-            items(Array(ViewerCommand.all[0 ..< 7]))
+            items(ViewerCommand.ratingCommands)
             Divider()
-            items(Array(ViewerCommand.all[7 ..< 13]))
+            items(ViewerCommand.labelCommands)
         }
         CommandMenu("Go") {
             items([.step(1), .step(-1), .step(10), .step(-10)])

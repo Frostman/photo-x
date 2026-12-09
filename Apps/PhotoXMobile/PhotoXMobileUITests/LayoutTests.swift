@@ -212,7 +212,7 @@ final class LayoutTests: XCTestCase {
                 }
                 screenshot(app, "details-\(name)-\(hand)")
                 app.buttons["viewer.details"].tap()
-                XCTAssertFalse(element(app, "details.panel").waitForExistence(timeout: 2))
+                XCTAssertTrue(element(app, "details.panel").waitForNonExistence(timeout: 3))
             }
             app.terminate()
         }
@@ -253,7 +253,7 @@ final class LayoutTests: XCTestCase {
                           "large text details \(name)")
             screenshot(app, "large-details-\(name)")
             app.buttons["viewer.details"].tap()
-            XCTAssertFalse(element(app, "details.panel").waitForExistence(timeout: 2))
+            XCTAssertTrue(element(app, "details.panel").waitForNonExistence(timeout: 3))
         }
     }
 }

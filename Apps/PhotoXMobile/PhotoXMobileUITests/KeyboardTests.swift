@@ -100,6 +100,12 @@ final class KeyboardTests: XCTestCase {
         expectation(for: labelled, evaluatedWith: pill)
         waitForExpectations(timeout: 5)
         XCTAssertEqual(try snapshot(app).viewerStem, "DSC00003", "a label doesn't move on")
+        app.typeKey("0", modifierFlags: [])
+        _ = try waitFor(app, "0 on an unrated photo changes nothing and moves on") {
+            $0.viewerStem == "DSC00004" && $0.rated == 1 && $0.rejected == 1
+        }
+        app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [])
+        _ = try waitFor(app, "← back") { $0.viewerStem == "DSC00003" }
 
         // I and A flip the details panel and the AF overlay.
         let before = try snapshot(app)
@@ -130,6 +136,20 @@ final class KeyboardTests: XCTestCase {
         app.typeKey("5", modifierFlags: [])
         _ = try waitFor(app, "keys back after the sheet") { $0.viewerStem == "DSC00004" && $0.rated == 2 }
 
+        // A repeated key never clears: 5 on a 5★ photo keeps it and moves on.
+        app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [])
+        _ = try waitFor(app, "← to the 5★ photo") { $0.viewerStem == "DSC00003" }
+        app.typeKey("5", modifierFlags: [])
+        _ = try waitFor(app, "5 again keeps it") { $0.viewerStem == "DSC00004" && $0.rated == 2 }
+        app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [])
+        _ = try waitFor(app, "←") { $0.viewerStem == "DSC00003" }
+        XCTAssertTrue(pill.label.contains("5"), "still 5 stars: \(pill.label)")
+        // R on a rejected photo keeps it rejected.
+        app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [])
+        _ = try waitFor(app, "← to the rejected photo") { $0.viewerStem == "DSC00002" }
+        app.typeKey("r", modifierFlags: [])
+        _ = try waitFor(app, "R again keeps it rejected") { $0.viewerStem == "DSC00003" && $0.rejected == 1 }
+
         // J: go to photo 10.
         app.typeKey("j", modifierFlags: [])
         let alert = app.alerts["Go to photo"]
@@ -141,6 +161,7 @@ final class KeyboardTests: XCTestCase {
         alert.buttons["Go"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
         _ = try waitFor(app, "J goes to photo 10") { $0.viewerStem == "DSC00010" }
+        XCTAssertEqual(try snapshot(app).rated, 2, "the digits typed into the alert scored nothing")
 
         // Keys work again after the alert.
         Thread.sleep(forTimeInterval: 0.5)
@@ -154,6 +175,14 @@ final class KeyboardTests: XCTestCase {
         XCTAssertTrue(five.waitForExistence(timeout: 5), "value list opens")
         Thread.sleep(forTimeInterval: 1.0)
         XCTAssertTrue(five.exists, "value list still open")
+        // A key while the list is open doesn't score or move the photo
+        // under it.
+        app.typeKey("3", modifierFlags: [])
+        app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 0.5)
+        let underList = try snapshot(app)
+        XCTAssertEqual(underList.viewerStem, "DSC00011", "nothing moved under the value list")
+        XCTAssertEqual(underList.rated, 2, "nothing scored under the value list")
         app.descendants(matching: .any)["viewer.position"].tap()
         XCTAssertTrue(five.waitForNonExistence(timeout: 5), "value list closed")
         Thread.sleep(forTimeInterval: 0.5)

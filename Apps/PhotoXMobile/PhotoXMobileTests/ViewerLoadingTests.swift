@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import PhotoXFiles
 import PhotoXIndexing
 import PhotoXModel
@@ -68,5 +70,65 @@ struct ViewerLoadingTests {
         #expect(passed.count <= ViewerModel.maxLoads, "photos passed by were read: \(passed)")
         #expect(fs.names.contains(photos[20].photo.compressed?.name ?? "-"), "the photo it landed on was read")
         #expect(fs.peak <= ViewerModel.maxLoads)
+    }
+
+    /// Real JPEGs, each a different width (`100 + i` px), so the shown image
+    /// tells which photo it came from.
+    private func jpegFolder(count: Int) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "PhotoXViewerLoadingJPEGs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for i in 0 ..< count {
+            let w = 100 + i, h = 80
+            let ctx = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            ctx.setFillColor(CGColor(red: 0.5, green: 0.4, blue: 0.3, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            let url = dir.appending(path: String(format: "DSC%05d.JPG", i + 1))
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, try #require(ctx.makeImage()), nil)
+            #expect(CGImageDestinationFinalize(dest))
+        }
+        return dir
+    }
+
+    private func settle(_ model: ViewerModel) async throws {
+        for _ in 0 ..< 300 where model.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!model.isLoading)
+    }
+
+    /// Loads that work: the shown image is the current photo's, neighbours
+    /// come from the cache, and a settled viewer reads nothing more.
+    @Test func showsTheCurrentPhotoAndPrefetchesItsNeighbours() async throws {
+        let dir = try jpegFolder(count: 6)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        #expect(photos.count == 6)
+        let fs = GatedFileSystem()
+        fs.open()
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[2].id, fs: fs, screenPixels: 400)
+        try await settle(model)
+        #expect(model.image?.width == 102, "photo 3 shows")
+        #expect(model.problem == nil)
+        let read = fs.names.count
+        #expect(read == 3, "the photo and its two neighbours: \(fs.names)")
+
+        // The next photo was prefetched: it shows at once, without a read
+        // for it (only its own new neighbour is read).
+        model.go(by: 1)
+        #expect(model.image?.width == 103)
+        try await settle(model)
+        #expect(fs.names.count == read + 1, "only the new neighbour: \(fs.names)")
+
+        // Settled: nothing more is read while it sits there.
+        let settled = fs.names.count
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(fs.names.count == settled)
+
+        // Closed: nothing new starts.
+        model.close()
+        model.go(by: 1)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(fs.names.count == settled)
     }
 }

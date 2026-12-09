@@ -39,7 +39,7 @@ struct GridView: View {
                 }
                 .scrollIndicators(.visible)
                 .modifier(ScoringErrorAlert())
-                .sheet(isPresented: $showingSettings) { SettingsView() }
+                .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
                 .accessibilityIdentifier("grid.scroll")
                 .gesture(MagnifyGesture()
                     .onChanged { pinch = $0.magnification }

@@ -223,6 +223,7 @@ final class AppModel {
     /// Back to the grid, outlining the photo shown last.
     func closeViewer(at id: String) {
         lastViewed = id
+        viewer?.close()
         viewer = nil
     }
 
@@ -232,6 +233,7 @@ final class AppModel {
         stop()
         generation += 1
         lastViewed = nil
+        viewer?.close()
         viewer = nil
         screen = .start(message: nil)
     }
@@ -386,6 +388,12 @@ final class AppModel {
 
     /// The last scoring error to show (cleared when shown).
     var lastError: String?
+
+    /// `photo`'s score as shown, without looking it up by ID.
+    func score(of photo: IndexedPhoto) -> Score {
+        guard case .shoot(let shoot) = screen else { return photo.score }
+        return shoot.scores[photo.id] ?? photo.score
+    }
 
     func currentScore(_ id: String) -> Score {
         guard case .shoot(let shoot) = screen else { return .none }

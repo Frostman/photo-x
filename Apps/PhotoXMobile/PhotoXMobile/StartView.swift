@@ -76,6 +76,7 @@ struct StartView: View {
                         }
                     }
             }
+            .appTextSize()
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { Task { await model.open(url) } }

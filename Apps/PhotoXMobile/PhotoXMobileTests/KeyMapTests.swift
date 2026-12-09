@@ -81,6 +81,8 @@ struct KeyMapTests {
         // US ⇧/ and a layout's own "?" key.
         #expect(command(H.slash, "?", base: "/", .shift) == .help)
         #expect(command(0x10, "?", base: ",", .shift) == .help)
+        // QWERTZ ⇧ on that key types "_": not help.
+        #expect(command(H.slash, "_", base: "-", .shift) == nil)
     }
 
     @Test func commandAndControlBelongToTheSystem() {

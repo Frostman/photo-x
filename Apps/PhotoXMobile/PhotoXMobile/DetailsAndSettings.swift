@@ -70,6 +70,21 @@ enum TextSize {
     }
 }
 
+extension View {
+    /// The app's text size setting. On the root, and again on each sheet:
+    /// a sheet doesn't take it from the view that presents it.
+    func appTextSize() -> some View { modifier(AppTextSize()) }
+}
+
+/// `TextSizeSetting` with the size from the app's settings.
+struct AppTextSize: ViewModifier {
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        content.modifier(TextSizeSetting(size: app.settings.textSize))
+    }
+}
+
 /// Applies the text size setting ("System": the system's own). One view
 /// either way, so changing it never rebuilds the screen under it.
 struct TextSizeSetting: ViewModifier {
@@ -103,7 +118,7 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.textSize")
                 } footer: {
-                    Text("System follows Settings → Display & Brightness → Text Size.")
+                    Text("System follows Settings → Display & Brightness → Text Size. Alerts and menus always use the system size.")
                 }
                 Section("Rating") {
                     Toggle("Next photo after rating", isOn: $settings.nextPhotoAfterRating)

@@ -1,4 +1,5 @@
 import PhotoXModel
+import PhotoXSidecar
 import UIKit
 
 /// What a key or menu-bar item does in the viewer.
@@ -24,10 +25,14 @@ enum ViewerCommand: Equatable {
         return false
     }
 
-    /// Every command, in menu order.
-    static let all: [ViewerCommand] = (1 ... 5).reversed().map { .score(.setRating(Rating($0)!)) }
+    /// Stars, Clear and Reject.
+    static let ratingCommands: [ViewerCommand] = (1 ... 5).reversed().map { .score(.setRating(Rating($0)!)) }
         + [.score(.clearRating), .score(.rejectTap)]
-        + ColorLabel.allCases.map { .score(.setLabel($0)) } + [.score(.setLabel(nil))]
+    /// The colours and No Label.
+    static let labelCommands: [ViewerCommand] = ColorLabel.allCases.map { .score(.setLabel($0)) } + [.score(.setLabel(nil))]
+
+    /// Every command, in menu order.
+    static let all: [ViewerCommand] = ratingCommands + labelCommands
         + [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .nextUnrated, .previousUnrated, .jump, .grid]
         + [.toggleDetails, .toggleAFOverlay, .toggleZoom, .help]
 
@@ -63,7 +68,7 @@ enum ViewerCommand: Equatable {
         case .score(.setRating(let r)): r.stars == 1 ? "1 Star" : "\(r.stars) Stars"
         case .score(.clearRating): "Clear Rating"
         case .score(.rejectTap): "Reject"
-        case .score(.setLabel(let c)): c.map { $0.rawValue.capitalized } ?? "No Label"
+        case .score(.setLabel(let c)): c.map(SidecarFields.labelName) ?? "No Label"
         case .score: ""
         case .step(1): "Next Photo"
         case .step(-1): "Previous Photo"
@@ -182,8 +187,8 @@ enum KeyMap {
         if let d = keypadDigit(key.code), m == [] {
             return .score(d == 0 ? .clearRating : .setRating(Rating(d)!))
         }
-        // "?" wherever the layout has it, and ⇧ on the US "/" key.
-        if key.characters == "?" || (key.code == HID.slash && m == [.shift]) { return .help }
+        // "?" wherever the layout has it (⇧/ on US keyboards).
+        if key.characters == "?" { return .help }
         switch character(key) {
         case "r": return .score(.rejectTap)
         case "i": return .toggleDetails
@@ -234,6 +239,10 @@ enum ViewerKeyCommands {
         let key = UIKeyCommand(title: command.title, action: action, input: input, modifierFlags: modifiers,
                                propertyList: command.id, discoverabilityTitle: command.title)
         key.repeatBehavior = command.repeats ? .repeatable : .nonRepeatable
+        // KeyMap decides other layouts; UIKit mustn't remap these (or swap
+        // ← and → in a right-to-left language) behind its back.
+        key.allowsAutomaticLocalization = false
+        key.allowsAutomaticMirroring = false
         // Arrows stay ours over focus movement and Esc over the system's
         // own use of it; letters and digits yield to a text field (they
         // never reach one here anyway).

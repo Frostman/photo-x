@@ -250,7 +250,7 @@ final class StartScreenTests: XCTestCase {
         image.swipeLeft()
         XCTAssertTrue(panel.waitForExistence(timeout: 5), "sticky across photos")
         app.buttons["viewer.details"].tap()
-        XCTAssertFalse(app.descendants(matching: .any)["details.panel"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.descendants(matching: .any)["details.panel"].waitForNonExistence(timeout: 3))
         XCTAssertEqual(try snapshot(app).detailsOpen, false)
 
         let star = app.descendants(matching: .any)["rating.star"]
@@ -298,6 +298,7 @@ final class StartScreenTests: XCTestCase {
         let picker = app.descendants(matching: .any)["settings.textSize"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         let titleBefore = app.navigationBars["Settings"].frame.height
+        let rowBefore = picker.frame.height
         picker.tap()
         let larger = app.buttons["Extra Extra Large"]
         XCTAssertTrue(larger.waitForExistence(timeout: 5), "the size list opens")
@@ -307,6 +308,7 @@ final class StartScreenTests: XCTestCase {
         XCTAssertTrue(picker.label.contains("Extra Extra Large") || (picker.value as? String)?.contains("Extra Extra Large") == true,
                       "picked: \(picker.label) \(String(describing: picker.value))")
         screenshot(app, "settings-text-size")
+        XCTAssertGreaterThan(picker.frame.height, rowBefore + 4, "the text got bigger")
         // Back to System, still in place.
         picker.tap()
         let system = app.buttons["System"]

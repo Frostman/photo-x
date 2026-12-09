@@ -37,9 +37,17 @@ final class ViewerModel {
     /// image, its full size once zoomed in, then the next and previous photo.
     private var wanted: [ImageCache.Key] = []
     private var loading: Set<ImageCache.Key> = []
+    /// Loads started since the photo was shown: each is tried once, so an
+    /// image the cache dropped to make room isn't read again and again.
+    private var attempted: Set<ImageCache.Key> = []
     /// Images that couldn't be loaded, with why (tried again when their
     /// photo is shown, not while passing by as a neighbour).
     private var failures: [ImageCache.Key: String] = [:]
+    /// When the full size last failed: zooming in again tries it again,
+    /// at most every few seconds.
+    private var fullSizeFailedAt: Double?
+    /// Set when the viewer closes: nothing more is loaded.
+    private var closed = false
 
     init(folder: URL, photos: [IndexedPhoto], startAt id: String, fs: any FileSystem, screenPixels: Int) {
         self.folder = folder
@@ -88,8 +96,16 @@ final class ViewerModel {
     /// The nearest photo forward (`forward`) or back that `isUnrated`
     /// accepts, or nil.
     func unrated(forward: Bool, _ isUnrated: (IndexedPhoto) -> Bool) -> Int? {
-        let range = forward ? Array(index + 1 ..< photos.count) : Array((0 ..< index).reversed())
-        return range.first { isUnrated(photos[$0]) }
+        if forward {
+            return photos.indices[(index + 1)...].first { isUnrated(photos[$0]) }
+        }
+        return photos.indices[..<index].last { isUnrated(photos[$0]) }
+    }
+
+    /// The viewer closed: loads under way finish, nothing new starts.
+    func close() {
+        closed = true
+        wanted = []
     }
 
     /// Asks for the full-size image of the current photo (zoomed past fit).
@@ -100,6 +116,12 @@ final class ViewerModel {
             image = full
             fullSize = true
             return
+        }
+        if failures[key] != nil, !loading.contains(key),
+           let failedAt = fullSizeFailedAt, ProcessInfo.processInfo.systemUptime - failedAt > 3 {
+            // A new zoom after a failed read (a card hiccup) tries once more.
+            failures[key] = nil
+            attempted.remove(key)
         }
         if !wanted.contains(key) { wanted.insert(key, at: min(1, wanted.count)) }
         pump()
@@ -114,6 +136,7 @@ final class ViewerModel {
         // Coming to a photo tries it again (the card may be back).
         failures[screen] = nil
         failures[.init(photoID: photo.id, fullSize: true)] = nil
+        attempted = []
         var next = [screen]
         for n in [index + 1, index - 1] where photos.indices.contains(n) {
             next.append(.init(photoID: photos[n].id, fullSize: false))
@@ -126,9 +149,10 @@ final class ViewerModel {
 
     /// Starts the most wanted loads there's room for.
     private func pump() {
+        guard !closed else { return }
         for key in wanted where loading.count < Self.maxLoads {
-            guard !loading.contains(key), cache.image(key) == nil, failures[key] == nil,
-                  let photo = byID[key.photoID] else { continue }
+            guard !loading.contains(key), !attempted.contains(key), cache.image(key) == nil,
+                  failures[key] == nil, let photo = byID[key.photoID] else { continue }
             start(photo, key)
         }
     }
@@ -139,6 +163,7 @@ final class ViewerModel {
             return
         }
         loading.insert(key)
+        attempted.insert(key)
         let fs = self.fs
         let folder = self.folder
         let maxSize = key.fullSize ? nil : screenPixels
@@ -165,6 +190,7 @@ final class ViewerModel {
             }
         case .failure(let error):
             failures[key] = "Couldn’t show \(name): \(error)"
+            if key.fullSize, isCurrent { fullSizeFailedAt = ProcessInfo.processInfo.systemUptime }
             if isCurrent, image == nil { problem = failures[key] }
         }
         pump()
@@ -179,6 +205,8 @@ struct ViewerView: View {
     @State private var showingHelp = false
     @State private var jumping = false
     @State private var jumpText = ""
+    /// The photo a score key is being saved for.
+    @State private var scoringKey: String?
     @State private var panelHeight: CGFloat = 0
     @State private var viewSize: CGSize = .zero
 
@@ -212,8 +240,8 @@ struct ViewerView: View {
         .background(Color.black.ignoresSafeArea())
         .background { keys }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
-        .sheet(isPresented: $showingSettings) { SettingsView() }
-        .sheet(isPresented: $showingHelp) { KeyboardHelp() }
+        .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
+        .sheet(isPresented: $showingHelp) { KeyboardHelp().appTextSize() }
         .alert("Go to photo", isPresented: $jumping) {
             TextField("1–\(model.photos.count)", text: $jumpText)
                 .keyboardType(.numbersAndPunctuation)
@@ -232,12 +260,18 @@ struct ViewerView: View {
         withAnimation(.snappy(duration: 0.3)) { app.detailsOpen = open }
     }
 
-    /// Scores the photo `id` as a button or key asked, then moves on if
-    /// "Next photo after rating" says so (only from the photo scored).
+    /// A key's score: the photo on screen, then on to the next if "Next
+    /// photo after rating" says so (only from the photo scored). A second
+    /// key while the first is still being saved is ignored rather than
+    /// scoring the same photo again: typed ahead, it was meant for the next.
     private func score(_ action: ScoreAction) {
         let id = model.current.id
+        guard scoringKey != id else { return }
+        scoringKey = id
         Task {
-            if await app.score(action, photo: id) { scored(action, id) }
+            let done = await app.score(action, photo: id)
+            if scoringKey == id { scoringKey = nil }
+            if done { scored(action, id) }
         }
     }
 
@@ -248,7 +282,7 @@ struct ViewerView: View {
     /// The keyboard and the menu bar's viewer items.
     private var keys: some View {
         let presented = showingSettings || showingHelp || jumping || app.lastError != nil
-        return ViewerKeys(token: "\(model.current.id) \(presented) \(app.currentScore(model.current.id)) \(app.detailsOpen)",
+        return ViewerKeys(token: "\(model.current.id) \(presented) \(app.detailsOpen)",
                           perform: perform, isEnabled: isEnabled, isOn: isOn, onMake: { app.viewerKeys = $0 })
             .accessibilityHidden(true)
     }
@@ -261,7 +295,7 @@ struct ViewerView: View {
         case .first: model.go(to: 0)
         case .last: model.go(to: model.photos.count - 1)
         case .previousUnrated, .nextUnrated:
-            if let i = model.unrated(forward: command == .nextUnrated, { app.currentScore($0.id).isUnrated }) {
+            if let i = model.unrated(forward: command == .nextUnrated, { app.score(of: $0).isUnrated }) {
                 model.go(to: i)
             }
         case .jump:
@@ -776,7 +810,7 @@ struct UnsavedBanner: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive())
             .accessibilityIdentifier("banner.unsaved")
-            .sheet(isPresented: $showing) { UnsavedList() }
+            .sheet(isPresented: $showing) { UnsavedList().appTextSize() }
         }
     }
 }
