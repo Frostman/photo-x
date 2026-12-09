@@ -25,6 +25,10 @@ struct TestSnapshot: Codable, Equatable {
     var showAFOverlay: Bool?
     var showExposurePill: Bool?
     var detailsOpen: Bool?
+    /// The last key press the viewer's key responder saw.
+    var lastPress: String?
+    /// Viewer commands run by key commands, by key presses and on key-up.
+    var keyRuns: String?
     var lastViewed: String?
     /// Photos with changes not yet confirmed on disk.
     var unsaved: Int?
@@ -85,6 +89,8 @@ struct TestSnapshot: Codable, Equatable {
                 showAFOverlay = model.settings.showAFOverlay
                 showExposurePill = model.settings.showExposurePill
                 detailsOpen = model.detailsOpen
+                lastPress = KeyResponderView.lastPress
+                keyRuns = "command \(KeyResponderView.commandRuns) press \(KeyResponderView.pressRuns) fallback \(KeyResponderView.fallbacks)"
             }
         }
     }

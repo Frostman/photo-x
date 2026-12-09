@@ -81,6 +81,8 @@ final class AppModel {
     var lastViewed: String?
     /// The open viewer, over the grid.
     private(set) var viewer: ViewerModel?
+    /// The viewer's key responder, for the menu bar's viewer items.
+    @ObservationIgnored weak var viewerKeys: KeyResponderView?
     /// Grid column counts the user pinched to, by window width and orientation.
     private var columnCounts: [String: Int]
     private let defaults: UserDefaults

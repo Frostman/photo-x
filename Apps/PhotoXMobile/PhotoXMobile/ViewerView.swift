@@ -21,11 +21,16 @@ final class ViewerModel {
     private(set) var problem: String?
     /// Zoom as a share of 100% (1 = one photo pixel per screen pixel).
     var zoom: Double = 0
+    /// Bumped to toggle Fit ↔ 100% (Space).
+    private(set) var zoomToggles = 0
 
     private let fs: any FileSystem
     private let cache: ImageCache
     private let screenPixels: Int
     private var loading: Set<ImageCache.Key> = []
+    /// The images the current photo needs; a load no longer in it is
+    /// skipped before its read (a held arrow passes many photos).
+    private var wanted: Set<ImageCache.Key> = []
 
     init(folder: URL, photos: [IndexedPhoto], startAt id: String, fs: any FileSystem, screenPixels: Int) {
         self.folder = folder
@@ -56,6 +61,24 @@ final class ViewerModel {
         show()
     }
 
+    /// Moves to `target`, kept within the shoot.
+    func go(to target: Int) {
+        let next = min(max(target, 0), photos.count - 1)
+        guard next != index, photos.indices.contains(next) else { return }
+        index = next
+        show()
+    }
+
+    /// Fit ↔ 100% around the middle of the screen.
+    func toggleZoom() { zoomToggles += 1 }
+
+    /// The nearest photo forward (`forward`) or back that `isUnrated`
+    /// accepts, or nil.
+    func unrated(forward: Bool, _ isUnrated: (IndexedPhoto) -> Bool) -> Int? {
+        let range = forward ? Array(index + 1 ..< photos.count) : Array((0 ..< index).reversed())
+        return range.first { isUnrated(photos[$0]) }
+    }
+
     /// Asks for the full-size image of the current photo (zoomed past fit).
     func needFullSize() {
         guard !fullSize else { return }
@@ -75,6 +98,7 @@ final class ViewerModel {
             if cache.image(.init(photoID: photos[n].id, fullSize: false)) == nil { load(photos[n], fullSize: false) }
         }
         cache.retain(only: keep)
+        wanted = keep
     }
 
     private func load(_ photo: IndexedPhoto, fullSize: Bool) {
@@ -82,11 +106,18 @@ final class ViewerModel {
         guard !loading.contains(key),
               let file = ImageLoader.source(of: photo.photo, embeddedJPEGs: photo.embeddedJPEGs)?.file else { return }
         loading.insert(key)
+        if fullSize { wanted.insert(key) }
         let fs = self.fs
         let folder = self.folder
         let maxSize = fullSize ? nil : screenPixels
         let cache = self.cache
         Task.detached(priority: .userInitiated) {
+            let stillWanted = await MainActor.run {
+                if self.wanted.contains(key) { return true }
+                self.loading.remove(key)
+                return false
+            }
+            guard stillWanted else { return }
             let result: Result<CGImage, any Error> = Result {
                 // A lone ARW shows its largest embedded JPEG.
                 try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs, in: folder,
@@ -114,6 +145,9 @@ struct ViewerView: View {
     @Environment(AppModel.self) private var app
     @State var model: ViewerModel
     @State private var showingSettings = false
+    @State private var showingHelp = false
+    @State private var jumping = false
+    @State private var jumpText = ""
     @State private var panelHeight: CGFloat = 0
     @State private var viewSize: CGSize = .zero
 
@@ -145,8 +179,19 @@ struct ViewerView: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
+        .background { keys }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
         .sheet(isPresented: $showingSettings) { SettingsView() }
+        .sheet(isPresented: $showingHelp) { KeyboardHelp() }
+        .alert("Go to photo", isPresented: $jumping) {
+            TextField("1–\(model.photos.count)", text: $jumpText)
+                .keyboardType(.numbersAndPunctuation)
+                .accessibilityIdentifier("jump.field")
+            Button("Go") {
+                if let n = Int(jumpText.trimmingCharacters(in: .whitespaces)) { model.go(to: n - 1) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .modifier(ScoringErrorAlert())
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
@@ -156,6 +201,68 @@ struct ViewerView: View {
         withAnimation(.snappy(duration: 0.3)) { app.detailsOpen = open }
     }
 
+    /// Scores the photo `id` as a button or key asked, then moves on if
+    /// "Next photo after rating" says so (only from the photo scored).
+    private func score(_ action: ScoreAction) {
+        let id = model.current.id
+        Task {
+            if await app.score(action, photo: id) { scored(action, id) }
+        }
+    }
+
+    private func scored(_ action: ScoreAction, _ id: String) {
+        if action.movesToNextPhoto, app.nextPhotoAfterRating, model.current.id == id { model.go(by: 1) }
+    }
+
+    /// The keyboard and the menu bar's viewer items.
+    private var keys: some View {
+        let presented = showingSettings || showingHelp || jumping || app.lastError != nil
+        return ViewerKeys(token: "\(model.current.id) \(presented) \(app.currentScore(model.current.id)) \(app.detailsOpen)",
+                          perform: perform, isEnabled: isEnabled, isOn: isOn, onMake: { app.viewerKeys = $0 })
+            .accessibilityHidden(true)
+    }
+
+    private func perform(_ command: ViewerCommand) {
+        guard isEnabled(command) else { return }
+        switch command {
+        case .score(let action): score(action)
+        case .step(let n): abs(n) == 1 ? model.go(by: n) : model.go(to: model.index + n)
+        case .first: model.go(to: 0)
+        case .last: model.go(to: model.photos.count - 1)
+        case .previousUnrated, .nextUnrated:
+            if let i = model.unrated(forward: command == .nextUnrated, { app.currentScore($0.id).isUnrated }) {
+                model.go(to: i)
+            }
+        case .jump:
+            jumpText = ""
+            jumping = true
+        case .grid: app.closeViewer(at: model.current.id)
+        case .toggleDetails: setDetails(!app.detailsOpen)
+        case .toggleAFOverlay: app.settings.showAFOverlay.toggle()
+        case .toggleZoom: model.toggleZoom()
+        case .help: showingHelp = true
+        }
+    }
+
+    private func isEnabled(_ command: ViewerCommand) -> Bool {
+        switch command {
+        // A blocked photo's buttons are off; its keys are quiet too.
+        case .score: app.scoringBlocked(model.current.id) == nil
+        case .step(let n): n > 0 ? model.index < model.photos.count - 1 : model.index > 0
+        case .first: model.index > 0
+        case .last: model.index < model.photos.count - 1
+        default: true
+        }
+    }
+
+    private func isOn(_ command: ViewerCommand) -> Bool? {
+        switch command {
+        case .toggleDetails: app.detailsOpen
+        case .toggleAFOverlay: app.settings.showAFOverlay
+        default: nil
+        }
+    }
+
     private var photoArea: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -163,6 +270,7 @@ struct ViewerView: View {
                 ZoomableImage(image: image, photoWidth: model.photoWidth,
                               overlay: app.showAFOverlay ? model.current.metadata.flatMap(AFOverlay.init(metadata:)) : nil,
                               zoom: $model.zoom,
+                              zoomToggles: model.zoomToggles,
                               onNeedFullSize: { model.needFullSize() },
                               onSwipe: { model.go(by: $0) },
                               onSwipeVertical: { up in
@@ -211,10 +319,7 @@ struct ViewerView: View {
                         .padding(8).glassEffect(in: .rect(cornerRadius: 10))
                         .accessibilityIdentifier("rating.blockedReason")
                 }
-                RatingButtons(photoID: model.current.id) { action, scored in
-                    // Move on only from the photo that was scored.
-                    if action.movesToNextPhoto, app.nextPhotoAfterRating, model.current.id == scored { model.go(by: 1) }
-                }
+                RatingButtons(photoID: model.current.id) { action, id in scored(action, id) }
                 ScorePill(photoID: model.current.id)
             }
             .padding(12)
@@ -278,6 +383,8 @@ struct ZoomableImage: UIViewRepresentable {
     /// follows zoom and pan.
     var overlay: AFOverlay?
     @Binding var zoom: Double
+    /// Each bump toggles Fit ↔ 100% around the middle of the screen.
+    var zoomToggles = 0
     var onNeedFullSize: () -> Void
     var onSwipe: (Int) -> Void
     /// Up (true) or down at fit.
@@ -309,6 +416,10 @@ struct ZoomableImage: UIViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.set(image, in: scroll)
         context.coordinator.drawOverlay(scale: scroll.zoomScale)
+        if context.coordinator.zoomToggles != zoomToggles {
+            context.coordinator.zoomToggles = zoomToggles
+            context.coordinator.toggleZoom(scroll, at: nil)
+        }
     }
 
     /// Tells the coordinator when its size changes (rotation, window resize).
@@ -379,7 +490,13 @@ struct ZoomableImage: UIViewRepresentable {
             imageView.accessibilityValue = "\(parent.overlay?.points.count ?? 0) points, frame \(parent.overlay?.focusFrame == nil ? "no" : "yes")"
         }
 
-        init(_ parent: ZoomableImage) { self.parent = parent }
+        /// The parent's `zoomToggles` already acted on.
+        var zoomToggles: Int
+
+        init(_ parent: ZoomableImage) {
+            self.parent = parent
+            zoomToggles = parent.zoomToggles
+        }
 
         /// Photo pixels across the image view's (unzoomed) width.
         private var pixelsAcross: CGFloat {
@@ -444,11 +561,18 @@ struct ZoomableImage: UIViewRepresentable {
 
         @objc func doubleTap(_ g: UITapGestureRecognizer) {
             guard let scroll = g.view as? UIScrollView else { return }
+            toggleZoom(scroll, at: g.location(in: imageView))
+        }
+
+        /// Fit ↔ 100% at `point` in the image (nil: the middle of the screen).
+        func toggleZoom(_ scroll: UIScrollView, at point: CGPoint?) {
+            guard shown != nil else { return }
             if scroll.zoomScale > scroll.minimumZoomScale * 1.05 {
                 scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
             } else {
                 let target = max(hundredPercent(scroll), scroll.minimumZoomScale)
-                let point = g.location(in: imageView)
+                let middle = CGPoint(x: scroll.bounds.midX, y: scroll.bounds.midY)
+                let point = point ?? scroll.convert(middle, to: imageView)
                 let size = CGSize(width: scroll.bounds.width / target, height: scroll.bounds.height / target)
                 scroll.zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
                                        width: size.width, height: size.height), animated: true)

@@ -17,5 +17,6 @@ struct PhotoXMobileApp: App {
                 #endif
                 .environment(model)
         }
+        .commands { ViewerMenuCommands(model: model) }
     }
 }
