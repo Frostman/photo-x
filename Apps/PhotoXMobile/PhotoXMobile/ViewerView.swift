@@ -81,10 +81,10 @@ final class ViewerModel {
     /// once, tiny and in the background, so the first "Show RAW" (or the
     /// switch at 100%) doesn't wait for it. Reads one ARW once per launch.
     private func warmUpRAW() {
-        guard !RawDecoder.isWarm, hasRAW, let raw = current.photo.raw else { return }
-        let fs = self.fs, url = folder.appending(path: raw.name)
+        guard !RawDecoder.isWarm, hasRAW else { return }
+        let fs = self.fs, folder = self.folder, photo = current.photo
         Task.detached(priority: .utility) {
-            guard let data = try? fs.read(url, offset: 0, length: 512 << 20) else { return }
+            guard let data = try? ImageLoader.readRAW(photo, in: folder, using: fs) else { return }
             RawDecoder.warmUp(with: data)
         }
     }
@@ -360,6 +360,7 @@ struct ViewerView: View {
                              raw: model.hasRAW ? .init(showsRAW: model.variant == .raw, problem: model.rawProblem,
                                                        standardName: standardName, toggle: { model.toggleRAW() }) : nil,
                              openSettings: { showingSettings = true },
+                             onClose: { setDetails(false) },
                              onHeight: { panelHeight = $0 })
                     .frame(width: edge == .bottom ? nil : Self.sidePanelWidth)
                     .transition(.move(edge: edge))

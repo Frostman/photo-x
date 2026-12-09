@@ -84,7 +84,8 @@ struct StartView: View {
     }
 }
 
-/// The folder's name with its location's icon and label.
+/// The folder's name after its location's icon; VoiceOver also says
+/// where it is.
 struct LocationChip: View {
     var folderName: String
     var location: FolderLocation
@@ -93,13 +94,13 @@ struct LocationChip: View {
         HStack(spacing: 6) {
             Image(systemName: Self.symbol(location.kind))
             Text(folderName).fontWeight(.semibold)
-            Text("· " + Self.label(location.kind)).foregroundStyle(.secondary)
         }
         .font(.subheadline)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .glassEffect()
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(folderName), \(Self.label(location.kind))")
         .accessibilityIdentifier("location.chip")
     }
 

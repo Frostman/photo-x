@@ -12,6 +12,7 @@ final class LabsTests: XCTestCase {
         var labsRunning: Bool
         var labsLastIndexed: Int?
         var labsLastLoads: Int?
+        var labsLastRAWLoads: Int?
         var labsLastError: String?
         var cardTestState: String
         var cardTestSent: Int
@@ -212,6 +213,7 @@ final class LabsTests: XCTestCase {
         XCTAssertNil(after.labsLastError)
         XCTAssertGreaterThan(after.labsLastIndexed ?? 0, 10)
         XCTAssertEqual(after.labsLastLoads, 8)
+        XCTAssertEqual(after.labsLastRAWLoads, 5)
 
         reveal(app, "labs.result.0").tap()
         let text = element(app, "labs.resultText")
@@ -222,6 +224,12 @@ final class LabsTests: XCTestCase {
         XCTAssertTrue(text.label.contains("of which reading the file"), text.label)
         XCTAssertTrue(text.label.contains("of which decoding at screen size"), text.label)
         XCTAssertTrue(text.label.contains("16 at a time"), text.label)
+        // RAW through the viewer's own path; the sample is all A1 II.
+        XCTAssertTrue(text.label.contains("RAW (Show RAW, decoded by Core Image):"), text.label)
+        XCTAssertTrue(text.label.contains("of which decoding at full size"), text.label)
+        XCTAssertTrue(text.label.contains("app memory with a full-size RAW held"), text.label)
+        XCTAssertTrue(text.label.contains("Details histogram"), text.label)
+        XCTAssertFalse(text.label.contains("camera not supported"), text.label)
         screenshot(app, "sample-result")
     }
 }

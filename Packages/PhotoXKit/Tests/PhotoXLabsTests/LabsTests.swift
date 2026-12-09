@@ -100,6 +100,13 @@ struct LabsTests {
         #expect(result.fullDecodeMs?.n == Benchmark.loadCount)
         #expect(result.loadReadMB?.n == Benchmark.loadCount)
         #expect(result.thumbnailDecodeMs != nil && result.thumbnailBandsMs != nil)
+        #expect(result.histogramMs?.n == Benchmark.loadCount)
+        // RAW: the synthetic ARWs are read, then fail to decode (twice each).
+        #expect(result.rawReadMs?.n == Benchmark.rawCount)
+        #expect(result.rawFailures == 2 * Benchmark.rawCount)
+        #expect(result.rawScreenLoadMs?.n == 0)
+        #expect(result.rawUnsupported == 0)
+        #expect(phases.value.contains(.decodingRAW(done: 0, total: Benchmark.rawCount)))
         #expect(result.rawReadMBps.n == Benchmark.readCount)
         #expect(result.hifJPGReadMBps.n == Benchmark.readCount)
         #expect(result.thermalStart == "nominal" && result.thermalEnd == "nominal")
@@ -163,7 +170,8 @@ struct LabsTests {
         var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(LabsHistory.Contents(runs: [run])))
             as? [String: Any])
         var runs = try #require(json["runs"] as? [[String: Any]])
-        for key in ["loadReadMs", "loadReadMB", "screenDecodeMs", "fullDecodeMs", "parallel"] { runs[0][key] = nil }
+        for key in ["loadReadMs", "loadReadMB", "screenDecodeMs", "fullDecodeMs", "parallel", "histogramMs",
+                    "rawReadMs", "rawScreenLoadMs", "rawFailures"] { runs[0][key] = nil }
         json["runs"] = runs
         let url = FileManager.default.temporaryDirectory.appending(path: "photox-labs-\(UUID().uuidString)/labs.json")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -173,6 +181,7 @@ struct LabsTests {
         #expect(loaded.count == 1)
         #expect(loaded.first?.loadReadMs == nil && loaded.first?.parallel == nil)
         #expect(!LabsReport.text(loaded[0], includeNames: false).contains("of which"))
+        #expect(!LabsReport.text(loaded[0], includeNames: false).contains("RAW ("))
     }
 
     @Test func historyKeepsNewestFirstCapsAndSurvivesReload() throws {
@@ -219,6 +228,7 @@ struct LabsTests {
         #expect(plain.contains("RAW median 90.0 MB/s, slowest 80.0 MB/s (3)"))
         #expect(plain.contains("repeat run"))
         #expect(!plain.contains("of which"))
+        #expect(!plain.contains("RAW ("), "no RAW section in a result without one")
         run.screenLoadMs = Stats([210, 230])
         run.loadReadMs = Stats([200, 220])
         run.loadReadMB = Stats([12.5])
@@ -228,7 +238,27 @@ struct LabsTests {
                         ParallelRun(inFlight: 4, photos: 200, seconds: 3.9)]
         run.thumbnailDecodeMs = Stats([0.07, 0.08])
         run.thumbnailBandsMs = Stats([0.03])
+        run.histogramMs = Stats([4, 5])
+        run.rawWarmUpMs = 1850
+        run.rawReadMs = Stats([300])
+        run.rawReadMB = Stats([51.2])
+        run.rawScreenDecodeMs = Stats([420])
+        run.rawFullDecodeMs = Stats([2100])
+        run.rawScreenLoadMs = Stats([720])
+        run.rawFullLoadMs = Stats([2400])
+        run.rawFullMemoryMB = Stats([380, 410])
+        run.rawFailures = 1
+        run.rawUnsupported = 0
         let split = LabsReport.text(run, includeNames: false)
+        #expect(split.contains("Details histogram (screen-size image) median 5.0 ms"), "\(split)")
+        #expect(split.contains("RAW (Show RAW, decoded by Core Image):"))
+        #expect(split.contains("Core Image start-up (first RAW decode since launch) 1850 ms"))
+        #expect(split.contains("of which reading the ARW median 300 ms"))
+        #expect(split.contains("51.2 MB median"))
+        #expect(split.contains("of which decoding at full size median 2100 ms"))
+        #expect(split.contains("app memory with a full-size RAW held: median 410 MB, max 410 MB"))
+        #expect(split.contains("  failed: 1"))
+        #expect(!split.contains("camera not supported"))
         #expect(split.contains("Grid thumbnails: decode median 0.08 ms"), "\(split)")
         #expect(split.contains("black-band removal median 0.03 ms"))
         #expect(split.contains("of which reading the file median 220 ms"), "\(split)")
@@ -251,5 +281,36 @@ struct LabsTests {
         #expect(all.contains("Benchmark") && all.contains("Folder open"))
         #expect(all.contains("75.0 photos/s"))
         #expect(!all.contains("Wedding"))
+    }
+}
+
+/// The RAW stage on real ARWs from the local `sample/` shoot (read-only);
+/// skipped without it.
+struct BenchmarkRawTests {
+    static let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appending(path: "sample")
+    static let hasSample = FileManager.default.fileExists(atPath: sample.appending(path: "DSC08866.ARW").path)
+
+    @Test(.enabled(if: hasSample, "needs the local sample/ shoot"))
+    func decodesRealARWsAtBothSizes() async throws {
+        let names: Set = ["DSC04176.ARW", "DSC04176.HIF", "DSC08866.ARW", "DSC08866.HIF"]
+        let fs = SubsetFileSystem(LocalFileSystem(), names: names)
+        let index = try await Indexer.index(Self.sample, using: fs)
+        #expect(index.photos.count == 2)
+        let phases = Box<[Benchmark.Phase]>([])
+        var result = BenchmarkResult(date: Date(), context: LabsTests.context, repeatRun: false, thermalStart: "")
+        Benchmark.rawLoads(index.photos, in: Self.sample, using: fs, screenPixels: 1200,
+                           clock: { ProcessInfo.processInfo.systemUptime },
+                           progress: { p in phases.set(phases.value + [p]) })
+            .apply(to: &result)
+        #expect(result.rawFailures == 0)
+        #expect(result.rawUnsupported == 0)
+        #expect(result.rawReadMs?.n == 2)
+        #expect((result.rawReadMB?.min ?? 0) > 10, "whole ARWs read")
+        #expect(result.rawScreenDecodeMs?.n == 2)
+        #expect(result.rawFullDecodeMs?.n == 2)
+        #expect(result.rawScreenLoadMs?.n == 2 && result.rawFullLoadMs?.n == 2)
+        #expect(result.rawFullMemoryMB?.n == 2)
+        #expect(phases.value == [.decodingRAW(done: 0, total: 2), .decodingRAW(done: 1, total: 2)])
     }
 }

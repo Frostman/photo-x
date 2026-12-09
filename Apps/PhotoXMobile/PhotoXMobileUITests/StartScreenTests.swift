@@ -19,6 +19,7 @@ final class StartScreenTests: XCTestCase {
         var detailsOpen: Bool?
         var lastViewed: String?
         var unsaved: Int?
+        var detailsDrag: String?
     }
 
     @MainActor
@@ -49,7 +50,11 @@ final class StartScreenTests: XCTestCase {
         XCTAssertTrue(stats.label.contains("12 photos"), stats.label)
         XCTAssertTrue(stats.label.contains("12 unrated"), stats.label)
         XCTAssertTrue(app.descendants(matching: .any)["grid.tile.DSC00001"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["location.chip"].exists)
+        // The icon shows the kind of location; only VoiceOver says it.
+        let chip = app.descendants(matching: .any)["location.chip"]
+        XCTAssertTrue(chip.exists)
+        XCTAssertEqual(chip.label, "PhotoXFixture-synthetic, this " + (UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH '· '")).firstMatch.exists)
 
         let s = try snapshot(app)
         XCTAssertEqual(s.screen, "shoot")
@@ -249,6 +254,16 @@ final class StartScreenTests: XCTestCase {
 
         image.swipeLeft()
         XCTAssertTrue(panel.waitForExistence(timeout: 5), "sticky across photos")
+        // A swipe down on the panel itself closes it, as one on the photo does.
+        let top = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+        top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 250)))
+        let swipedClosed = app.descendants(matching: .any)["details.panel"].waitForNonExistence(timeout: 3)
+        let drag = try snapshot(app).detailsDrag
+        XCTAssertTrue(swipedClosed, "swiped closed (\(String(describing: drag)))")
+        XCTAssertEqual(try snapshot(app).detailsOpen, false)
+        XCTAssertTrue(image.exists, "closing the panel doesn't close the viewer")
+        app.buttons["viewer.details"].tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
         app.buttons["viewer.details"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["details.panel"].waitForNonExistence(timeout: 3))
         XCTAssertEqual(try snapshot(app).detailsOpen, false)

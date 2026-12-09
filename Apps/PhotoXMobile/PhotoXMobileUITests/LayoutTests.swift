@@ -188,7 +188,7 @@ final class LayoutTests: XCTestCase {
                 let panel = element(app, "details.panel")
                 XCTAssertTrue(panel.waitForExistence(timeout: 5))
                 Thread.sleep(forTimeInterval: 0.6) // the photo shrinks with the panel
-                checkControls(app, ["details.afToggle", "details.exposureToggle", "viewer.settings",
+                checkControls(app, ["details.rawToggle", "details.afToggle", "details.exposureToggle", "viewer.settings",
                                     "rating.star", "rating.label", "rating.reject", "score.pill",
                                     "rating.blockedReason", "viewer.close", "viewer.details", "viewer.exposure"],
                               "details \(name) \(hand)")
@@ -248,7 +248,7 @@ final class LayoutTests: XCTestCase {
             app.buttons["viewer.details"].tap()
             XCTAssertTrue(element(app, "details.panel").waitForExistence(timeout: 5))
             Thread.sleep(forTimeInterval: 0.6)
-            checkControls(app, ["details.afToggle", "details.exposureToggle", "viewer.settings",
+            checkControls(app, ["details.rawToggle", "details.afToggle", "details.exposureToggle", "viewer.settings",
                                 "rating.star", "rating.reject", "viewer.close", "viewer.details"],
                           "large text details \(name)")
             screenshot(app, "large-details-\(name)")

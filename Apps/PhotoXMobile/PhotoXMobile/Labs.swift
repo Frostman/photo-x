@@ -401,6 +401,7 @@ struct LabsView: View {
         switch labs.phase {
         case .indexing(let done, let total)?: total > 0 ? "Indexing \(done.formatted()) / \(total.formatted())" : "Listing…"
         case .loading(let done, let total)?: "Loading photos \(done + 1) / \(total)"
+        case .decodingRAW(let done, let total)?: "Decoding RAW \(done + 1) / \(total)"
         case .reading(let done, let total)?: "Reading files \(done + 1) / \(total)"
         case .comparing(let inFlight, let done, let total)?:
             "Indexing again, \(inFlight) at a time: \(done.formatted()) / \(total.formatted())"

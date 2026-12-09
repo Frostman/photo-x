@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PhotoXFiles
 import PhotoXImaging
@@ -68,6 +69,29 @@ public struct BenchmarkResult: Codable, Sendable, Identifiable, Equatable {
     public var thumbnailDecodeMs: Stats?
     public var thumbnailBandsMs: Stats?
 
+    /// The details panel's histogram, from the screen-size image. Nil in
+    /// results saved before (as are the RAW fields below).
+    public var histogramMs: Stats?
+
+    // RAW, as "Show RAW" loads it: the whole ARW read, then decoded by Core
+    // Image at screen size and at full size.
+    /// Core Image's first RAW decode since launch (a tiny one, as the viewer
+    /// warms up); nil when it had already run.
+    public var rawWarmUpMs: Double?
+    public var rawReadMs: Stats?
+    public var rawReadMB: Stats?
+    public var rawScreenDecodeMs: Stats?
+    public var rawFullDecodeMs: Stats?
+    /// Read plus screen-size decode: the wait after tapping "Show RAW".
+    public var rawScreenLoadMs: Stats?
+    /// Read plus full-size decode: the wait for RAW at 100%.
+    public var rawFullLoadMs: Stats?
+    /// The app's memory right after each full-size decode, the image still held.
+    public var rawFullMemoryMB: Stats?
+    public var rawFailures: Int?
+    /// Photos whose camera this system's Core Image can't decode.
+    public var rawUnsupported: Int?
+
     // Whole-file reads in 8 MB chunks.
     public var rawReadMBps = Stats([])
     public var hifJPGReadMBps = Stats([])
@@ -109,12 +133,15 @@ public enum Benchmark {
     public enum Phase: Sendable, Equatable {
         case indexing(done: Int, total: Int)
         case loading(done: Int, total: Int)
+        case decodingRAW(done: Int, total: Int)
         case reading(done: Int, total: Int)
         case comparing(inFlight: Int, done: Int, total: Int)
     }
 
     public static let loadCount = 8
     public static let readCount = 5
+    /// RAW loads: fewer, as a full-size one takes seconds and ~200 MB.
+    public static let rawCount = 5
     /// Photos indexed in each pass of the parallel-reads comparison.
     public static let compareCount = 200
     /// Photos read at a time in each pass, in order. The app's setting comes
@@ -180,6 +207,7 @@ public enum Benchmark {
             var reads: [Double] = [], readMB: [Double] = []
             var screenDecode: [Double] = [], fullDecode: [Double] = []
             var screen: [Double] = [], full: [Double] = []
+            var histograms: [Double] = []
             for (i, photo) in loaded.enumerated() {
                 if Task.isCancelled { result.stopped = true; break }
                 progress(.loading(done: i, total: loaded.count))
@@ -198,11 +226,14 @@ public enum Benchmark {
                 for size in [Optional(screenPixels), nil] {
                     let t = clock()
                     do {
-                        _ = try ImageDecoder.decode(data, maxPixelSize: size)
+                        let image = try ImageDecoder.decode(data, maxPixelSize: size)
                         let ms = (clock() - t) * 1000
                         if size != nil {
                             screenDecode.append(ms)
                             screen.append(readMs + ms)
+                            let h = clock()
+                            _ = RGBHistogram(image)
+                            histograms.append((clock() - h) * 1000)
                         } else {
                             fullDecode.append(ms)
                             full.append(readMs + ms)
@@ -218,9 +249,21 @@ public enum Benchmark {
             result.loadReadMB = Stats(readMB)
             result.screenDecodeMs = Stats(screenDecode)
             result.fullDecodeMs = Stats(fullDecode)
+            result.histogramMs = Stats(histograms)
 
-            // 3. Whole-file read speed on photos the loads didn't touch.
-            let used = Set(loaded.map(\.id))
+            // 3. RAW as the viewer shows it.
+            let loadedIDs = Set(loaded.map(\.id))
+            let rawPhotos = spread(index.photos.filter { $0.photo.raw != nil && !loadedIDs.contains($0.id) },
+                                   count: rawCount)
+            if !Task.isCancelled {
+                let raw = rawLoads(rawPhotos, in: index.folder, using: base, screenPixels: screenPixels, clock: clock,
+                                   progress: progress)
+                raw.apply(to: &result)
+                if Task.isCancelled { result.stopped = true }
+            }
+
+            // 4. Whole-file read speed on photos the loads didn't touch.
+            let used = Set((loaded + rawPhotos).map(\.id))
             let rest = index.photos.filter { !used.contains($0.id) }
             let raws = spread(rest.filter { $0.photo.raw != nil }, count: readCount).compactMap(\.photo.raw)
             let hifs = spread(rest.filter { $0.photo.compressed != nil }, count: readCount).compactMap(\.photo.compressed)
@@ -236,7 +279,7 @@ public enum Benchmark {
             result.rawReadMBps = Stats(rawRates)
             result.hifJPGReadMBps = Stats(hifRates)
 
-            // 4. Parallel reads: the real indexer again on part of the folder,
+            // 5. Parallel reads: the real indexer again on part of the folder,
             // reading different numbers of photos at a time. Every pass comes
             // after the first index, so all start from the same warm state.
             if !Task.isCancelled {
@@ -248,6 +291,89 @@ public enum Benchmark {
         result.thermalEnd = thermal()
         result.seconds = clock() - start
         return result
+    }
+
+    /// RAW loads of `photos` through the viewer's own path
+    /// (`ImageLoader.readRAW`, `RawDecoder`). Warms Core Image up first,
+    /// timing it, if nothing has this launch. Stops at cancellation.
+    static func rawLoads(_ photos: [IndexedPhoto], in folder: URL, using fs: any FileSystem, screenPixels: Int,
+                         clock: @Sendable () -> Double,
+                         progress: @Sendable (Phase) -> Void) -> RawLoads {
+        var out = RawLoads()
+        for (i, photo) in photos.enumerated() {
+            if Task.isCancelled { break }
+            progress(.decodingRAW(done: i, total: photos.count))
+            guard RawDecoder.supports(cameraModel: photo.metadata?.model) else {
+                out.unsupported += 1
+                continue
+            }
+            let readStart = clock()
+            guard let data = try? ImageLoader.readRAW(photo.photo, in: folder, using: fs) else {
+                out.failures += 2
+                continue
+            }
+            let readMs = (clock() - readStart) * 1000
+            out.read.append(readMs)
+            out.readMB.append(Double(data.count) / 1e6)
+            if !RawDecoder.isWarm {
+                let t = clock()
+                RawDecoder.warmUp(with: data)
+                out.warmUpMs = Stats.round((clock() - t) * 1000)
+            }
+            for size in [Optional(screenPixels), nil] {
+                let t = clock()
+                guard let image = try? RawDecoder.decode(data, maxPixelSize: size) else {
+                    out.failures += 1
+                    continue
+                }
+                let ms = (clock() - t) * 1000
+                if size != nil {
+                    out.screenDecode.append(ms)
+                    out.screen.append(readMs + ms)
+                } else {
+                    out.fullDecode.append(ms)
+                    out.full.append(readMs + ms)
+                    if let mb = memoryInUseMB() { out.fullMemoryMB.append(mb) }
+                }
+                withExtendedLifetime(image) {}
+            }
+        }
+        return out
+    }
+
+    struct RawLoads {
+        var warmUpMs: Double?
+        var read: [Double] = [], readMB: [Double] = []
+        var screenDecode: [Double] = [], fullDecode: [Double] = []
+        var screen: [Double] = [], full: [Double] = []
+        var fullMemoryMB: [Double] = []
+        var failures = 0, unsupported = 0
+
+        func apply(to result: inout BenchmarkResult) {
+            result.rawWarmUpMs = warmUpMs
+            result.rawReadMs = Stats(read)
+            result.rawReadMB = Stats(readMB)
+            result.rawScreenDecodeMs = Stats(screenDecode)
+            result.rawFullDecodeMs = Stats(fullDecode)
+            result.rawScreenLoadMs = Stats(screen)
+            result.rawFullLoadMs = Stats(full)
+            result.rawFullMemoryMB = Stats(fullMemoryMB)
+            result.rawFailures = failures
+            result.rawUnsupported = unsupported
+        }
+    }
+
+    /// The app's memory footprint (what iOS counts against its limit), MB.
+    static func memoryInUseMB() -> Double? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard status == KERN_SUCCESS else { return nil }
+        return Double(info.phys_footprint) / 1_048_576
     }
 
     /// Indexes up to `compareCount` photos of `index` once per

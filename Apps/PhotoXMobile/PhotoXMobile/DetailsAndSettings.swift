@@ -201,10 +201,6 @@ enum SonyAFNames {
     static func tracking(_ v: Int) -> String { [0: "Off", 1: "Face"][v] ?? "Unknown (\(v))" }
 }
 
-/// The details panel, docked as in Photos: under the photo (which shrinks
-/// to fit above it), or on the side of a phone held sideways. Its top row
-/// holds the viewer's quick toggles and Settings, so they stay off the
-/// photo. Stays open across photos until closed with ⓘ or a swipe down.
 /// The details panel's RAW button: what it switches between, and why the
 /// RAW couldn't be shown.
 struct RawToggle {
@@ -216,6 +212,11 @@ struct RawToggle {
     var toggle: () -> Void
 }
 
+/// The details panel, docked as in Photos: under the photo (which shrinks
+/// to fit above it), or on the side of a phone held sideways. Its top row
+/// holds the viewer's quick toggles (RAW first) and Settings, so they stay
+/// off the photo. Stays open across photos until closed with ⓘ or a swipe
+/// down.
 struct DetailsPanel: View {
     @Environment(AppModel.self) private var app
     var photo: IndexedPhoto
@@ -227,17 +228,33 @@ struct DetailsPanel: View {
     /// The RAW ↔ HIF/JPG button; nil without an ARW.
     var raw: RawToggle?
     var openSettings: () -> Void
+    /// A pull down past the panel's top: close it.
+    var onClose: () -> Void = {}
     /// Reports the panel's height, so the photo can fit above it.
     var onHeight: (CGFloat) -> Void = { _ in }
     @State private var histogram = RGBHistogram.empty
     @State private var histogramFor: String?
     @State private var contentHeight: CGFloat = 0
+    /// Set once a pull has closed it, so one pull closes once.
+    @State private var closing = false
 
     var body: some View {
         ScrollView {
             content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .scrollBounceBehavior(.basedOnSize)
+        // Pulled down past its top, it closes, as in Photos. It bounces even
+        // when everything fits, so there's always something to pull. (A
+        // drag gesture here never sees the scroll view's drags.)
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
+            #if DEBUG
+            Self.lowestOffset = min(Self.lowestOffset ?? 0, offset)
+            #endif
+            if Self.closes(offset: offset), !closing {
+                closing = true
+                onClose()
+            }
+        }
         // Under the photo: as tall as its content, scrolling past maxHeight.
         .frame(height: edge == .bottom ? min(contentHeight, maxHeight) : nil)
         .frame(maxHeight: edge == .bottom ? nil : .infinity)
@@ -253,6 +270,16 @@ struct DetailsPanel: View {
         .task(id: "\(photo.id)-\(image != nil)") { await computeHistogram() }
     }
 
+    #if DEBUG
+    /// How far past its top the panel was pulled, at most (test snapshot).
+    static var lowestOffset: CGFloat?
+    #endif
+
+    /// Pulled this far past its top (points, negative), the panel closes.
+    nonisolated static let closingPull: CGFloat = 40
+
+    nonisolated static func closes(offset: CGFloat) -> Bool { offset <= -closingPull }
+
     /// Rounded on the side facing the photo.
     private var shape: UnevenRoundedRectangle {
         let r: CGFloat = 24
@@ -266,8 +293,6 @@ struct DetailsPanel: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
-            // Its own row: clear to see, and room for large text.
-            if let raw { rawButton(raw) }
             if let problem = raw?.problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -285,19 +310,40 @@ struct DetailsPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// The name and time, with the quick toggles beside them; under them
+    /// when there isn't room (large text, a narrow side panel).
     private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(photo.photo.stem + (photo.photo.compressed.map { " · " + ViewerView.typeName($0.name) } ?? " · RAW"))
-                    .font(.headline)
-                if let t = photo.metadata?.captureTime {
-                    Text(String(format: "%04d-%02d-%02d  %02d:%02d:%02d", t.year, t.month, t.day, t.hour, t.minute, t.second)
-                         + (t.subsecondDigits.map { ".\($0)" } ?? ""))
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) {
+                title
+                Spacer(minLength: 0)
+                toggles
             }
-            Spacer(minLength: 0)
-            @Bindable var settings = app.settings
+            VStack(alignment: .leading, spacing: 10) {
+                title
+                HStack(spacing: 10) { toggles }
+            }
+        }
+    }
+
+    private var title: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(photo.photo.stem + (photo.photo.compressed.map { " · " + ViewerView.typeName($0.name) } ?? " · RAW"))
+                .font(.headline)
+            if let t = photo.metadata?.captureTime {
+                Text(String(format: "%04d-%02d-%02d  %02d:%02d:%02d", t.year, t.month, t.day, t.hour, t.minute, t.second)
+                     + (t.subsecondDigits.map { ".\($0)" } ?? ""))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// RAW first, then the overlays, then Settings. Icons stop growing at
+    /// xxLarge, like the rating buttons.
+    @ViewBuilder private var toggles: some View {
+        @Bindable var settings = app.settings
+        Group {
+            if let raw { rawButton(raw) }
             quickToggle("AF overlay", "viewfinder", isOn: $settings.showAFOverlay, id: "details.afToggle")
             quickToggle("Exposure pill", "camera.aperture", isOn: $settings.showExposurePill, id: "details.exposureToggle")
             Button("Settings", systemImage: "gearshape") { openSettings() }
@@ -305,20 +351,19 @@ struct DetailsPanel: View {
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("viewer.settings")
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
+    /// An R in a square, lit like the other toggles while the RAW shows;
+    /// its label says what a tap switches to.
     private func rawButton(_ raw: RawToggle) -> some View {
-        Button {
-            raw.toggle()
-        } label: {
-            Text(raw.showsRAW ? "Show \(raw.standardName)" : "Show RAW")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-        }
-        .buttonStyle(.glass)
-        .tint(raw.showsRAW ? .yellow : nil)
-        .accessibilityIdentifier("details.rawToggle")
-        .accessibilityValue(raw.showsRAW ? "raw" : "standard")
+        Button(raw.showsRAW ? "Show \(raw.standardName)" : "Show RAW",
+               systemImage: raw.showsRAW ? "r.square.fill" : "r.square") { raw.toggle() }
+            .labelStyle(.iconOnly)
+            .foregroundStyle(raw.showsRAW ? Color.yellow : Color.secondary)
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("details.rawToggle")
+            .accessibilityValue(raw.showsRAW ? "raw" : "standard")
     }
 
     private func quickToggle(_ title: String, _ symbol: String, isOn: Binding<Bool>, id: String) -> some View {

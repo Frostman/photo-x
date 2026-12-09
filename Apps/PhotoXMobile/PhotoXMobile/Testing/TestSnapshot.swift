@@ -30,6 +30,8 @@ struct TestSnapshot: Codable, Equatable {
     var detailsOpen: Bool?
     /// The last key press the viewer's key responder saw.
     var lastPress: String?
+    /// How far the details panel was pulled past its top, at most.
+    var detailsDrag: String?
     /// Viewer commands run by key commands, by key presses and on key-up.
     var keyRuns: String?
     var lastViewed: String?
@@ -45,6 +47,8 @@ struct TestSnapshot: Codable, Equatable {
     var labsRunning: Bool
     var labsLastIndexed: Int?
     var labsLastLoads: Int?
+    /// RAW loads tried in the newest run (decoded, failed or unsupported).
+    var labsLastRAWLoads: Int?
     var labsLastError: String?
     /// Labs' card test: state, changes sent, a test waiting for Restore.
     var cardTestState: String
@@ -68,6 +72,9 @@ struct TestSnapshot: Codable, Equatable {
         labsRunning = model.labs.running
         labsLastIndexed = model.labs.contents.runs.first?.indexed
         labsLastLoads = model.labs.contents.runs.first.map { $0.screenLoadMs.n + $0.loadFailures }
+        labsLastRAWLoads = model.labs.contents.runs.first.map {
+            ($0.rawScreenLoadMs?.n ?? 0) + ($0.rawFailures ?? 0) + ($0.rawUnsupported ?? 0)
+        }
         labsLastError = model.labs.contents.runs.first?.error
         switch model.screen {
         case .start(let message):
@@ -104,6 +111,7 @@ struct TestSnapshot: Codable, Equatable {
                 showExposurePill = model.settings.showExposurePill
                 detailsOpen = model.detailsOpen
                 lastPress = KeyResponderView.lastPress
+                detailsDrag = DetailsPanel.lowestOffset.map { "lowest offset \(Int($0))" }
                 keyRuns = "command \(KeyResponderView.commandRuns) press \(KeyResponderView.pressRuns) fallback \(KeyResponderView.fallbacks)"
             }
         }

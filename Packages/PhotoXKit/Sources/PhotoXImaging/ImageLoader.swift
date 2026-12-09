@@ -19,9 +19,13 @@ public enum ImageLoader {
     /// The decoded ARW, upright, no larger than `maxPixelSize` (nil: full
     /// size). Reads the whole ARW once.
     public static func loadRAW(_ photo: Photo, in folder: URL, using fs: some FileSystem, maxPixelSize: Int?) throws -> CGImage {
+        try RawDecoder.decode(readRAW(photo, in: folder, using: fs), maxPixelSize: maxPixelSize)
+    }
+
+    /// The bytes `loadRAW` decodes: the whole ARW.
+    public static func readRAW(_ photo: Photo, in folder: URL, using fs: some FileSystem) throws -> Data {
         guard let raw = photo.raw else { throw ImageDecoder.Failure(reason: "no RAW file") }
-        let data = try fs.read(folder.appending(path: raw.name), offset: 0, length: maxWholeFile)
-        return try RawDecoder.decode(data, maxPixelSize: maxPixelSize)
+        return try fs.read(folder.appending(path: raw.name), offset: 0, length: maxWholeFile)
     }
 
     /// The file the viewer reads for `photo`, and the byte range in it

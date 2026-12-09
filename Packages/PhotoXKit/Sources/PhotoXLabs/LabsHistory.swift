@@ -128,6 +128,8 @@ public enum LabsReport {
             if let decode = run.fullDecodeMs { lines.append("  of which decoding at full size " + ms(decode)) }
         }
         if run.loadFailures > 0 { lines.append("  failed: \(run.loadFailures)") }
+        if let h = run.histogramMs, h.n > 0 { lines.append("Details histogram (screen-size image) " + ms(h)) }
+        lines += raw(run)
         lines.append("Whole-file reads: RAW " + rate(run.rawReadMBps) + "; HIF/JPG " + rate(run.hifJPGReadMBps))
         if let passes = run.parallel, let first = passes.first {
             lines.append("Indexing \(first.photos) photos again, after the first index (photos read at a time):")
@@ -142,6 +144,31 @@ public enum LabsReport {
         }
         lines.append("Heat: \(run.thermalStart) → \(run.thermalEnd); whole run \(f(run.seconds)) s")
         return lines.joined(separator: "\n")
+    }
+
+    /// The RAW section; empty for results saved before it.
+    static func raw(_ run: BenchmarkResult) -> [String] {
+        guard let screen = run.rawScreenLoadMs else { return [] }
+        var lines = ["RAW (Show RAW, decoded by Core Image):"]
+        if let warm = run.rawWarmUpMs {
+            lines.append("  Core Image start-up (first RAW decode since launch) \(f(warm)) ms")
+        } else if screen.n > 0 {
+            lines.append("  Core Image had already started this launch")
+        }
+        lines.append("  screen size (\(run.screenPixels) px) " + ms(screen))
+        if let full = run.rawFullLoadMs { lines.append("  full size " + ms(full)) }
+        if let read = run.rawReadMs {
+            lines.append("  of which reading the ARW " + ms(read)
+                + (run.rawReadMB.map { $0.n > 0 ? ", \(f($0.p50)) MB median" : "" } ?? ""))
+        }
+        if let d = run.rawScreenDecodeMs { lines.append("  of which decoding at screen size " + ms(d)) }
+        if let d = run.rawFullDecodeMs { lines.append("  of which decoding at full size " + ms(d)) }
+        if let m = run.rawFullMemoryMB, m.n > 0 {
+            lines.append("  app memory with a full-size RAW held: median \(f(m.p50)) MB, max \(f(m.max)) MB")
+        }
+        if let n = run.rawFailures, n > 0 { lines.append("  failed: \(n)") }
+        if let n = run.rawUnsupported, n > 0 { lines.append("  camera not supported by this system: \(n)") }
+        return lines
     }
 
     public static func text(_ open: OpenRecord, includeNames: Bool) -> String {
