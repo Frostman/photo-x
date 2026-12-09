@@ -277,4 +277,54 @@ final class StartScreenTests: XCTestCase {
         toggle.switches.firstMatch.tap()
         app.buttons["Done"].tap()
     }
+
+    /// Picking a text size applies at once and keeps Settings and the photo
+    /// open (System ↔ a size must not rebuild the screens under it).
+    @MainActor
+    func testTextSizeSettingKeepsTheScreen() throws {
+        let app = XCUIApplication()
+        // Launch-only "System", whatever an earlier run chose.
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:3", "-textSize", ""]
+        app.launch()
+        let tile = app.descendants(matching: .any)["grid.tile.DSC00002"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 20))
+        tile.tap()
+        XCTAssertTrue(app.buttons["viewer.details"].waitForExistence(timeout: 10))
+        app.buttons["viewer.details"].tap()
+        let settingsButton = app.buttons["viewer.settings"]
+        XCTAssertTrue(settingsButton.waitForExistence(timeout: 5))
+        settingsButton.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let picker = app.descendants(matching: .any)["settings.textSize"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let titleBefore = app.navigationBars["Settings"].frame.height
+        picker.tap()
+        let larger = app.buttons["Extra Extra Large"]
+        XCTAssertTrue(larger.waitForExistence(timeout: 5), "the size list opens")
+        larger.tap()
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertTrue(app.navigationBars["Settings"].exists, "Settings stays open")
+        XCTAssertTrue(picker.label.contains("Extra Extra Large") || (picker.value as? String)?.contains("Extra Extra Large") == true,
+                      "picked: \(picker.label) \(String(describing: picker.value))")
+        screenshot(app, "settings-text-size")
+        // Back to System, still in place.
+        picker.tap()
+        let system = app.buttons["System"]
+        XCTAssertTrue(system.waitForExistence(timeout: 5))
+        // A short screen opens the list at the current size: scroll up to System.
+        let current = app.buttons["Extra Extra Large"]
+        // (Frames: asking an off-screen item isHittable fails the test.)
+        let window = app.windows.firstMatch.frame
+        for _ in 0 ..< 4 where !window.contains(system.frame) && window.contains(current.frame) {
+            let from = current.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 250)))
+        }
+        system.tap()
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertTrue(app.navigationBars["Settings"].exists, "Settings stays open")
+        XCTAssertEqual(app.navigationBars["Settings"].frame.height, titleBefore, accuracy: 1)
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["viewer.info"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["viewer.info"].label.hasPrefix("DSC00002"), "same photo")
+    }
 }

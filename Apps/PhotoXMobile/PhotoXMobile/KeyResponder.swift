@@ -37,7 +37,8 @@ struct ViewerKeys: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: KeyResponderView, coordinator: ()) {
-        view.resignFirstResponder()
+        view.leaving = true
+        _ = view.resignFirstResponder()
     }
 }
 
@@ -48,7 +49,6 @@ final class KeyResponderView: UIView {
     var isOn: (ViewerCommand) -> Bool? = { _ in nil }
     /// Presses `pressesBegan` handled, so their later phases aren't passed on.
     private var handled: Set<UIPress> = []
-    private var retries = 0
 
     override var canBecomeFirstResponder: Bool { true }
 
@@ -85,23 +85,39 @@ final class KeyResponderView: UIView {
         return isDescendant(of: top.view)
     }
 
-    /// Takes first responder back once the viewer is frontmost again
-    /// (a closing sheet stays presented until its animation ends).
+    /// Takes first responder back once the viewer is frontmost again (a
+    /// closing sheet stays presented until its animation ends). Keeps trying
+    /// while the view is in a window: whatever took the keyboard (a sheet,
+    /// an alert, a menu), the viewer gets it back once that's gone.
     func reclaim() {
-        retries = 0
+        guard !reclaiming else { return }
+        reclaiming = true
         tryReclaim()
     }
 
+    private var reclaiming = false
+
     private func tryReclaim() {
-        guard window != nil, !isFirstResponder else { return }
-        // Until a closing sheet or alert is fully gone, and until UIKit
-        // takes it (it can refuse mid-transition).
-        if isFrontmost, becomeFirstResponder() { return }
-        if retries < 30 {
-            retries += 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.tryReclaim() }
+        guard window != nil, !isFirstResponder else {
+            reclaiming = false
+            return
         }
+        // UIKit can refuse mid-transition, so check it took.
+        if isFrontmost, becomeFirstResponder() {
+            reclaiming = false
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.tryReclaim() }
     }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned, !leaving { DispatchQueue.main.async { [weak self] in self?.reclaim() } }
+        return resigned
+    }
+
+    /// Set when the viewer closes, so it doesn't take the keyboard back.
+    var leaving = false
 
     // MARK: Key commands
 
@@ -251,7 +267,9 @@ struct KeyboardHelp: View {
 
 /// The viewer's commands in the iPad menu bar (Photo, Go, View, Help).
 /// The items carry no shortcuts: each key has one owner, the viewer's key
-/// responder, which the items call. They're off unless the viewer shows.
+/// responder, which the items call. Outside the viewer they do nothing
+/// (not dimmed: whether a menu's enabled state follows the model is
+/// unverified, and a stuck-disabled menu would be worse).
 struct ViewerMenuCommands: Commands {
     var model: AppModel
 
@@ -280,10 +298,8 @@ struct ViewerMenuCommands: Commands {
         ForEach(commands, id: \.id) { command in
             if let on = isOn(command) {
                 Toggle(title(command), isOn: Binding(get: { on }, set: { _ in model.viewerKeys?.runFromMenu(command) }))
-                    .disabled(model.viewer == nil)
             } else {
                 Button(title(command)) { model.viewerKeys?.runFromMenu(command) }
-                    .disabled(model.viewer == nil)
             }
         }
     }

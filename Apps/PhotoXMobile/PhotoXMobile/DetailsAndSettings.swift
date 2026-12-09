@@ -70,12 +70,14 @@ enum TextSize {
     }
 }
 
-/// Applies the text size setting (nothing for "System").
+/// Applies the text size setting ("System": the system's own). One view
+/// either way, so changing it never rebuilds the screen under it.
 struct TextSizeSetting: ViewModifier {
     var size: DynamicTypeSize?
+    @Environment(\.dynamicTypeSize) private var system
 
     func body(content: Content) -> some View {
-        if let size { content.dynamicTypeSize(size) } else { content }
+        content.dynamicTypeSize(size ?? system)
     }
 }
 

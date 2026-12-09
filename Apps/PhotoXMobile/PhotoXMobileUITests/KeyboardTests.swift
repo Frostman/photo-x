@@ -147,6 +147,19 @@ final class KeyboardTests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
         _ = try waitFor(app, "→ after the alert") { $0.viewerStem == "DSC00011" }
 
+        // The value list stays open (the viewer doesn't take the keyboard
+        // back from under it), and keys work after it closes unused.
+        app.descendants(matching: .any)["rating.star"].press(forDuration: 1.0)
+        let five = app.buttons["★★★★★"]
+        XCTAssertTrue(five.waitForExistence(timeout: 5), "value list opens")
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertTrue(five.exists, "value list still open")
+        app.descendants(matching: .any)["viewer.position"].tap()
+        XCTAssertTrue(five.waitForNonExistence(timeout: 5), "value list closed")
+        Thread.sleep(forTimeInterval: 0.5)
+        app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
+        _ = try waitFor(app, "→ after the value list") { $0.viewerStem == "DSC00012" }
+
         // Back to the grid (Esc too, but the simulator doesn't send it);
         // everything written.
         app.buttons["viewer.close"].tap()

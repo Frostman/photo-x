@@ -9,7 +9,9 @@ import SwiftUI
 import UIKit
 
 /// The viewer's state: which photo shows and its decoded images. Decodes
-/// run off the main actor; only the newest request for a photo lands.
+/// run off the main actor, at most `maxLoads` at a time, newest want first:
+/// a held arrow passes photos faster than they load, so a photo passed by
+/// is never read (only the loads already under way finish).
 @MainActor @Observable
 final class ViewerModel {
     let folder: URL
@@ -24,19 +26,27 @@ final class ViewerModel {
     /// Bumped to toggle Fit ↔ 100% (Space).
     private(set) var zoomToggles = 0
 
+    /// Loads under way at once: the current photo and one more.
+    static let maxLoads = 2
+
     private let fs: any FileSystem
     private let cache: ImageCache
     private let screenPixels: Int
+    private let byID: [String: IndexedPhoto]
+    /// What the current photo needs, most wanted first: its screen-size
+    /// image, its full size once zoomed in, then the next and previous photo.
+    private var wanted: [ImageCache.Key] = []
     private var loading: Set<ImageCache.Key> = []
-    /// The images the current photo needs; a load no longer in it is
-    /// skipped before its read (a held arrow passes many photos).
-    private var wanted: Set<ImageCache.Key> = []
+    /// Images that couldn't be loaded, with why (tried again when their
+    /// photo is shown, not while passing by as a neighbour).
+    private var failures: [ImageCache.Key: String] = [:]
 
     init(folder: URL, photos: [IndexedPhoto], startAt id: String, fs: any FileSystem, screenPixels: Int) {
         self.folder = folder
         self.photos = photos
         self.fs = fs
         self.screenPixels = screenPixels
+        byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         index = photos.firstIndex { $0.id == id } ?? 0
         // About 4 screen-size images plus one full size, at 4 bytes a pixel.
         cache = ImageCache(limitBytes: 4 * screenPixels * screenPixels * 3 + 260_000_000)
@@ -44,6 +54,9 @@ final class ViewerModel {
     }
 
     var current: IndexedPhoto { photos[index] }
+
+    /// Whether any load is under way (tests).
+    var isLoading: Bool { !loading.isEmpty }
 
     /// The photo's full width in pixels, upright (0 when unknown).
     var photoWidth: CGFloat {
@@ -82,61 +95,79 @@ final class ViewerModel {
     /// Asks for the full-size image of the current photo (zoomed past fit).
     func needFullSize() {
         guard !fullSize else { return }
-        load(current, fullSize: true)
+        let key = ImageCache.Key(photoID: current.id, fullSize: true)
+        if let full = cache.image(key) {
+            image = full
+            fullSize = true
+            return
+        }
+        if !wanted.contains(key) { wanted.insert(key, at: min(1, wanted.count)) }
+        pump()
     }
 
     private func show() {
         let photo = current
+        let screen = ImageCache.Key(photoID: photo.id, fullSize: false)
         fullSize = false
+        image = cache.image(screen)
         problem = nil
-        image = cache.image(.init(photoID: photo.id, fullSize: false))
-        if image == nil { load(photo, fullSize: false) }
-        // Neighbours at screen size; nothing else is kept.
-        var keep: Set<ImageCache.Key> = [.init(photoID: photo.id, fullSize: false), .init(photoID: photo.id, fullSize: true)]
-        for n in [index - 1, index + 1] where photos.indices.contains(n) {
-            keep.insert(.init(photoID: photos[n].id, fullSize: false))
-            if cache.image(.init(photoID: photos[n].id, fullSize: false)) == nil { load(photos[n], fullSize: false) }
+        // Coming to a photo tries it again (the card may be back).
+        failures[screen] = nil
+        failures[.init(photoID: photo.id, fullSize: true)] = nil
+        var next = [screen]
+        for n in [index + 1, index - 1] where photos.indices.contains(n) {
+            next.append(.init(photoID: photos[n].id, fullSize: false))
         }
-        cache.retain(only: keep)
-        wanted = keep
+        wanted = next
+        // Neighbours at screen size and this photo's full size; nothing else.
+        cache.retain(only: Set(next + [.init(photoID: photo.id, fullSize: true)]))
+        pump()
     }
 
-    private func load(_ photo: IndexedPhoto, fullSize: Bool) {
-        let key = ImageCache.Key(photoID: photo.id, fullSize: fullSize)
-        guard !loading.contains(key),
-              let file = ImageLoader.source(of: photo.photo, embeddedJPEGs: photo.embeddedJPEGs)?.file else { return }
+    /// Starts the most wanted loads there's room for.
+    private func pump() {
+        for key in wanted where loading.count < Self.maxLoads {
+            guard !loading.contains(key), cache.image(key) == nil, failures[key] == nil,
+                  let photo = byID[key.photoID] else { continue }
+            start(photo, key)
+        }
+    }
+
+    private func start(_ photo: IndexedPhoto, _ key: ImageCache.Key) {
+        guard let file = ImageLoader.source(of: photo.photo, embeddedJPEGs: photo.embeddedJPEGs)?.file else {
+            finish(key, .failure(CocoaError(.fileNoSuchFile)), name: photo.photo.stem)
+            return
+        }
         loading.insert(key)
-        if fullSize { wanted.insert(key) }
         let fs = self.fs
         let folder = self.folder
-        let maxSize = fullSize ? nil : screenPixels
-        let cache = self.cache
+        let maxSize = key.fullSize ? nil : screenPixels
         Task.detached(priority: .userInitiated) {
-            let stillWanted = await MainActor.run {
-                if self.wanted.contains(key) { return true }
-                self.loading.remove(key)
-                return false
-            }
-            guard stillWanted else { return }
             let result: Result<CGImage, any Error> = Result {
                 // A lone ARW shows its largest embedded JPEG.
                 try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs, in: folder,
                                      using: fs, maxPixelSize: maxSize)
             }
-            await MainActor.run {
-                self.loading.remove(key)
-                switch result {
-                case .success(let image):
-                    cache.insert(image, for: key)
-                    if self.current.id == photo.id, fullSize || !self.fullSize {
-                        self.image = image
-                        self.fullSize = fullSize
-                    }
-                case .failure(let error):
-                    if self.current.id == photo.id { self.problem = "Couldn’t show \(file.name): \(error)" }
-                }
-            }
+            await MainActor.run { self.finish(key, result, name: file.name) }
         }
+    }
+
+    private func finish(_ key: ImageCache.Key, _ result: Result<CGImage, any Error>, name: String) {
+        loading.remove(key)
+        let isCurrent = current.id == key.photoID
+        switch result {
+        case .success(let loaded):
+            // Kept only while still wanted (a held arrow may be far past it).
+            if wanted.contains(key) { cache.insert(loaded, for: key) }
+            if isCurrent, key.fullSize || !fullSize {
+                image = loaded
+                fullSize = key.fullSize
+            }
+        case .failure(let error):
+            failures[key] = "Couldn’t show \(name): \(error)"
+            if isCurrent, image == nil { problem = failures[key] }
+        }
+        pump()
     }
 }
 
