@@ -925,7 +925,9 @@ struct ScorePill: View {
         let score = app.currentScore(photoID)
         HStack(spacing: 6) {
             if score.isRejected {
-                Label("Rejected", systemImage: "xmark").foregroundStyle(.red)
+                // Just the word: the ✕ is the Reject button's, and on a
+                // rejected photo that button is Unreject.
+                Text("Rejected").foregroundStyle(.red)
             } else if score.rating.stars > 0 {
                 Text(String(repeating: "★", count: score.rating.stars)).foregroundStyle(.yellow)
             } else {
