@@ -245,9 +245,9 @@ struct Tile: View {
                     Image(systemName: "photo").foregroundStyle(.tertiary)
                 }
             }
-            // Rejected: the photo a bit greyed out; its badges stay bright.
-            .saturation(score.isRejected ? 0.3 : 1)
-            .opacity(score.isRejected ? 0.6 : 1)
+            // Rejected: the photo dimmed (as before the filter bar); its
+            // badges stay bright.
+            .opacity(score.isRejected ? 0.4 : 1)
             .overlay(alignment: .bottomLeading) {
                 if score.isRejected {
                     // Where the stars go (a rejected photo has none).
