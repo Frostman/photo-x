@@ -165,7 +165,7 @@ final class LayoutTests: XCTestCase {
             XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
             let hand = leftHanded ? "left" : "right"
             // sample/ is read-only, so the reason shows above the buttons.
-            let controls = ["viewer.close", "viewer.details", "viewer.info", "viewer.exposure",
+            let controls = ["viewer.close", "viewer.details", "viewer.share", "viewer.info", "viewer.exposure",
                             "score.pill", "rating.star", "rating.label", "rating.reject",
                             "rating.blockedReason"]
             for o in orientations {
@@ -195,7 +195,7 @@ final class LayoutTests: XCTestCase {
                 // Docked, as in Photos: the photo and its controls sit beside
                 // the panel, never under it.
                 let p = panel.frame
-                for id in ["viewer.image", "viewer.info", "viewer.exposure", "viewer.close", "viewer.details",
+                for id in ["viewer.image", "viewer.info", "viewer.exposure", "viewer.close", "viewer.details", "viewer.share",
                            "rating.star", "rating.label", "rating.reject", "score.pill", "rating.blockedReason"] {
                     let f = element(app, id).frame
                     let overlap = f.intersection(p)
@@ -241,7 +241,7 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
         for o in orientations {
             let name = rotate(app, o)
-            checkControls(app, ["viewer.close", "viewer.details", "viewer.info", "viewer.exposure", "viewer.position",
+            checkControls(app, ["viewer.close", "viewer.details", "viewer.share", "viewer.info", "viewer.exposure", "viewer.position",
                                 "score.pill", "rating.star", "rating.label", "rating.reject", "rating.blockedReason"],
                           "large text viewer \(name)")
             screenshot(app, "large-viewer-\(name)")

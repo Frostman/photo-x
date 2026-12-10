@@ -148,9 +148,11 @@ struct ShareButton: View {
         }
         .buttonStyle(.glass)
         .disabled(choices.isEmpty || preparing)
-        .background(AnchorView(anchor: anchor))
         .accessibilityIdentifier("viewer.share")
         .accessibilityValue(preparing ? "preparing" : "")
+        // After the identifier, and hidden: the anchor is never a second
+        // "viewer.share" element.
+        .background(AnchorView(anchor: anchor).accessibilityHidden(true))
         .alert("Couldn't share", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK") { problem = nil }
         } message: {

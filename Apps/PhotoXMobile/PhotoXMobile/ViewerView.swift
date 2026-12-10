@@ -59,8 +59,10 @@ final class ViewerModel {
     private var fullSizeFailedAt: Double?
     /// Zoomed in past fit: the full-size image is wanted.
     private var wantsFull = false
-    /// The zoom last reported for this photo (nil until its first report).
+    /// The zoom last reported for this photo (nil until its first report),
+    /// and the "100% is" mode it was measured in.
     private var lastZoom: Double?
+    private var lastZoomPerPoint = false
     /// Set when the viewer closes: nothing more is loaded.
     private var closed = false
 
@@ -177,10 +179,12 @@ final class ViewerModel {
         return setting && hasRAW && showingStandard && previous < hundred && now >= hundred
     }
 
-    /// The zoom changed (the image view reports it).
-    func zoomChanged(to now: Double, autoRAW: Bool) {
-        defer { lastZoom = now }
-        guard let previous = lastZoom,
+    /// The zoom changed (the image view reports it). `perPoint`: the "100%
+    /// is" mode it's measured in; a report after that mode changed is a new
+    /// start, never a crossing (the number jumps with no zoom gesture).
+    func zoomChanged(to now: Double, autoRAW: Bool, perPoint: Bool = false) {
+        defer { lastZoom = now; lastZoomPerPoint = perPoint }
+        guard let previous = lastZoom, perPoint == lastZoomPerPoint,
               Self.switchesToRAW(previous: previous, now: now, showingStandard: variant == .standard && rawProblem == nil,
                                  setting: autoRAW, hasRAW: hasRAW) else { return }
         variant = .raw
@@ -337,6 +341,7 @@ struct ViewerView: View {
     @State private var scoringKey: String?
     @State private var panelHeight: CGFloat = 0
     @State private var viewSize: CGSize = .zero
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Details dock under the photo, as in Photos; a phone held sideways is
     /// too short for that, so there they dock on the side away from the
@@ -371,7 +376,10 @@ struct ViewerView: View {
         .background(Color.black.ignoresSafeArea())
         .background { keys }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
-        .onChange(of: model.zoom) { _, now in model.zoomChanged(to: now, autoRAW: app.settings.switchToRAWAbove100) }
+        .onChange(of: model.zoom) { _, now in
+            model.zoomChanged(to: now, autoRAW: app.settings.switchToRAWAbove100,
+                              perPoint: app.settings.hundredPercentPerPoint)
+        }
         .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
         .sheet(isPresented: $showingHelp) { KeyboardHelp().appTextSize() }
         .alert("Go to photo", isPresented: $jumping) {
@@ -475,6 +483,7 @@ struct ViewerView: View {
                               overlay: app.showAFOverlay ? model.current.metadata.flatMap(AFOverlay.init(metadata:)) : nil,
                               zoom: $model.zoom,
                               zoomToggles: model.zoomToggles,
+                              perPoint: app.settings.hundredPercentPerPoint,
                               onNeedFullSize: { model.needFullSize() },
                               onSwipe: { model.go(by: $0) },
                               onSwipeVertical: { up in
@@ -509,8 +518,10 @@ struct ViewerView: View {
         }
         .overlay(alignment: .top) { UnsavedBanner().padding(.top, 56) }
         .overlay(alignment: app.settings.leftHanded ? .bottomTrailing : .bottomLeading) {
-            HStack(spacing: 10) {
-                positionPill
+            // At accessibility text sizes the position pill goes above the
+            // buttons, so the row stays clear of the rating side.
+            let stacked = typeSize.isAccessibilitySize
+            let buttons = HStack(spacing: 10) {
                 Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
@@ -524,6 +535,19 @@ struct ViewerView: View {
                 .accessibilityValue(app.detailsOpen ? "open" : "closed")
                 ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
                             isCurrent: { [model] id in model.current.id == id })
+            }
+            Group {
+                if stacked {
+                    VStack(alignment: app.settings.leftHanded ? .trailing : .leading, spacing: 10) {
+                        positionPill
+                        buttons
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        positionPill
+                        buttons
+                    }
+                }
             }
             .padding(12)
         }
@@ -593,7 +617,8 @@ struct ViewerView: View {
 }
 
 /// UIScrollView-based zoom and pan. Fit by default; double tap toggles fit
-/// and 100% at the tapped point; horizontal swipes navigate only at fit.
+/// and 100% at the tapped point; pinch, or ⌘-scroll on a trackpad or
+/// mouse, zooms; horizontal swipes navigate only at fit.
 struct ZoomableImage: UIViewRepresentable {
     var image: CGImage
     /// The photo's full width in pixels, upright; 0 when unknown (then the
@@ -605,6 +630,8 @@ struct ZoomableImage: UIViewRepresentable {
     @Binding var zoom: Double
     /// Each bump toggles Fit ↔ 100% around the middle of the screen.
     var zoomToggles = 0
+    /// 100% is one photo pixel per point (else per screen pixel).
+    var perPoint = false
     var onNeedFullSize: () -> Void
     var onSwipe: (Int) -> Void
     /// Up (true) or down at fit.
@@ -629,13 +656,38 @@ struct ZoomableImage: UIViewRepresentable {
             swipe.direction = direction
             scroll.addGestureRecognizer(swipe)
         }
+        // ⌘-scroll zooms: scroll events only (no touches), and only begins
+        // while ⌘ is down; plain scrolling still pans.
+        let scrollZoom = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.scrollZoom(_:)))
+        scrollZoom.allowedScrollTypesMask = .all
+        scrollZoom.allowedTouchTypes = []
+        scrollZoom.delegate = context.coordinator
+        scroll.addGestureRecognizer(scrollZoom)
         return scroll
+    }
+
+    /// The zoom scale at which one photo pixel covers one screen pixel (or
+    /// one point, `perPoint`), for an image view `viewWidth` points wide
+    /// unzoomed showing a photo `pixelsAcross` pixels wide.
+    static func hundredPercentScale(pixelsAcross: CGFloat, viewWidth: CGFloat, screenScale: CGFloat,
+                                    perPoint: Bool) -> CGFloat {
+        pixelsAcross / ((perPoint ? 1 : screenScale) * max(viewWidth, 1))
+    }
+
+    /// ⌘-scroll: scrolling up (content moving down, `dy` > 0) zooms in,
+    /// e^(dy/250): about 2× per 175 points, kept within `range`.
+    static func scrollZoomScale(_ current: CGFloat, dy: CGFloat, range: ClosedRange<CGFloat>) -> CGFloat {
+        min(range.upperBound, max(range.lowerBound, current * exp(dy / 250)))
     }
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.set(image, in: scroll)
         context.coordinator.drawOverlay(scale: scroll.zoomScale)
+        if context.coordinator.perPoint != perPoint {
+            context.coordinator.perPoint = perPoint
+            context.coordinator.layout(scroll, resetZoom: false)
+        }
         if context.coordinator.zoomToggles != zoomToggles {
             context.coordinator.zoomToggles = zoomToggles
             context.coordinator.toggleZoom(scroll, at: nil)
@@ -645,6 +697,12 @@ struct ZoomableImage: UIViewRepresentable {
     /// Tells the coordinator when its size changes (rotation, window resize).
     final class LayoutScrollView: UIScrollView {
         var onLayout: ((UIScrollView) -> Void)?
+        /// With ⌘ down the scroll view doesn't pan: a trackpad or wheel
+        /// scroll is the ⌘-scroll zoom's.
+        override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            if g === panGestureRecognizer, g.modifierFlags.contains(.command) { return false }
+            return super.gestureRecognizerShouldBegin(g)
+        }
         private var lastSize: CGSize = .zero
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -656,7 +714,7 @@ struct ZoomableImage: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         var parent: ZoomableImage
         let imageView = UIImageView()
         private var shown: CGImage?
@@ -712,10 +770,15 @@ struct ZoomableImage: UIViewRepresentable {
 
         /// The parent's `zoomToggles` already acted on.
         var zoomToggles: Int
+        /// The 100% mode the zoom limits were set for.
+        var perPoint: Bool
+        /// The ⌘-scroll's translation already applied.
+        private var scrollZoomApplied: CGFloat = 0
 
         init(_ parent: ZoomableImage) {
             self.parent = parent
             zoomToggles = parent.zoomToggles
+            perPoint = parent.perPoint
         }
 
         /// Photo pixels across the image view's (unzoomed) width.
@@ -742,10 +805,11 @@ struct ZoomableImage: UIViewRepresentable {
             layout(scroll, resetZoom: scroll.zoomScale <= scroll.minimumZoomScale * 1.05)
         }
 
-        /// The zoom scale at which one photo pixel covers one screen pixel.
+        /// The zoom scale at which one photo pixel covers one screen pixel
+        /// (or one point, with "100% is" per point).
         private func hundredPercent(_ scroll: UIScrollView) -> CGFloat {
-            let screenScale = scroll.window?.screen.scale ?? 3
-            return pixelsAcross / (screenScale * max(imageView.bounds.width, 1))
+            ZoomableImage.hundredPercentScale(pixelsAcross: pixelsAcross, viewWidth: imageView.bounds.width,
+                                              screenScale: scroll.window?.screen.scale ?? 3, perPoint: perPoint)
         }
 
         func layout(_ scroll: UIScrollView, resetZoom: Bool) {
@@ -753,7 +817,11 @@ struct ZoomableImage: UIViewRepresentable {
             let fit = min(scroll.bounds.width / imageView.bounds.width, scroll.bounds.height / imageView.bounds.height)
             scroll.minimumZoomScale = fit
             scroll.maximumZoomScale = max(fit, 4 * hundredPercent(scroll))
-            if resetZoom { scroll.zoomScale = fit }
+            if resetZoom {
+                scroll.zoomScale = fit
+            } else if scroll.zoomScale > scroll.maximumZoomScale {
+                scroll.zoomScale = scroll.maximumZoomScale  // the limit came down ("100% is" changed)
+            }
             center(scroll)
             report(scroll)
         }
@@ -799,6 +867,42 @@ struct ZoomableImage: UIViewRepresentable {
             }
         }
 
+        /// Only the ⌘-scroll recognizer has this delegate: it begins only
+        /// with ⌘ down.
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            g.modifierFlags.contains(.command) && shown != nil
+        }
+
+        /// ⌘-scroll: zooms about the pointer, through the scroll view's own
+        /// zoom (so the 100% and RAW rules apply as for a pinch). The scroll
+        /// view's pan sits out meanwhile, so the photo doesn't also move.
+        @objc func scrollZoom(_ g: UIPanGestureRecognizer) {
+            guard let scroll = g.view as? UIScrollView else { return }
+            switch g.state {
+            case .began:
+                scrollZoomApplied = 0
+                scroll.panGestureRecognizer.isEnabled = false
+            case .changed:
+                let dy = g.translation(in: scroll).y
+                let range = scroll.minimumZoomScale ... scroll.maximumZoomScale
+                let target = ZoomableImage.scrollZoomScale(scroll.zoomScale, dy: dy - scrollZoomApplied, range: range)
+                // Tiny steps add up until they move the zoom by 0.1 %.
+                guard abs(target / scroll.zoomScale - 1) > 0.001 else { return }
+                scrollZoomApplied = dy
+                let anchor = g.location(in: imageView)
+                let onScreen = CGPoint(x: g.location(in: scroll).x - scroll.contentOffset.x,
+                                       y: g.location(in: scroll).y - scroll.contentOffset.y)
+                scroll.setZoomScale(target, animated: false)
+                let inset = scroll.contentInset
+                let maxX = max(-inset.left, scroll.contentSize.width - scroll.bounds.width + inset.right)
+                let maxY = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+                scroll.contentOffset = CGPoint(x: min(maxX, max(-inset.left, anchor.x * target - onScreen.x)),
+                                               y: min(maxY, max(-inset.top, anchor.y * target - onScreen.y)))
+            default:
+                scroll.panGestureRecognizer.isEnabled = true
+            }
+        }
+
         @objc func swipe(_ g: UISwipeGestureRecognizer) {
             guard let scroll = g.view as? UIScrollView, scroll.zoomScale <= scroll.minimumZoomScale * 1.05 else { return }
             switch g.direction {
@@ -811,8 +915,9 @@ struct ZoomableImage: UIViewRepresentable {
     }
 }
 
-/// Label · Star · Reject on the thumb edge: a tap sets the default; a long
-/// press opens the value list. On a rejected photo Reject is Unreject.
+/// Label · Star · Reject on the thumb edge (which ones and their order is
+/// a setting): a tap sets the default; a long press opens the value list.
+/// On a rejected photo Reject is Unreject.
 struct RatingButtons: View {
     @Environment(AppModel.self) private var app
     var photoID: String
@@ -821,91 +926,109 @@ struct RatingButtons: View {
 
     var body: some View {
         let blocked = app.scoringBlocked(photoID)
-        let failed = app.photoNeedsAttention(photoID)
+        let buttons = app.settings.ratingButtons
         GlassEffectContainer(spacing: 10) {
             VStack(spacing: 10) {
-                Menu {
-                    Section("Label") {
-                        ForEach(ColorLabel.allCases, id: \.self) { c in
-                            Button(SidecarFields.labelName(c)) { act(.setLabel(c)) }
+                ForEach(buttons, id: \.self) { button in
+                    // The unsaved mark rides on the top button, whichever it is.
+                    let marked = button == buttons.first && app.photoNeedsAttention(photoID)
+                    Group {
+                        switch button {
+                        case .label: labelButton
+                        case .star: starButton
+                        case .reject: rejectButton
                         }
-                        Button("None") { act(.setLabel(nil)) }
-                    }
-                    Section("Tap sets") {
-                        ForEach(ColorLabel.allCases, id: \.self) { c in
-                            Button(SidecarFields.labelName(c), systemImage: app.defaultLabel == c ? "pin.fill" : "pin") {
-                                app.defaultLabel = c
-                            }
-                        }
-                    }
-                } label: {
-                    Circle().fill(Tile.color(app.defaultLabel)).frame(width: 26, height: 26)
-                        .frame(width: 52, height: 52)
-                } primaryAction: {
-                    act(.labelTap(default: app.defaultLabel))
-                }
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Label \(SidecarFields.labelName(app.defaultLabel))")
-                .accessibilityIdentifier("rating.label")
-
-                Menu {
-                    Section("Rating") {
-                        ForEach((1 ... 5).reversed(), id: \.self) { n in
-                            Button(String(repeating: "★", count: n)) { act(.setRating(Rating(n)!)) }
-                        }
-                        Button("Clear") { act(.clearRating) }
-                    }
-                    Section("Tap sets") {
-                        ForEach((1 ... 5).reversed(), id: \.self) { n in
-                            Button("\(n)★", systemImage: app.defaultRating.stars == n ? "pin.fill" : "pin") {
-                                app.defaultRating = Rating(n)!
-                            }
-                        }
-                    }
-                } label: {
-                    ZStack(alignment: .bottomTrailing) {
-                        Image(systemName: "star.fill").font(.title2).foregroundStyle(.yellow)
-                            .frame(width: 52, height: 52)
-                        Text("\(app.defaultRating.stars)").font(.caption2.bold()).foregroundStyle(.white)
-                            .padding(.trailing, 9).padding(.bottom, 8)
                     }
                     .overlay(alignment: .topTrailing) {
-                        if failed {
+                        if marked {
                             Text("!").font(.caption.bold()).foregroundStyle(.white)
                                 .frame(width: 18, height: 18).background(.red, in: .circle)
                                 .accessibilityIdentifier("rating.unsaved")
                         }
                     }
-                } primaryAction: {
-                    act(.starTap(default: app.defaultRating))
                 }
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Star, \(app.defaultRating.stars)")
-                .accessibilityIdentifier("rating.star")
-
-                // The same slot either way, so the bar doesn't move. Like the
-                // other buttons it shows what a tap sets: on a rejected photo
-                // that's unrated, a thin empty star.
-                let rejected = app.currentScore(photoID).isRejected
-                Button { act(rejected ? .unreject : .rejectTap) } label: {
-                    Group {
-                        if rejected {
-                            Image(systemName: "star").font(.title2.weight(.light)).foregroundStyle(.white)
-                        } else {
-                            Image(systemName: "xmark").font(.title2.bold()).foregroundStyle(.red)
-                        }
-                    }
-                    .frame(width: 52, height: 52)
-                }
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel(rejected ? "Unreject" : "Reject")
-                .accessibilityIdentifier("rating.reject")
             }
         }
         .disabled(blocked != nil)
         .opacity(blocked != nil ? 0.4 : 1)
         // Icons in fixed 52 pt circles: they don't grow past this.
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private var labelButton: some View {
+        Menu {
+            Section("Label") {
+                ForEach(ColorLabel.allCases, id: \.self) { c in
+                    Button(SidecarFields.labelName(c)) { act(.setLabel(c)) }
+                }
+                Button("None") { act(.setLabel(nil)) }
+            }
+            Section("Tap sets") {
+                ForEach(ColorLabel.allCases, id: \.self) { c in
+                    Button(SidecarFields.labelName(c), systemImage: app.defaultLabel == c ? "pin.fill" : "pin") {
+                        app.defaultLabel = c
+                    }
+                }
+            }
+        } label: {
+            Circle().fill(Tile.color(app.defaultLabel)).frame(width: 26, height: 26)
+                .frame(width: 52, height: 52)
+        } primaryAction: {
+            act(.labelTap(default: app.defaultLabel))
+        }
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("Label \(SidecarFields.labelName(app.defaultLabel))")
+        .accessibilityIdentifier("rating.label")
+    }
+
+    private var starButton: some View {
+        Menu {
+            Section("Rating") {
+                ForEach((1 ... 5).reversed(), id: \.self) { n in
+                    Button(String(repeating: "★", count: n)) { act(.setRating(Rating(n)!)) }
+                }
+                Button("Clear") { act(.clearRating) }
+            }
+            Section("Tap sets") {
+                ForEach((1 ... 5).reversed(), id: \.self) { n in
+                    Button("\(n)★", systemImage: app.defaultRating.stars == n ? "pin.fill" : "pin") {
+                        app.defaultRating = Rating(n)!
+                    }
+                }
+            }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "star.fill").font(.title2).foregroundStyle(.yellow)
+                    .frame(width: 52, height: 52)
+                Text("\(app.defaultRating.stars)").font(.caption2.bold()).foregroundStyle(.white)
+                    .padding(.trailing, 9).padding(.bottom, 8)
+            }
+        } primaryAction: {
+            act(.starTap(default: app.defaultRating))
+        }
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("Star, \(app.defaultRating.stars)")
+        .accessibilityIdentifier("rating.star")
+    }
+
+    // The same slot either way, so the bar doesn't move. Like the other
+    // buttons it shows what a tap sets: on a rejected photo that's
+    // unrated, a thin empty star.
+    private var rejectButton: some View {
+        let rejected = app.currentScore(photoID).isRejected
+        return Button { act(rejected ? .unreject : .rejectTap) } label: {
+            Group {
+                if rejected {
+                    Image(systemName: "star").font(.title2.weight(.light)).foregroundStyle(.white)
+                } else {
+                    Image(systemName: "xmark").font(.title2.bold()).foregroundStyle(.red)
+                }
+            }
+            .frame(width: 52, height: 52)
+        }
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel(rejected ? "Unreject" : "Reject")
+        .accessibilityIdentifier("rating.reject")
     }
 
     private func act(_ action: ScoreAction) {

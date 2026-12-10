@@ -35,6 +35,56 @@ struct SettingsTests {
         #expect(AppSettings(defaults: defaults).textSize == nil)
     }
 
+    @Test func ratingButtonsDefaultSaveAndHide() {
+        let (defaults, name) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.ratingButtons == [.label, .star, .reject], "Label · Star · Reject by default")
+        settings.ratingButtons = [.reject, .star]
+        #expect(AppSettings(defaults: defaults).ratingButtons == [.reject, .star])
+        settings.ratingButtons = []
+        #expect(AppSettings(defaults: defaults).ratingButtons.isEmpty, "all hidden stays hidden")
+    }
+
+    @Test func ratingButtonsParseAndToggle() {
+        #expect(RatingButton.parse("star,label,star,bogus,reject") == [.star, .label, .reject], "known, each once")
+        #expect(RatingButton.parse("").isEmpty)
+        #expect(RatingButton.parse(RatingButton.stored([.reject, .label])) == [.reject, .label])
+        #expect(RatingButton.setting(.star, shown: false, in: [.label, .star, .reject]) == [.label, .reject])
+        #expect(RatingButton.setting(.star, shown: true, in: [.label, .reject]) == [.label, .reject, .star], "back at the bottom")
+        #expect(RatingButton.setting(.label, shown: true, in: [.label]) == [.label], "never twice")
+    }
+
+    @Test func hundredPercentModeIsSaved() {
+        let (defaults, name) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.hundredPercentPerPoint, "per screen pixel by default, as on the Mac")
+        settings.hundredPercentPerPoint = true
+        #expect(AppSettings(defaults: defaults).hundredPercentPerPoint)
+    }
+
+    @Test func hundredPercentInBothModes() {
+        // A 9,504-pixel-wide photo shown 2,376 points wide unzoomed on a 3× screen.
+        let pixel = ZoomableImage.hundredPercentScale(pixelsAcross: 9504, viewWidth: 2376, screenScale: 3, perPoint: false)
+        let point = ZoomableImage.hundredPercentScale(pixelsAcross: 9504, viewWidth: 2376, screenScale: 3, perPoint: true)
+        #expect(abs(pixel - 4.0 / 3) < 1e-9, "one photo pixel per screen pixel")
+        #expect(abs(point - 4) < 1e-9, "one photo pixel per point: 3× further in")
+        #expect(ZoomableImage.hundredPercentScale(pixelsAcross: 100, viewWidth: 0, screenScale: 2, perPoint: false) == 50,
+                "no divide by zero before layout")
+    }
+
+    @Test func commandScrollZoom() {
+        let range: ClosedRange<CGFloat> = 0.2 ... 4
+        #expect(ZoomableImage.scrollZoomScale(1, dy: 0, range: range) == 1)
+        #expect(ZoomableImage.scrollZoomScale(1, dy: 50, range: range) > 1, "scrolling up zooms in")
+        #expect(ZoomableImage.scrollZoomScale(1, dy: -50, range: range) < 1, "down zooms out")
+        let there = ZoomableImage.scrollZoomScale(1, dy: 80, range: range)
+        #expect(abs(ZoomableImage.scrollZoomScale(there, dy: -80, range: range) - 1) < 1e-9, "the same way back")
+        #expect(ZoomableImage.scrollZoomScale(1, dy: 10_000, range: range) == 4)
+        #expect(ZoomableImage.scrollZoomScale(1, dy: -10_000, range: range) == 0.2)
+    }
+
     @Test func everyTextSizeHasAStableName() {
         for (size, stored) in TextSize.names {
             #expect(TextSize.size(named: stored) == size)

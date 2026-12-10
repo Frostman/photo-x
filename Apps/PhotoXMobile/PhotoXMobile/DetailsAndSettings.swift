@@ -16,9 +16,16 @@ final class AppSettings {
     var nextPhotoAfterRating: Bool { didSet { defaults.set(nextPhotoAfterRating, forKey: "nextPhotoAfterRating") } }
     var defaultRating: Rating { didSet { defaults.set(defaultRating.stars, forKey: "defaultRating") } }
     var defaultLabel: ColorLabel { didSet { defaults.set(defaultLabel.rawValue, forKey: "defaultLabel") } }
-    /// nil: the system's text size.
     /// Zooming up to 100% switches the HIF/JPG to the RAW (off by default).
     var switchToRAWAbove100: Bool { didSet { defaults.set(switchToRAWAbove100, forKey: "switchToRAWAbove100") } }
+    /// 100% is one photo pixel per point instead of per screen pixel (off:
+    /// per screen pixel, as on the Mac).
+    var hundredPercentPerPoint: Bool { didSet { defaults.set(hundredPercentPerPoint, forKey: "hundredPercentPerPoint") } }
+    /// The viewer's rating buttons, top to bottom; the ones left out are hidden.
+    var ratingButtons: [RatingButton] {
+        didSet { defaults.set(RatingButton.stored(ratingButtons), forKey: "ratingButtons") }
+    }
+    /// nil: the system's text size.
     var textSize: DynamicTypeSize? {
         didSet {
             // Optionals start as nil, so loading it in init lands here too:
@@ -37,7 +44,43 @@ final class AppSettings {
         defaultRating = Rating(defaults.object(forKey: "defaultRating") as? Int ?? 3) ?? Rating(3)!
         defaultLabel = ColorLabel(rawValue: defaults.string(forKey: "defaultLabel") ?? "") ?? .green
         switchToRAWAbove100 = defaults.bool(forKey: "switchToRAWAbove100")
+        hundredPercentPerPoint = defaults.bool(forKey: "hundredPercentPerPoint")
+        ratingButtons = defaults.string(forKey: "ratingButtons").map(RatingButton.parse) ?? RatingButton.standard
         textSize = defaults.string(forKey: "textSize").flatMap(TextSize.size(named:))
+    }
+}
+
+/// One of the viewer's rating buttons.
+enum RatingButton: String, CaseIterable, Hashable {
+    case label, star, reject
+
+    /// Label · Star · Reject, top to bottom.
+    static let standard: [RatingButton] = [.label, .star, .reject]
+
+    var title: String {
+        switch self {
+        case .label: "Label"
+        case .star: "Star"
+        case .reject: "Reject"
+        }
+    }
+
+    static func stored(_ buttons: [RatingButton]) -> String { buttons.map(\.rawValue).joined(separator: ",") }
+
+    /// Known names in order, each once; anything else is dropped. An empty
+    /// string is "all hidden".
+    static func parse(_ text: String) -> [RatingButton] {
+        var seen: [RatingButton] = []
+        for name in text.split(separator: ",") {
+            if let b = RatingButton(rawValue: String(name)), !seen.contains(b) { seen.append(b) }
+        }
+        return seen
+    }
+
+    /// `buttons` with `button` shown (added at the bottom) or hidden.
+    static func setting(_ button: RatingButton, shown: Bool, in buttons: [RatingButton]) -> [RatingButton] {
+        let rest = buttons.filter { $0 != button }
+        return shown ? rest + [button] : rest
     }
 }
 
@@ -114,6 +157,11 @@ struct SettingsView: View {
                     Toggle("AF overlay", isOn: $settings.showAFOverlay).accessibilityIdentifier("settings.afOverlay")
                     Toggle("Switch to RAW above 100%", isOn: $settings.switchToRAWAbove100)
                         .accessibilityIdentifier("settings.autoRAW")
+                    Picker("100% is", selection: $settings.hundredPercentPerPoint) {
+                        Text("1 photo pixel per screen pixel").tag(false)
+                        Text("1 photo pixel per point").tag(true)
+                    }
+                    .accessibilityIdentifier("settings.hundredPercent")
                 }
                 Section {
                     Picker("Text size", selection: $settings.textSize) {
@@ -128,6 +176,13 @@ struct SettingsView: View {
                 }
                 GridSettings()
                 Section("Rating") {
+                    NavigationLink {
+                        RatingButtonsSettings()
+                    } label: {
+                        LabeledContent("Buttons", value: settings.ratingButtons.isEmpty ? "None"
+                                       : settings.ratingButtons.map(\.title).joined(separator: " · "))
+                    }
+                    .accessibilityIdentifier("settings.ratingButtons")
                     Toggle("Next photo after rating", isOn: $settings.nextPhotoAfterRating)
                     Picker("Star sets", selection: $settings.defaultRating) {
                         ForEach(1 ... 5, id: \.self) { Text(String(repeating: "★", count: $0)).tag(Rating($0)!) }
@@ -153,6 +208,50 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+}
+
+/// Which rating buttons the viewer shows, and their order (top to bottom).
+struct RatingButtonsSettings: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        @Bindable var settings = app.settings
+        let shown = settings.ratingButtons
+        let hidden = RatingButton.allCases.filter { !shown.contains($0) }
+        List {
+            Section {
+                ForEach(shown, id: \.self) { button in
+                    row(button, shown: true)
+                }
+                .onMove { settings.ratingButtons.move(fromOffsets: $0, toOffset: $1) }
+            } header: {
+                Text("Shown, top to bottom")
+            } footer: {
+                Text("Drag to reorder. On a rejected photo Reject is Unreject. With Reject hidden, a Star tap un-rejects and rates; the keyboard's 0–5 keys always work.")
+            }
+            if !hidden.isEmpty {
+                Section("Hidden") {
+                    ForEach(hidden, id: \.self) { button in
+                        row(button, shown: false)
+                    }
+                }
+            }
+            Section {
+                Button("Reset to Label · Star · Reject") { settings.ratingButtons = RatingButton.standard }
+                    .disabled(shown == RatingButton.standard)
+                    .accessibilityIdentifier("settings.ratingButtons.reset")
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Rating Buttons")
+    }
+
+    private func row(_ button: RatingButton, shown: Bool) -> some View {
+        Toggle(button.title, isOn: Binding(
+            get: { shown },
+            set: { app.settings.ratingButtons = RatingButton.setting(button, shown: $0, in: app.settings.ratingButtons) }))
+            .accessibilityIdentifier("settings.ratingButtons.\(button.rawValue)")
     }
 }
 

@@ -97,7 +97,9 @@ final class GridAndRawTests: XCTestCase {
         XCTAssertEqual(stepper.value as? String, "\(pinched.gridColumns ?? 0)")
         XCTAssertTrue(app.descendants(matching: .any)["settings.gridDefault"].label.contains("\(defaultCount)"))
         screenshot(app, "grid-settings")
-        app.buttons["settings.gridReset"].tap()
+        let reset = app.buttons["settings.gridReset"]
+        for _ in 0 ..< 6 where !(reset.exists && reset.isHittable) { app.collectionViews.firstMatch.swipeUp() }
+        reset.tap()
         _ = try waitFor(app, "reset to default") { $0.gridColumns == defaultCount }
         XCTAssertFalse(app.buttons["settings.gridReset"].isEnabled)
     }
@@ -128,6 +130,68 @@ final class GridAndRawTests: XCTestCase {
         XCTAssertTrue(visible.contains(id), "\(id) in view: \(visible)")
         XCTAssertFalse(visible.contains("grid.tile.DSC00001"), "not back at the top: \(visible)")
         XCTAssertEqual(tile.value as? String, "last viewed")
+    }
+
+    /// From the open Settings sheet to its Rating Buttons screen.
+    @MainActor
+    private func openRatingButtons(_ app: XCUIApplication, _ row: XCUIElement) {
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let form = app.collectionViews.firstMatch
+        for _ in 0 ..< 8 where !(row.exists && row.isHittable) { form.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Rating Buttons"].waitForExistence(timeout: 5))
+    }
+
+    /// The rating buttons setting: which show, top to bottom.
+    @MainActor
+    func testRatingButtonsFollowTheSetting() throws {
+        let app = XCUIApplication()
+        // Launch-only value (argument domain): Reject above Star, no Label.
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:3", "-ratingButtons", "reject,star"]
+        app.launch()
+        let tile = app.descendants(matching: .any)["grid.tile.DSC00001"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 20))
+        tile.tap()
+        let star = app.descendants(matching: .any)["rating.star"]
+        let reject = app.descendants(matching: .any)["rating.reject"]
+        XCTAssertTrue(star.waitForExistence(timeout: 10))
+        XCTAssertTrue(reject.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["rating.label"].exists, "Label hidden")
+        XCTAssertLessThan(reject.frame.midY, star.frame.midY, "Reject on top")
+        screenshot(app, "rating-buttons-reject-star")
+
+        // In Settings: show Label again; it comes back at the bottom.
+        app.buttons["viewer.details"].tap()
+        let settings = app.descendants(matching: .any)["viewer.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let buttons = app.descendants(matching: .any)["settings.ratingButtons"]
+        openRatingButtons(app, buttons)
+        let labelToggle = app.switches["settings.ratingButtons.label"]
+        XCTAssertTrue(labelToggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(labelToggle.value as? String, "0")
+        labelToggle.switches.firstMatch.tap()
+        let on = NSPredicate(format: "value == '1'")
+        expectation(for: on, evaluatedWith: labelToggle)
+        waitForExpectations(timeout: 5)
+        screenshot(app, "rating-buttons-settings")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["Done"].tap()
+        app.buttons["viewer.details"].tap()
+        let label = app.descendants(matching: .any)["rating.label"]
+        XCTAssertTrue(label.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(label.frame.midY, star.frame.midY, "Label back at the bottom")
+
+        // That change was saved: put the default back for the other tests.
+        app.buttons["viewer.details"].tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        openRatingButtons(app, buttons)
+        let reset = app.buttons["settings.ratingButtons.reset"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.tap()
+        expectation(for: NSPredicate(format: "isEnabled == false"), evaluatedWith: reset)
+        waitForExpectations(timeout: 5)
     }
 
     /// Share asks HIF, RAW or both, then opens the system share sheet.

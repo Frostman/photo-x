@@ -82,6 +82,15 @@ struct RawViewerTests {
         model.go(by: 1)
         model.zoomChanged(to: 1.2, autoRAW: true)
         #expect(model.variant == .standard)
+        // "100% is" changed while zoomed: the number jumps (0.5 → 1.5) with
+        // no gesture; that's a new start, not a crossing.
+        model.go(by: 1)
+        model.zoomChanged(to: 0.5, autoRAW: true, perPoint: true)
+        model.zoomChanged(to: 1.5, autoRAW: true, perPoint: false)
+        #expect(model.variant == .standard)
+        model.zoomChanged(to: 0.9, autoRAW: true, perPoint: false)
+        model.zoomChanged(to: 1.0, autoRAW: true, perPoint: false)
+        #expect(model.variant == .raw, "a real crossing afterwards still switches")
         try await settle(model)
     }
 }
