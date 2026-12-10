@@ -239,7 +239,10 @@ public enum Benchmark {
                 for size in [Optional(screenPixels), nil] {
                     let t = clock()
                     do {
-                        let image = try ImageDecoder.decode(data, maxPixelSize: size)
+                        let image = try ImageDecoder.decode(data, maxPixelSize: size,
+                                                            orientation: ImageLoader.fallbackOrientation(
+                                                                photo.photo, embeddedJPEGs: photo.embeddedJPEGs,
+                                                                photo.metadata?.displayOrientation ?? .up))
                         let ms = (clock() - t) * 1000
                         if size != nil {
                             screenDecode.append(ms)

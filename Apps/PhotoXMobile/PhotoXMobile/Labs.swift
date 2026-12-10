@@ -37,6 +37,10 @@ final class LabsModel {
     private(set) var running = false
     /// The last folder check: folder name and what it found.
     private(set) var lastCheck: (folderName: String, result: VolumeCheck)?
+    /// The last listing check's report (or why it failed); nil before one.
+    private(set) var lastListing: String?
+    private(set) var listingSuspicious = false
+    private(set) var checkingListing = false
     /// Folders read since launch (opened as a shoot or benchmarked): a later
     /// run there counts as a repeat, since some reads may come from memory.
     private var readThisLaunch: Set<String> = []
@@ -104,6 +108,28 @@ final class LabsModel {
         defer { if access { folder.stopAccessingSecurityScopedResource() } }
         let identity = try? LocalFileSystem().volumeIdentity(of: folder)
         lastCheck = (folder.lastPathComponent, history.checkVolume(folderName: folder.lastPathComponent, identity: identity))
+    }
+
+    /// Lists the folder several ways and compares (`ListingCheck`): counts
+    /// only, nothing read or written.
+    func checkListing(_ folder: URL, scoped: Bool) {
+        guard !checkingListing else { return }
+        checkingListing = true
+        lastListing = nil
+        Task {
+            let access = scoped && folder.startAccessingSecurityScopedResource()
+            let result = await Task.detached(priority: .userInitiated) { ListingCheck.run(folder) }.value
+            if access { folder.stopAccessingSecurityScopedResource() }
+            switch result {
+            case .success(let report):
+                lastListing = "“\(folder.lastPathComponent)”\n" + report.text
+                listingSuspicious = report.suspicious
+            case .failure(let error):
+                lastListing = "Couldn’t list “\(folder.lastPathComponent)”: \(String(cString: strerror(error.code)))."
+                listingSuspicious = true
+            }
+            checkingListing = false
+        }
     }
 
     func clear() {
@@ -213,7 +239,7 @@ struct LabsView: View {
                 Button("Run benchmark", systemImage: "speedometer") {
                     if let folder { labs.run(folder, scoped: shootFolder == nil, screenPixels: screenPixels) }
                 }
-                .disabled(folder == nil)
+                .disabled(folder == nil || labs.checkingListing)
                 .accessibilityIdentifier("labs.run")
             }
             Button("Check folder location", systemImage: "externaldrive.badge.checkmark") {
@@ -227,6 +253,25 @@ struct LabsView: View {
                     .foregroundStyle(check.result == .changed ? .orange : .secondary)
                     .accessibilityIdentifier("labs.checkResult")
             }
+            if labs.checkingListing {
+                HStack {
+                    ProgressView()
+                    Text("Listing the folder…")
+                }
+            } else {
+                Button("Check folder listing", systemImage: "list.bullet.rectangle") {
+                    if let folder { labs.checkListing(folder, scoped: shootFolder == nil) }
+                }
+                .disabled(folder == nil || labs.running)
+                .accessibilityIdentifier("labs.listing")
+            }
+            if let listing = labs.lastListing {
+                Text(listing)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(labs.listingSuspicious ? .orange : .secondary)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("labs.listingResult")
+            }
         } header: {
             Text("Read-only")
         } footer: {
@@ -235,7 +280,9 @@ struct LabsView: View {
                 times whole-file reads, then indexes up to \(Benchmark.compareCount) photos again with different \
                 numbers read at a time. Folder location: whether the card, drive or share looks the same as \
                 the last time a folder of this name was opened or checked (try it after replugging). \
-                Both only read; nothing is written on the card, drive or share.
+                Folder listing: lists the folder a few times and checks that every file shows up each time \
+                (photos shown as RAW only although their HIF/JPG is there); counts only, no photo names. \
+                All three only read; nothing is written on the card, drive or share.
                 """)
         }
     }

@@ -130,6 +130,15 @@ final class LabsTests: XCTestCase {
         XCTAssertTrue(check.waitForExistence(timeout: 5))
         XCTAssertTrue(check.label.contains("PhotoXFixture-labs"), check.label)
 
+        // The synthetic shoot: 30 ARW + JPG pairs, every file listed every time.
+        reveal(app, "labs.listing").tap()
+        let listing = element(app, "labs.listingResult")
+        XCTAssertTrue(listing.waitForExistence(timeout: 10))
+        // Read where it is: on a short screen the whole text can't sit clear of the bar.
+        let listed = listing.label
+        XCTAssertTrue(listed.contains("ARW without HIF/JPG: 0"), listed)
+        XCTAssertTrue(listed.contains("The listings agree."), listed)
+
         element(app, "labs.done").tap()
         XCTAssertTrue(element(app, "start.openFolder").waitForExistence(timeout: 5))
     }
