@@ -85,6 +85,15 @@ struct SettingsTests {
         #expect(ZoomableImage.scrollZoomScale(1, dy: -10_000, range: range) == 0.2)
     }
 
+    @Test func aDecodeOfAnotherShapeRelaysOut() {
+        #expect(ZoomableImage.sameAspect(CGSize(width: 9504, height: 6336), CGSize(width: 2048, height: 1365)),
+                "a downsampled decode of the same photo")
+        #expect(!ZoomableImage.sameAspect(CGSize(width: 9504, height: 6336), CGSize(width: 6336, height: 9504)), "turned")
+        #expect(!ZoomableImage.sameAspect(CGSize(width: 9504, height: 6336), CGSize(width: 2048, height: 1152)), "16:9 crop")
+        #expect(!ZoomableImage.sameAspect(CGSize(width: 9504, height: 6336), CGSize(width: 2048, height: 2048)), "1:1 crop")
+        #expect(!ZoomableImage.sameAspect(.zero, CGSize(width: 1, height: 1)), "nothing laid out yet")
+    }
+
     @Test func everyTextSizeHasAStableName() {
         for (size, stored) in TextSize.names {
             #expect(TextSize.size(named: stored) == size)

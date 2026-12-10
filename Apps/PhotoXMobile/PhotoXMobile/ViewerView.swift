@@ -745,6 +745,13 @@ struct ZoomableImage: UIViewRepresentable {
         pixelsAcross / ((perPoint ? 1 : screenScale) * max(viewWidth, 1))
     }
 
+    /// Whether two sizes have the same shape, within 1% (a downsampled decode
+    /// rounds its sides).
+    static func sameAspect(_ a: CGSize, _ b: CGSize) -> Bool {
+        guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return false }
+        return abs((a.width / a.height) / (b.width / b.height) - 1) < 0.01
+    }
+
     /// ⌘-scroll: scrolling up (content moving down, `dy` > 0) zooms in,
     /// e^(dy/250): about 2× per 175 points, kept within `range`.
     static func scrollZoomScale(_ current: CGFloat, dy: CGFloat, range: ClosedRange<CGFloat>) -> CGFloat {
@@ -859,13 +866,16 @@ struct ZoomableImage: UIViewRepresentable {
 
         func set(_ image: CGImage, in scroll: UIScrollView) {
             guard image !== shown else { return }
-            let first = shown == nil
+            let size = CGSize(width: image.width, height: image.height)
+            let relayout = shown == nil || !ZoomableImage.sameAspect(size, imageView.bounds.size)
             shown = image
             imageView.image = UIImage(cgImage: image)
-            if first {
-                // Laid out at the decoded size; a later full-size decode only
-                // swaps the pixels (same aspect), keeping zoom and position.
-                let size = CGSize(width: image.width, height: image.height)
+            if relayout {
+                // Laid out at the decoded size, back at fit. A later decode of
+                // the same shape (the full-size one) only swaps the pixels,
+                // keeping zoom and position; one of another shape (a cropped
+                // HIF/JPG and its RAW) starts over.
+                scroll.zoomScale = 1
                 imageView.frame = CGRect(origin: .zero, size: size)
                 scroll.contentSize = size
                 layout(scroll, resetZoom: true)
