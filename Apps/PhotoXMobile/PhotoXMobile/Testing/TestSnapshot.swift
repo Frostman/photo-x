@@ -17,6 +17,16 @@ struct TestSnapshot: Codable, Equatable {
     var rated: Int?
     var rejected: Int?
     var unrated: Int?
+    /// Photos the filter shows, and the filter's picked kinds and labels and
+    /// days (sorted, e.g. `5,label:red`), and whether its bar shows.
+    var shown: Int?
+    var filter: String?
+    var filterDays: String?
+    var filterBarOpen: Bool?
+    /// The viewer's place among shown photos (1-based; 0 before the first
+    /// when the photo isn't shown) and whether the photo is shown.
+    var viewerShownPosition: Int?
+    var viewerIsShown: Bool?
     var viewerStem: String?
     var viewerZoomPercent: Int?
     /// RAW on screen, and RAW asked for.
@@ -89,9 +99,15 @@ struct TestSnapshot: Codable, Equatable {
             screen = "shoot"
             folderName = shoot.folderName
             photoCount = shoot.index.photos.count
-            rated = shoot.rated
-            rejected = shoot.rejected
-            unrated = shoot.unrated
+            let stats = shoot.stats
+            rated = stats.rated
+            rejected = stats.rejected
+            unrated = stats.unrated
+            shown = shoot.shown.count
+            filter = (shoot.filter.kinds.map(\.description)
+                + shoot.filter.labels.map { "label:\($0?.rawValue ?? "none")" }).sorted().joined(separator: ",")
+            filterDays = shoot.filter.days.map { $0?.description ?? "none" }.sorted().joined(separator: ",")
+            filterBarOpen = model.filterBarOpen
             lastViewed = model.lastViewed
             if let place = model.gridPlace {
                 gridPlace = place.key
@@ -101,6 +117,9 @@ struct TestSnapshot: Codable, Equatable {
             unsaved = shoot.problems + shoot.statuses.values.count { if case .pending = $0 { return true }; return false }
             if let viewer = model.viewer {
                 viewerStem = viewer.current.photo.stem
+                let place = viewer.shownPlace
+                viewerShownPosition = place.position + (place.isShown ? 1 : 0)
+                viewerIsShown = place.isShown
                 viewerZoomPercent = viewer.zoom > 0 ? Int((viewer.zoom * 100).rounded()) : nil
                 viewerShowsRAW = viewer.showsRAW
                 viewerWantsRAW = viewer.variant == .raw

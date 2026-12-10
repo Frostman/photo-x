@@ -21,19 +21,32 @@ struct GridView: View {
     @State private var pinchAnchor: String?
     @State private var thumbnails = ThumbnailCache()
     @State private var showingSettings = false
+    /// The filter bar's date list (here, so it survives header relayouts).
+    @State private var showingDays = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         GeometryReader { geo in
             let place = model.gridPlace
             let columns = pinchColumns ?? place.map(model.gridColumns(for:)) ?? GridColumns.defaultCount(width: geo.size.width)
+            let photos = shoot.shownPhotos
             VStack(spacing: 0) {
-                header(compact: geo.size.width < 700)
+                header
+                if model.filterBarOpen {
+                    FilterBar(shoot: shoot, showingDays: $showingDays)
+                        .padding(.bottom, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                // Every photo's unsaved changes, shown by the filter or not.
                 UnsavedBanner().padding(.bottom, 6)
+                if photos.isEmpty && shoot.filter.isActive {
+                    NothingMatches()
+                }
                 ScrollViewReader { proxy in
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
-                        ForEach(shoot.index.photos) { photo in
-                            Tile(photo: photo, score: shoot.score(photo.id), image: thumbnails.image(for: photo),
+                        ForEach(photos) { photo in
+                            Tile(photo: photo, score: shoot.scores[photo.id] ?? photo.score, image: thumbnails.image(for: photo),
                                  isLastViewed: photo.id == model.lastViewed)
                                 .onTapGesture {
                                     let longSide = Int(max(geo.size.width, geo.size.height) * displayScale)
@@ -50,10 +63,26 @@ struct GridView: View {
                 .onAppear {
                     // Back from the viewer (the grid is built anew): the photo
                     // it showed last is in the middle, outlined.
-                    guard topID == nil, let id = model.lastViewed else { return }
+                    // If a rating took it out of the filter: the nearest shown one.
+                    guard topID == nil, let last = model.lastViewed, let id = shoot.nearestShown(to: last) else { return }
                     proxy.scrollTo(id, anchor: .center)
                     // Again once the lazy grid has laid out the rows around it.
                     DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+                }
+                .onChange(of: shoot.filter) { old, _ in
+                    // The top row's first photo stays at the top if it's still
+                    // shown, else the nearest shown one after it. (The grid's
+                    // top can be any photo of its top row.) Right after coming
+                    // back from the viewer the grid has no top yet: then the
+                    // photo shown last.
+                    guard let top = topID ?? model.lastViewed else { return }
+                    let before = shoot.photos(matching: old)
+                    let rowStart = before.firstIndex { $0.id == top }.map { before[$0 - $0 % columns].id } ?? top
+                    guard let keep = shoot.nearestShown(to: rowStart) else { return }
+                    // Through the grid's own position (exact after a big
+                    // change in the list, where scrollTo lands on estimates).
+                    topID = keep
+                    DispatchQueue.main.async { proxy.scrollTo(keep, anchor: .top) }
                 }
                 .onChange(of: columns) {
                     // The same photos stay in view as the tiles resize.
@@ -94,13 +123,15 @@ struct GridView: View {
     /// photo of its top row; with fewer columns the row's start is what
     /// keeps all of it in view).
     private func rowStart(of id: String?, columns: Int) -> String? {
-        guard let id, columns > 0, let i = shoot.index.photos.firstIndex(where: { $0.id == id }) else { return id }
-        return shoot.index.photos[i - i % columns].id
+        let photos = shoot.shownPhotos
+        guard let id, columns > 0, let i = photos.firstIndex(where: { $0.id == id }) else { return id }
+        return photos[i - i % columns].id
     }
 
-    @ViewBuilder private func header(compact: Bool) -> some View {
+    @ViewBuilder private var header: some View {
         let chip = LocationChip(folderName: shoot.folderName, location: shoot.location)
         let close = HStack(spacing: 8) {
+            FilterButton(shoot: shoot)
             Button("Settings", systemImage: "gearshape") { showingSettings = true }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.glass)
@@ -110,12 +141,34 @@ struct GridView: View {
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("shoot.close")
         }
+        // Counted once per render; the layouts below may try several.
+        let counts = shoot.stats
+        // The shown count goes under the stats when a row is too narrow.
+        let stats = ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                ShootStats(photos: shoot.index.photos.count, stats: counts)
+                if shoot.filter.isActive { ShownCount(shoot: shoot) }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                ShootStats(photos: shoot.index.photos.count, stats: counts)
+                if shoot.filter.isActive { ShownCount(shoot: shoot) }
+            }
+        }
         VStack(alignment: .leading, spacing: 8) {
-            if compact {
-                HStack { chip; Spacer(); close }
-                ShootStats(shoot: shoot)
+            if typeSize.isAccessibilitySize {
+                // Large text: the buttons get their own row.
+                chip
+                HStack { Spacer(); close }
+                stats
             } else {
-                HStack(spacing: 16) { chip; ShootStats(shoot: shoot); Spacer(); close }
+                // One row when it fits, else the stats under the chip.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { chip; stats; Spacer(minLength: 0); close }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack { chip; Spacer(); close }
+                        stats
+                    }
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -123,19 +176,47 @@ struct GridView: View {
     }
 }
 
-/// The same counts as the Mac's status bar.
-struct ShootStats: View {
-    var shoot: AppModel.Shoot
+/// The filter hides every photo.
+struct NothingMatches: View {
+    @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 14) {
-            Text("\(shoot.index.photos.count.formatted()) photos").fontWeight(.semibold)
-            Label("\(shoot.rated.formatted()) rated", systemImage: "star.fill").labelStyle(StatLabel(tint: .yellow))
-            Label("\(shoot.rejected.formatted()) rejected", systemImage: "xmark").labelStyle(StatLabel(tint: .red))
-            Text("\(shoot.unrated.formatted()) unrated").foregroundStyle(.secondary)
+        VStack(spacing: 12) {
+            Text("No photos match these filters").font(.headline)
+            Button("Reset") { model.filter = .none }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("grid.empty.reset")
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 60)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("grid.empty")
+    }
+}
+
+/// The same counts as the Mac's status bar, with icons: ★ rated,
+/// ✕ rejected, ○ unrated (as on the filter bar).
+struct ShootStats: View {
+    var photos: Int
+    var stats: AppModel.Shoot.Stats
+
+    var body: some View {
+        let c = stats
+        let total = Text(photos == 1 ? "1 photo" : "\(photos.formatted()) photos").fontWeight(.semibold)
+        let icons = HStack(spacing: 14) {
+            Label(c.rated.formatted(), systemImage: "star.fill").labelStyle(StatLabel(tint: .yellow))
+            Label(c.rejected.formatted(), systemImage: "xmark").labelStyle(StatLabel(tint: .red))
+            Label(c.unrated.formatted(), systemImage: "circle").labelStyle(StatLabel(tint: .secondary))
+        }
+        // One line, or two when even that doesn't fit (large text).
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) { total; icons }
+            VStack(alignment: .leading, spacing: 4) { total; icons }
+        }
+        .lineLimit(1)
         .font(.footnote.monospacedDigit())
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(photos == 1 ? "1 photo" : "\(photos) photos"), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated")
         .accessibilityIdentifier("shoot.stats")
     }
 
@@ -164,9 +245,14 @@ struct Tile: View {
                     Image(systemName: "photo").foregroundStyle(.tertiary)
                 }
             }
-            .opacity(score.isRejected ? 0.4 : 1)
             .overlay(alignment: .bottomLeading) {
-                if score.rating.stars > 0 {
+                if score.isRejected {
+                    // Where the stars go (a rejected photo has none).
+                    Image(systemName: "xmark")
+                        .font(.caption2.bold()).foregroundStyle(.red)
+                        .shadow(color: .black, radius: 2)
+                        .padding(4)
+                } else if score.rating.stars > 0 {
                     Text(String(repeating: "★", count: score.rating.stars))
                         .font(.caption2).foregroundStyle(.yellow)
                         .shadow(color: .black, radius: 2)
@@ -178,11 +264,6 @@ struct Tile: View {
                     Circle().fill(Self.color(label)).frame(width: 10, height: 10)
                         .overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 1))
                         .padding(5)
-                }
-            }
-            .overlay {
-                if score.isRejected {
-                    Image(systemName: "xmark").font(.title2.bold()).foregroundStyle(.red)
                 }
             }
             .overlay(alignment: .topLeading) {

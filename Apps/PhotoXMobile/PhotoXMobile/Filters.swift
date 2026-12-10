@@ -1,0 +1,270 @@
+import PhotoXModel
+import PhotoXSidecar
+import SwiftUI
+
+/// The grid header's filter button (the Photos app's icon): shows or
+/// hides the filter bar. Blue while any filter is on, bar open or not.
+struct FilterButton: View {
+    @Environment(AppModel.self) private var model
+    var shoot: AppModel.Shoot
+
+    var body: some View {
+        let active = shoot.filter.isActive
+        // Nothing is anchored on this button, so swapping styles is safe.
+        Group {
+            if active {
+                button.buttonStyle(.glassProminent)
+            } else {
+                button.buttonStyle(.glass)
+            }
+        }
+        .accessibilityIdentifier("grid.filter")
+        .accessibilityValue("\(active ? "on" : "off"), bar \(model.filterBarOpen ? "open" : "closed")")
+    }
+
+    private var button: some View {
+        Button("Filter", systemImage: "line.3.horizontal.decrease") {
+            withAnimation(.snappy(duration: 0.25)) { model.filterBarOpen.toggle() }
+        }
+        .labelStyle(.iconOnly)
+    }
+}
+
+/// The row under the stats: date picker, ✕ rejected, ○ no rating, 1★–5★,
+/// the five labels, Reset. A lit button means "show these"; lit buttons in
+/// one group add up, groups narrow each other down.
+struct FilterBar: View {
+    @Environment(AppModel.self) private var model
+    var shoot: AppModel.Shoot
+    @Binding var showingDays: Bool
+    /// The grid's own (a popover's content always reads compact).
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let filter = shoot.filter
+        let counts = shoot.filterCounts
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                DaysChip(shoot: shoot, isPresented: $showingDays)
+                divider
+                kindChip(.rejected, counts) {
+                    Image(systemName: "xmark").foregroundStyle(filter.kinds.contains(.rejected) ? .white : .red)
+                }
+                kindChip(.unrated, counts) { Image(systemName: "circle") }
+                ForEach(1 ... 5, id: \.self) { n in
+                    kindChip(.stars(n), counts) {
+                        HStack(spacing: 2) {
+                            Image(systemName: "star.fill")
+                                .foregroundStyle(filter.kinds.contains(.stars(n)) ? .white : .yellow)
+                                .imageScale(.small)
+                            Text("\(n)")
+                        }
+                    }
+                }
+                divider
+                ForEach(ColorLabel.allCases, id: \.self) { label in
+                    let on = filter.labels.contains(label)
+                    Button { model.filter.toggle(label: label) } label: {
+                        // Ringed when lit, so Blue shows on the blue fill.
+                        Circle().fill(Tile.color(label)).frame(width: 14, height: 14)
+                            .overlay { if on { Circle().stroke(.white, lineWidth: 2) } }
+                    }
+                    .buttonStyle(FilterChipStyle(isOn: on, square: true))
+                    .accessibilityLabel(SidecarFields.labelName(label))
+                    .accessibilityValue(Self.photosText(counts.labels[label] ?? 0))
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityIdentifier("filter.label.\(label.rawValue)")
+                }
+                divider
+                Button("Reset") { model.filter = .none }
+                    .buttonStyle(.borderless)
+                    .disabled(!filter.isActive)
+                    .accessibilityIdentifier("filter.reset")
+            }
+            .font(.subheadline.monospacedDigit())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 2)
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("filter.bar")
+        // The days list hangs off a stand-in over the date button, outside
+        // the sideways scroll view (a popover anchored inside it doesn't
+        // open on iPad); it follows the button as the bar scrolls.
+        .overlayPreferenceValue(DaysAnchorKey.self) { anchor in
+            GeometryReader { geo in
+                let r = anchor.map { geo[$0] } ?? .zero
+                Color.clear
+                    .frame(width: max(r.width, 1), height: max(r.height, 1))
+                    .offset(x: r.minX, y: r.minY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .popover(isPresented: $showingDays, arrowEdge: .top) {
+                        DaysList(inPopover: sizeClass == .regular)
+                            .presentationDetents([.medium, .large])
+                            .presentationDragIndicator(.visible)
+                            .appTextSize()
+                    }
+            }
+        }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(.separator).frame(width: 1, height: 18)
+    }
+
+    private func kindChip<Label: View>(_ kind: ScoreKind, _ counts: FilterCounts,
+                                       @ViewBuilder label: () -> Label) -> some View {
+        let on = shoot.filter.kinds.contains(kind)
+        return Button { model.filter.toggle(kind) } label: { label() }
+            .buttonStyle(FilterChipStyle(isOn: on, square: kind == .rejected || kind == .unrated))
+            .accessibilityLabel(Self.kindName(kind))
+            .accessibilityValue(Self.photosText(counts.kinds[kind] ?? 0))
+            .accessibilityAddTraits(on ? .isSelected : [])
+            .accessibilityIdentifier("filter.kind.\(kind)")
+    }
+
+    static func photosText(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n) photos" }
+
+    static func kindName(_ kind: ScoreKind) -> String {
+        switch kind {
+        case .stars(let n): n == 1 ? "1 star" : "\(n) stars"
+        case .rejected: "Rejected"
+        case .unrated: "No rating"
+        }
+    }
+}
+
+/// A filter bar button: a capsule, filled with the tint when lit.
+struct FilterChipStyle: ButtonStyle {
+    var isOn: Bool
+    /// Icon only: as wide as it's tall.
+    var square = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isOn ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .padding(.horizontal, square ? 0 : 11)
+            .frame(minWidth: 40, minHeight: 40)
+            .background(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary), in: .capsule)
+            .opacity(configuration.isPressed ? 0.7 : isEnabled ? 1 : 0.4)
+            .contentShape(.capsule)
+    }
+}
+
+/// The bar's first button: opens the list of the shoot's days; shows
+/// "(2)" with two picked. Disabled on a one-day shoot.
+struct DaysChip: View {
+    var shoot: AppModel.Shoot
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        let picked = shoot.filter.days.count
+        Button { isPresented = true } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "calendar")
+                if picked > 0 { Text("(\(picked))") }
+            }
+        }
+        .buttonStyle(FilterChipStyle(isOn: picked > 0, square: picked == 0))
+        .disabled(shoot.shootDays.count < 2)
+        .anchorPreference(key: DaysAnchorKey.self, value: .bounds) { $0 }
+        .accessibilityLabel("Days")
+        .accessibilityAddTraits(picked > 0 ? .isSelected : [])
+        .accessibilityValue(picked == 0 ? "all days" : picked == 1 ? "1 day" : "\(picked) days")
+        .accessibilityIdentifier("filter.days")
+    }
+}
+
+/// Where the date button is, for the days list's popover.
+struct DaysAnchorKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+/// Every day of the shoot with its photos that pass the other filters;
+/// pick any number. "All Days" clears the picks.
+struct DaysList: View {
+    @Environment(AppModel.self) private var model
+    /// Shown as a popover (sized here), not a sheet (fills itself).
+    var inPopover: Bool
+
+    var body: some View {
+        if case .shoot(let shoot) = model.screen {
+            let counts = shoot.filterCounts
+            let picked = shoot.filter.days
+            let list = List {
+                Section {
+                    row(title: "All Days", count: counts.days.values.reduce(0, +), on: picked.isEmpty) {
+                        model.filter.days = []
+                    }
+                    .accessibilityIdentifier("days.all")
+                }
+                Section {
+                    ForEach(Self.sorted(shoot.shootDays), id: \.self) { day in
+                        row(title: Self.title(day), count: counts.days[day] ?? 0, on: picked.contains(day)) {
+                            model.filter.toggle(day: day)
+                        }
+                        .accessibilityIdentifier("days.\(day?.description ?? "none")")
+                    }
+                }
+            }
+            if inPopover {
+                list.frame(minWidth: 300, idealWidth: 320, minHeight: 360)
+            } else {
+                list
+            }
+        }
+    }
+
+    private func row(title: String, count: Int, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
+                    .opacity(on ? 1 : 0)
+                    .accessibilityHidden(true)
+                Text(title)
+                Spacer()
+                Text(count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .contentShape(.rect)
+        }
+        .foregroundStyle(.primary)
+        .accessibilityValue("\(on ? "picked" : "not picked"), \(count)")
+    }
+
+    /// Oldest first, "No date" last.
+    static func sorted(_ days: Set<ShotDay?>) -> [ShotDay?] {
+        days.compactMap(\.self).sorted() + (days.contains(nil) ? [nil] : [])
+    }
+
+    /// `Sat 5 Dec 2026` in the device's language; nil: "No date".
+    static func title(_ day: ShotDay?) -> String {
+        guard let day else { return "No date" }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        guard let date = calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12)) else {
+            return day.description
+        }
+        var style = Date.FormatStyle(date: .omitted, time: .omitted, calendar: calendar, timeZone: .gmt)
+        style = style.weekday(.abbreviated).day().month(.abbreviated).year()
+        return date.formatted(style)
+    }
+}
+
+/// "340 shown" after the stats while a filter is on; opens the bar.
+struct ShownCount: View {
+    @Environment(AppModel.self) private var model
+    var shoot: AppModel.Shoot
+
+    var body: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.25)) { model.filterBarOpen = true }
+        } label: {
+            Text("\(shoot.shown.count.formatted()) shown")
+                .font(.footnote.monospacedDigit().weight(.semibold))
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("shoot.shown")
+    }
+}

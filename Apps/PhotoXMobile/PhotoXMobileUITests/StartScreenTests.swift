@@ -137,7 +137,7 @@ final class StartScreenTests: XCTestCase {
         // Shutter · aperture · ISO, in the camera's format (no real values in the repo).
         let exposure = app.staticTexts["viewer.exposure"].label
         XCTAssertNotNil(exposure.range(of: #"^1/\d+ · f/[\d.]+ · ISO \d+$"#, options: .regularExpression), exposure)
-        let position = app.staticTexts["viewer.position"].label
+        let position = app.descendants(matching: .any)["viewer.position"].label
         let image = app.descendants(matching: .any)["viewer.image"]
         XCTAssertTrue(image.waitForExistence(timeout: 10))
         let opened = try snapshot(app)
@@ -147,7 +147,7 @@ final class StartScreenTests: XCTestCase {
 
         image.swipeLeft()
         let moved = NSPredicate(format: "label != %@", position)
-        expectation(for: moved, evaluatedWith: app.staticTexts["viewer.position"])
+        expectation(for: moved, evaluatedWith: app.descendants(matching: .any)["viewer.position"])
         waitForExpectations(timeout: 5)
         let stem = try XCTUnwrap(try snapshot(app).viewerStem)
         XCTAssertNotEqual(stem, "DSC04176")

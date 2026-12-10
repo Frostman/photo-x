@@ -1,7 +1,9 @@
 #if DEBUG
 import Foundation
+import ImageIO
 import PhotoXFiles
 import PhotoXModel
+import UniformTypeIdentifiers
 
 /// Launch arguments for UI tests (Debug builds only; Release and TestFlight
 /// builds don't contain this file's code).
@@ -18,6 +20,15 @@ import PhotoXModel
 /// - `-PhotoXSlowReads <ms>`: every file read waits that long first, so UI
 ///   tests can see and cancel the indexing screen.
 /// - `-PhotoXResetGrid YES`: forget every saved grid column count first.
+/// - `-PhotoXFixtureDated YES`: synthetic photos are small JPGs (no ARW)
+///   taken on 2026-12-05 (first half) and 2026-12-06; the last has no date.
+/// - `-PhotoXFixtureScores mixed`: synthetic photo i gets, by i % 6:
+///   5★, rejected, nothing, 3★ + Red, nothing, 1★ + Green.
+/// - `-PhotoXFilter <picks>`: the shoot opens showing only these, e.g.
+///   `5,4,label:red` (kinds: 1…5, rejected, unrated; labels: red …
+///   purple, none).
+/// - `-PhotoXFilterDays <days>`: and only these days, e.g. `2026-12-05,none`.
+/// - `-PhotoXFilterBar YES`: the filter bar starts open.
 enum TestLaunch {
     enum Fixture: Equatable {
         case synthetic(count: Int)
@@ -31,6 +42,11 @@ enum TestLaunch {
         var labsFolder: Fixture?
         var fixtureSidecars = 0
         var resetGrid = false
+        var dated = false
+        var mixedScores = false
+        var filter = PhotoFilter.none
+        var filterDays: [String] = []
+        var filterBar = false
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -51,12 +67,35 @@ enum TestLaunch {
                 options.resetGrid = value == "YES" || value == "1" || value == "true"
             case "-PhotoXLabsFolder":
                 options.labsFolder = value.flatMap(fixture)
+            case "-PhotoXFixtureDated":
+                options.dated = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXFixtureScores":
+                options.mixedScores = value == "mixed"
+            case "-PhotoXFilter":
+                for item in (value ?? "").split(separator: ",") { pick(String(item), in: &options.filter) }
+            case "-PhotoXFilterBar":
+                options.filterBar = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXFilterDays":
+                options.filterDays = (value ?? "").split(separator: ",").map(String.init)
             default:
                 break
             }
             i = arguments.index(after: i)
         }
         return options
+    }
+
+    private static func pick(_ item: String, in filter: inout PhotoFilter) {
+        if item.hasPrefix("label:") {
+            let name = item.dropFirst("label:".count)
+            if name == "none" {
+                filter.labels.insert(nil)
+            } else if let label = ColorLabel(rawValue: String(name)) {
+                filter.labels.insert(label)
+            }
+        } else if let kind = ScoreKind.all.first(where: { $0.description == item }) {
+            filter.kinds.insert(kind)
+        }
     }
 
     private static func fixture(_ value: String) -> Fixture? {
@@ -99,7 +138,8 @@ enum TestLaunch {
         switch fixture {
         case .synthetic(let count):
             do {
-                await model.open(try makeSyntheticFolder(count: count, sidecars: current.fixtureSidecars))
+                await model.open(try makeSyntheticFolder(count: count, sidecars: current.fixtureSidecars,
+                                                         dated: current.dated, mixedScores: current.mixedScores))
             } catch {
                 assertionFailure("fixture: \(error)")
             }
@@ -109,35 +149,88 @@ enum TestLaunch {
             model.readOnlyFolders.insert(url.standardizedFileURL.path)
             await model.open(url)
         }
+        guard case .shoot(let shoot) = model.screen else { return }
+        var filter = current.filter
+        filter.days = Set(shoot.shootDays.filter { day in current.filterDays.contains(day?.description ?? "none") })
+        model.filter = filter
+        model.filterBarOpen = current.filterBar
     }
 
     /// `DSC00001.ARW` + `DSC00001.HIF` … in a fresh folder `folderName` under
     /// the app's own temp directory. Nothing outside the app container is
     /// written. Unit tests pass their own name so parallel tests don't share
     /// a folder.
+    /// `dated`: small JPGs with a capture date instead (see `-PhotoXFixtureDated`).
+    /// `mixedScores`: sidecars by i % 6 (see `-PhotoXFixtureScores`).
     static func makeSyntheticFolder(count: Int, folderName: String = "PhotoXFixture-synthetic",
-                                    sidecars: Int = 0) throws -> URL {
+                                    sidecars: Int = 0, dated: Bool = false, mixedScores: Bool = false) throws -> URL {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(folderName, isDirectory: true)
         try? fm.removeItem(at: dir)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         for i in stride(from: 1, through: count, by: 1) {
             let stem = String(format: "DSC%05d", i)
-            for ext in ["ARW", "HIF"] {
-                fm.createFile(atPath: dir.appendingPathComponent("\(stem).\(ext)").path, contents: Data())
+            if dated {
+                let day = i <= count / 2 ? "2026:12:05" : "2026:12:06"
+                let time = String(format: "%02d:%02d:%02d", 10 + i / 3600, (i / 60) % 60, i % 60)
+                let data = i == count ? Data() : datedJPEG("\(day) \(time)")
+                fm.createFile(atPath: dir.appendingPathComponent("\(stem).JPG").path, contents: data)
+            } else {
+                for ext in ["ARW", "HIF"] {
+                    fm.createFile(atPath: dir.appendingPathComponent("\(stem).\(ext)").path, contents: Data())
+                }
             }
-            if i <= sidecars {
-                fm.createFile(atPath: dir.appendingPathComponent("\(stem).xmp").path, contents: Data(sidecarText.utf8))
+            let rating: (String, String?)? = mixedScores ? mixedScore(i) : i <= sidecars ? ("2", nil) : nil
+            if let (value, label) = rating {
+                fm.createFile(atPath: dir.appendingPathComponent("\(stem).xmp").path,
+                              contents: Data(sidecarText(rating: value, label: label).utf8))
             }
         }
         return dir
     }
+
+    /// 5★, rejected, nothing, 3★ + Red, nothing, 1★ + Green, by i % 6.
+    private static func mixedScore(_ i: Int) -> (String, String?)? {
+        switch i % 6 {
+        case 1: ("5", nil)
+        case 2: ("-1", nil)
+        case 4: ("3", "Red")
+        case 0: ("1", "Green")
+        default: nil
+        }
+    }
+
+    /// A 48×32 grey JPG whose EXIF says it was taken at `dateTime`
+    /// (`yyyy:MM:dd HH:mm:ss`).
+    static func datedJPEG(_ dateTime: String) -> Data {
+        let width = 48, height = 32
+        let pixels = [UInt8](repeating: 128, count: width * height)
+        let out = NSMutableData()
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return Data()
+        }
+        let properties: [CFString: Any] = [
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: dateTime],
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "SONY", kCGImagePropertyTIFFModel: "ILCE-1M2"],
+        ]
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return Data() }
+        return out as Data
+    }
 }
-/// A minimal sidecar: 2★.
-private let sidecarText = """
-    <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\
-    <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="2"/></rdf:RDF></x:xmpmeta>
-    """
+
+/// A minimal sidecar with `xmp:Rating` and, if given, `xmp:Label`.
+private func sidecarText(rating: String, label: String?) -> String {
+    let labelAttribute = label.map { " xmp:Label=\"\($0)\"" } ?? ""
+    return """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\
+        <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="\(rating)"\(labelAttribute)/></rdf:RDF></x:xmpmeta>
+        """
+}
 
 /// `LocalFileSystem` with a delay before every read.
 struct SlowFileSystem: FileSystem {

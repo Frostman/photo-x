@@ -30,7 +30,16 @@ final class AppModel {
         /// The volume writes must land on; nil: this location can't be written.
         var volume: VolumeIdentity?
         /// Scores as shown, by photo ID: from indexing, then each change.
-        var scores: [String: Score] = [:]
+        var scores: [String: Score] = [:] { didSet { updateShown() } }
+        /// What the grid and the viewer show (reset when the shoot closes).
+        var filter = PhotoFilter.none { didSet { if filter != oldValue { updateShown() } } }
+        /// Each photo's day, in `index.photos` order.
+        let days: [ShotDay?]
+        /// Every day the shoot covers (nil: photos without a date).
+        let shootDays: Set<ShotDay?>
+        /// Positions in `index.photos` of the photos the filter shows, in
+        /// order. Rebuilt in one pass when a score or the filter changes.
+        private(set) var shown: [Int]
         /// Write status of photos with unsaved changes.
         var statuses: [String: SidecarWriteQueue.Status] = [:]
         /// Each unsettled photo's changes not yet on disk.
@@ -43,15 +52,85 @@ final class AppModel {
         /// that can't be read.
         var waitingForUnreadable: [PendingScore] = []
 
+        init(folder: URL, folderName: String, location: FolderLocation, index: ShootIndex, volume: VolumeIdentity?) {
+            self.folder = folder
+            self.folderName = folderName
+            self.location = location
+            self.index = index
+            self.volume = volume
+            days = index.photos.map { ShotDay($0.metadata?.captureTime) }
+            shootDays = Set(days)
+            shown = Array(index.photos.indices)
+        }
+
+        /// The score shown for the photo at `position` in `index.photos`.
+        func score(at position: Int) -> Score {
+            let photo = index.photos[position]
+            return scores[photo.id] ?? photo.score
+        }
+
+        private mutating func updateShown() {
+            guard filter.isActive else {
+                if shown.count != index.photos.count { shown = Array(index.photos.indices) }
+                return
+            }
+            let filter = filter
+            shown = index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0]) }
+        }
+
+        /// Photos `filter` would show, in order (one pass).
+        func photos(matching filter: PhotoFilter) -> [IndexedPhoto] {
+            guard filter.isActive else { return index.photos }
+            return index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0]) }.map { index.photos[$0] }
+        }
+
+        /// Photos the filter shows, in order.
+        var shownPhotos: [IndexedPhoto] { filter.isActive ? shown.map { index.photos[$0] } : index.photos }
+
+        /// The filter lists' counts.
+        var filterCounts: FilterCounts {
+            FilterCounts(index.photos.indices.lazy.map { (score: score(at: $0), day: days[$0]) }, filter: filter)
+        }
+
+        /// The photo to keep in view for `id` when it may be hidden: itself
+        /// if shown, else the nearest shown photo after it, else before it.
+        func nearestShown(to id: String) -> String? {
+            guard let position = index.photos.firstIndex(where: { $0.id == id }) else { return shown.first.map { index.photos[$0].id } }
+            let i = Self.insertionPoint(of: position, in: shown)
+            if i < shown.count { return index.photos[shown[i]].id }
+            return shown.last.map { index.photos[$0].id }
+        }
+
+        /// Where `position` is, or would go, in the sorted `list`.
+        static func insertionPoint(of position: Int, in list: [Int]) -> Int {
+            var low = 0, high = list.count
+            while low < high {
+                let mid = (low + high) / 2
+                if list[mid] < position { low = mid + 1 } else { high = mid }
+            }
+            return low
+        }
+
         func score(_ id: String) -> Score {
             scores[id] ?? index.photos.first { $0.id == id }?.score ?? .none
         }
 
         /// Counts as shown: from indexing, with every change since.
-        var liveScores: [Score] { index.photos.map { scores[$0.id] ?? $0.score } }
-        var rated: Int { liveScores.count { $0.rating != .unrated } }
-        var rejected: Int { liveScores.count { $0.isRejected } }
-        var unrated: Int { liveScores.count { $0.isUnrated } }
+        var rated: Int { stats.rated }
+        var rejected: Int { stats.rejected }
+        var unrated: Int { stats.unrated }
+
+        typealias Stats = (rated: Int, rejected: Int, unrated: Int)
+
+        /// The header's counts, in one pass.
+        var stats: Stats {
+            var c: Stats = (0, 0, 0)
+            for i in index.photos.indices {
+                let s = score(at: i)
+                if s.isRejected { c.rejected += 1 } else if s.rating == .unrated { c.unrated += 1 } else { c.rated += 1 }
+            }
+            return c
+        }
 
         /// Photos whose changes aren't on disk and need attention.
         var problems: Int {
@@ -177,6 +256,10 @@ final class AppModel {
     /// its shoot. Returns when indexing ends, is cancelled or is replaced.
     func open(_ url: URL) async {
         stop()
+        // A viewer never outlives its shoot (it reads the open shoot's filter).
+        viewer?.close()
+        viewer = nil
+        filterBarOpen = false
         generation += 1
         let mine = generation
         if url.startAccessingSecurityScopedResource() { accessed = url }
@@ -232,7 +315,30 @@ final class AppModel {
         guard case .shoot(let shoot) = screen else { return }
         lastViewed = id
         viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, startAt: id, fs: fileSystem,
-                             screenPixels: screenPixels)
+                             screenPixels: screenPixels, shown: { [weak self] in self?.shownPositions })
+    }
+
+    /// The grid's filter bar is showing (closed again with each new shoot).
+    var filterBarOpen = false
+
+    /// The open shoot's filter.
+    var filter: PhotoFilter {
+        get {
+            guard case .shoot(let shoot) = screen else { return .none }
+            return shoot.filter
+        }
+        set {
+            guard case .shoot(var shoot) = screen, shoot.filter != newValue else { return }
+            shoot.filter = newValue
+            screen = .shoot(shoot)
+        }
+    }
+
+    /// Positions in the shoot of the photos the filter shows (all of them
+    /// when no shoot is open).
+    var shownPositions: [Int]? {
+        guard case .shoot(let shoot) = screen else { return nil }
+        return shoot.shown
     }
 
     /// Back to the grid, outlining the photo shown last.

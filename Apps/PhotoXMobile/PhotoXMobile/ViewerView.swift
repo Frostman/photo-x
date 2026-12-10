@@ -66,9 +66,16 @@ final class ViewerModel {
     /// Set when the viewer closes: nothing more is loaded.
     private var closed = false
 
-    init(folder: URL, photos: [IndexedPhoto], startAt id: String, fs: any FileSystem, screenPixels: Int) {
+    /// Positions in `photos` of the photos the grid's filter shows, read
+    /// live (nil: all of them). Navigation goes only to these; the photo on
+    /// screen stays even when it stops matching.
+    private let shownProvider: @MainActor () -> [Int]?
+
+    init(folder: URL, photos: [IndexedPhoto], startAt id: String, fs: any FileSystem, screenPixels: Int,
+         shown: @escaping @MainActor () -> [Int]? = { nil }) {
         self.folder = folder
         self.photos = photos
+        shownProvider = shown
         self.fs = fs
         self.screenPixels = screenPixels
         byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -111,18 +118,55 @@ final class ViewerModel {
         }
     }
 
+    /// Positions of the shown photos, in order.
+    var shownPositions: [Int] { shownProvider() ?? Array(photos.indices) }
+
+    /// The current photo among the shown ones: its 0-based place (where it
+    /// would be when it isn't shown), how many are shown, and whether it is.
+    var shownPlace: (position: Int, count: Int, isShown: Bool) {
+        let list = shownPositions
+        let i = AppModel.Shoot.insertionPoint(of: index, in: list)
+        return (i, list.count, i < list.count && list[i] == index)
+    }
+
+    /// The photo `step` shown photos away (as far as there are, like the
+    /// Mac's ⌥ arrows), or nil when there's none that way.
+    func target(by step: Int) -> Int? {
+        guard step != 0 else { return nil }
+        let list = shownPositions
+        guard !list.isEmpty else { return nil }
+        let i = AppModel.Shoot.insertionPoint(of: index, in: list)
+        let exact = i < list.count && list[i] == index
+        let t = min(max(step > 0 ? (exact ? i : i - 1) + step : i + step, 0), list.count - 1)
+        let next = list[t]
+        guard step > 0 ? next > index : next < index else { return nil }
+        return next
+    }
+
+    func canGo(by step: Int) -> Bool { target(by: step) != nil }
+
+    /// Home / End would move: the first or last shown photo isn't this one.
+    var canGoFirst: Bool { shownPositions.first.map { $0 != index } ?? false }
+    var canGoLast: Bool { shownPositions.last.map { $0 != index } ?? false }
+
+    /// `step` shown photos on (negative: back).
     func go(by step: Int) {
-        let next = index + step
-        guard photos.indices.contains(next) else { return }
+        guard let next = target(by: step) else { return }
         index = next
         show()
     }
 
-    /// Moves to `target`, kept within the shoot.
+    /// To the `n`th shown photo (0-based, kept in range): first, last, ⌘J.
+    func go(toShown n: Int) {
+        let list = shownPositions
+        guard !list.isEmpty else { return }
+        go(to: list[min(max(n, 0), list.count - 1)])
+    }
+
+    /// To the photo at `target` in the shoot.
     func go(to target: Int) {
-        let next = min(max(target, 0), photos.count - 1)
-        guard next != index, photos.indices.contains(next) else { return }
-        index = next
+        guard target != index, photos.indices.contains(target) else { return }
+        index = target
         show()
     }
 
@@ -132,10 +176,13 @@ final class ViewerModel {
     /// The nearest photo forward (`forward`) or back that `isUnrated`
     /// accepts, or nil.
     func unrated(forward: Bool, _ isUnrated: (IndexedPhoto) -> Bool) -> Int? {
+        let list = shownPositions
+        let i = AppModel.Shoot.insertionPoint(of: index, in: list)
         if forward {
-            return photos.indices[(index + 1)...].first { isUnrated(photos[$0]) }
+            let from = i < list.count && list[i] == index ? i + 1 : i
+            return list[from...].first { isUnrated(photos[$0]) }
         }
-        return photos.indices[..<index].last { isUnrated(photos[$0]) }
+        return list[..<i].last { isUnrated(photos[$0]) }
     }
 
     /// The viewer closed: loads under way finish, nothing new starts.
@@ -243,7 +290,7 @@ final class ViewerModel {
             next.append(screen)
             if wantsFull { next.append(Key(photoID: id, fullSize: true)) }
         }
-        for n in [index + 1, index - 1] where photos.indices.contains(n) {
+        for n in [target(by: 1), target(by: -1)].compactMap(\.self) {
             next.append(Key(photoID: photos[n].id, fullSize: false))
         }
         wanted = next
@@ -383,11 +430,11 @@ struct ViewerView: View {
         .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
         .sheet(isPresented: $showingHelp) { KeyboardHelp().appTextSize() }
         .alert("Go to photo", isPresented: $jumping) {
-            TextField("1–\(model.photos.count)", text: $jumpText)
+            TextField("1–\(model.shownPlace.count)", text: $jumpText)
                 .keyboardType(.numbersAndPunctuation)
                 .accessibilityIdentifier("jump.field")
             Button("Go") {
-                if let n = Int(jumpText.trimmingCharacters(in: .whitespaces)) { model.go(to: n - 1) }
+                if let n = Int(jumpText.trimmingCharacters(in: .whitespaces)) { model.go(toShown: max(n, 1) - 1) }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -437,9 +484,9 @@ struct ViewerView: View {
         guard isEnabled(command) else { return }
         switch command {
         case .score(let action): score(action)
-        case .step(let n): abs(n) == 1 ? model.go(by: n) : model.go(to: model.index + n)
-        case .first: model.go(to: 0)
-        case .last: model.go(to: model.photos.count - 1)
+        case .step(let n): model.go(by: n)
+        case .first: model.go(toShown: 0)
+        case .last: model.go(toShown: .max)
         case .previousUnrated, .nextUnrated:
             if let i = model.unrated(forward: command == .nextUnrated, { app.score(of: $0).isUnrated }) {
                 model.go(to: i)
@@ -460,9 +507,9 @@ struct ViewerView: View {
         return switch command {
         // A blocked photo's buttons are off; its keys are quiet too.
         case .score: app.scoringBlocked(model.current.id) == nil
-        case .step(let n): n > 0 ? model.index < model.photos.count - 1 : model.index > 0
-        case .first: model.index > 0
-        case .last: model.index < model.photos.count - 1
+        case .step(let n): model.canGo(by: n)
+        case .first: model.canGoFirst
+        case .last: model.canGoLast
         default: true
         }
     }
@@ -591,12 +638,35 @@ struct ViewerView: View {
         }
     }
 
+    /// The place among the shown photos; with a filter on, its icon (struck
+    /// through when this photo no longer matches it).
     private var positionPill: some View {
-        Text("\((model.index + 1).formatted()) / \(model.photos.count.formatted())")
-            .font(.caption.monospacedDigit())
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .glassEffect()
-            .accessibilityIdentifier("viewer.position")
+        let place = model.shownPlace
+        let filtered = app.filter.isActive
+        return HStack(spacing: 5) {
+            Text("\((place.position + (place.isShown ? 1 : 0)).formatted()) / \(place.count.formatted())")
+            if filtered {
+                Image(systemName: place.isShown ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle")
+                    .imageScale(.small)
+                    .foregroundStyle(place.isShown ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .overlay {
+                        if !place.isShown { Rectangle().frame(height: 1.5).rotationEffect(.degrees(-40)).foregroundStyle(.secondary) }
+                    }
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .glassEffect()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.positionText(place, filtered: filtered))
+        .accessibilityIdentifier("viewer.position")
+    }
+
+    /// `12 / 340`, plus whether a filter is on and the photo still matches.
+    static func positionText(_ place: (position: Int, count: Int, isShown: Bool), filtered: Bool) -> String {
+        let n = "\(place.position + (place.isShown ? 1 : 0)) / \(place.count)"
+        guard filtered else { return n }
+        return n + (place.isShown ? ", filtered" : ", not in the filter")
     }
 
     nonisolated static func typeName(_ name: String) -> String {

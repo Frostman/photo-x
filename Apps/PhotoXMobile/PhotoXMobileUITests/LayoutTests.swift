@@ -134,13 +134,19 @@ final class LayoutTests: XCTestCase {
     @MainActor
     func testGridBothWays() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:40"]
+        // With a filter on and its bar open, so the header carries every
+        // control it can.
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:40", "-PhotoXFixtureDated", "YES",
+                               "-PhotoXFixtureScores", "mixed", "-PhotoXFilter", "5,3", "-PhotoXFilterDays", "2026-12-05",
+                               "-PhotoXFilterBar", "YES"]
         app.launch()
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 20))
         checkDuoIsOpen(app)
         for o in orientations {
             let name = rotate(app, o)
-            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "shoot.stats"], "grid \(name)")
+            // The bar scrolls sideways on narrow screens: its first buttons.
+            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "shoot.stats",
+                                "shoot.shown", "filter.days", "filter.kind.rejected", "filter.kind.unrated"], "grid \(name)")
             XCTAssertTrue(element(app, "grid.tile.DSC00001").isHittable, "first tile (grid \(name))")
             screenshot(app, "grid-\(name)")
         }
@@ -225,13 +231,16 @@ final class LayoutTests: XCTestCase {
     func testLargeTextBothWays() throws {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot")
         let app = XCUIApplication()
-        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", sample.path, "-textSize", "accessibility3"]
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", sample.path, "-textSize", "accessibility3",
+                               "-PhotoXFilter", "rejected,unrated,1,2,3,4,5", "-PhotoXFilterBar", "YES"]
         app.launch()
         checkDuoIsOpen(app)
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 30))
         for o in orientations {
             let name = rotate(app, o)
-            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "shoot.stats"], "large text grid \(name)")
+            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "shoot.stats", "shoot.shown",
+                                "filter.days"],
+                          "large text grid \(name)")
             screenshot(app, "large-grid-\(name)")
         }
         if !isDuo { rotate(app, .portrait) }
