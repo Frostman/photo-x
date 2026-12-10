@@ -40,11 +40,20 @@ public enum ImageLoader {
     static let maxWholeFile = 512 * 1024 * 1024
 
     /// The photo's image, upright, no larger than `maxPixelSize` on its long
-    /// side (nil: full size).
-    public static func load(_ photo: Photo, embeddedJPEGs: [Range<Int64>], in folder: URL,
+    /// side (nil: full size). `orientation` is the photo's (its metadata's
+    /// `displayOrientation`), used only for a lone ARW's embedded JPEG,
+    /// which carries none of its own.
+    public static func load(_ photo: Photo, embeddedJPEGs: [Range<Int64>], orientation: Orientation, in folder: URL,
                             using fs: some FileSystem, maxPixelSize: Int?) throws -> CGImage {
-        try ImageDecoder.decode(read(photo, embeddedJPEGs: embeddedJPEGs, in: folder, using: fs),
-                                maxPixelSize: maxPixelSize)
+        try ImageDecoder.decode(read(photo, embeddedJPEGs: embeddedJPEGs, in: folder, using: fs), maxPixelSize: maxPixelSize,
+                                orientation: fallbackOrientation(photo, embeddedJPEGs: embeddedJPEGs, orientation))
+    }
+
+    /// The orientation `decode` may apply to what `read` returns: the
+    /// photo's for an embedded JPEG; none for a HIF/JPG (its own tag rules,
+    /// so a file whose tag was stripped after turning isn't turned twice).
+    public static func fallbackOrientation(_ photo: Photo, embeddedJPEGs: [Range<Int64>], _ orientation: Orientation) -> Orientation {
+        source(of: photo, embeddedJPEGs: embeddedJPEGs)?.range == nil ? .up : orientation
     }
 
     /// The bytes `load` decodes: the whole HIF/JPG, or the embedded JPEG's range.

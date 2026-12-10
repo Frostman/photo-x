@@ -12,12 +12,21 @@ public enum ImageDecoder {
 
     /// The image, upright, no larger than `maxPixelSize` on its long side
     /// (nil: full size). Large images are decoded straight at the smaller
-    /// size, never full size first.
-    public static func decode(_ data: Data, maxPixelSize: Int? = nil) throws(Failure) -> CGImage {
+    /// size, never full size first. `orientation` turns an image that has
+    /// no orientation of its own (an ARW's embedded JPEG); an image's own
+    /// tag always wins.
+    public static func decode(_ data: Data, maxPixelSize: Int? = nil, orientation: Orientation = .up) throws(Failure) -> CGImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) > 0 else {
             throw Failure(reason: "not an image ImageIO can read")
         }
+        let image = try upright(source, maxPixelSize: maxPixelSize)
+        guard orientation != .up, ownOrientation(source) == nil else { return image }
+        guard let turned = oriented(image, orientation) else { throw Failure(reason: "no memory to turn the image upright") }
+        return turned
+    }
+
+    private static func upright(_ source: CGImageSource, maxPixelSize: Int?) throws(Failure) -> CGImage {
         var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -32,6 +41,42 @@ public enum ImageDecoder {
             throw Failure(reason: "ImageIO couldn't decode it")
         }
         return image
+    }
+
+    /// The EXIF orientation the image carries, nil when it has none.
+    private static func ownOrientation(_ source: CGImageSource) -> Int? {
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        return props?[kCGImagePropertyOrientation] as? Int
+    }
+
+    /// `image` (stored pixels) turned upright as EXIF `orientation` says,
+    /// redrawn into its own pixels.
+    static func oriented(_ image: CGImage, _ orientation: Orientation) -> CGImage? {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let sideways = [.left, .leftMirrored, .right, .rightMirrored].contains(orientation)
+        let out = sideways ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+        // Core Graphics space (origin bottom left).
+        var t = CGAffineTransform.identity
+        switch orientation {
+        case .down, .downMirrored: t = t.translatedBy(x: out.width, y: out.height).rotated(by: .pi)
+        case .left, .leftMirrored: t = t.translatedBy(x: out.width, y: 0).rotated(by: .pi / 2)
+        case .right, .rightMirrored: t = t.translatedBy(x: 0, y: out.height).rotated(by: -.pi / 2)
+        case .up, .upMirrored: break
+        }
+        switch orientation {
+        case .upMirrored, .downMirrored, .leftMirrored, .rightMirrored: t = t.translatedBy(x: w, y: 0).scaledBy(x: -1, y: 1)
+        default: break
+        }
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        // The image's own space, else sRGB (a space a context can't use).
+        let spaces = [image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }, sRGB].compactMap { $0 }
+        guard let ctx = spaces.lazy.compactMap({
+            CGContext(data: nil, width: Int(out.width), height: Int(out.height), bitsPerComponent: 8,
+                      bytesPerRow: 0, space: $0, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        }).first else { return nil }
+        ctx.concatenate(t)
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
     }
 
     /// Stored pixel size (before orientation).

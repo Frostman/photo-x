@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import PhotoXFiles
 import PhotoXImaging
+import PhotoXMetadata
 import PhotoXModel
 import Testing
 
@@ -21,6 +22,24 @@ struct RawDecoderTests {
         #expect(max(image.width, image.height) >= 1100)
         // DSC08866 is a portrait frame (orientation 8): upright means taller.
         if stem == "DSC08866" { #expect(image.height > image.width) } else { #expect(image.width > image.height) }
+    }
+
+    /// A lone ARW shows its largest embedded JPEG, which has no orientation
+    /// of its own: a portrait frame must still come out upright, the same
+    /// shape as its RAW decode (the viewer swaps one for the other in place).
+    @Test(.enabled(if: hasSample, "needs the local sample/ shoot"), arguments: ["DSC08866", "DSC04176", "DSC01697"])
+    func aLoneARWsEmbeddedJPEGIsUpright(stem: String) throws {
+        let url = Self.sample.appending(path: "\(stem).ARW")
+        try #require(FileManager.default.fileExists(atPath: url.path), "\(stem).ARW isn't in sample/")
+        let fs = LocalFileSystem()
+        let header = try #require(try MetadataReader.header(url, using: fs))
+        let lone = Photo(stem: stem, raw: PhotoFile(fingerprint: FileFingerprint(name: "\(stem).ARW", size: 0, modificationTimeNanos: 0), role: .raw))
+        let embedded = try ImageLoader.load(lone, embeddedJPEGs: header.embeddedJPEGs, orientation: header.metadata.displayOrientation,
+                                            in: Self.sample, using: fs, maxPixelSize: 1000)
+        let raw = try ImageLoader.loadRAW(lone, in: Self.sample, using: fs, maxPixelSize: 1000)
+        #expect((embedded.height > embedded.width) == (raw.height > raw.width), "\(stem): embedded \(embedded.width)×\(embedded.height), RAW \(raw.width)×\(raw.height)")
+        // DSC08866 (A1 II) and DSC01697 (a6400) are portrait frames.
+        #expect((embedded.height > embedded.width) == (stem != "DSC04176"))
     }
 
     @Test func notARawFileFails() {

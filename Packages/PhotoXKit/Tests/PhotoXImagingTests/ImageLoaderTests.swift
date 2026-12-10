@@ -31,7 +31,7 @@ struct ImageLoaderTests {
         let jpeg = try ImageDecoderTests.jpeg(width: 300, height: 200)
         let fs = MemoryFileSystem()
         fs.add(Self.folder.appending(path: "DSC00001.HIF").path, data: jpeg)
-        let image = try ImageLoader.load(Self.photo(raw: true, compressed: true), embeddedJPEGs: [], in: Self.folder,
+        let image = try ImageLoader.load(Self.photo(raw: true, compressed: true), embeddedJPEGs: [], orientation: .up, in: Self.folder,
                                          using: fs, maxPixelSize: 150)
         #expect(max(image.width, image.height) == 150)
 
@@ -39,7 +39,7 @@ struct ImageLoaderTests {
         let padded = Data(repeating: 0, count: 4096) + jpeg + Data(repeating: 0, count: 4096)
         fs2.add(Self.folder.appending(path: "DSC00001.ARW").path, data: padded)
         let range: Range<Int64> = 4096 ..< Int64(4096 + jpeg.count)
-        let full = try ImageLoader.load(Self.photo(raw: true, compressed: false), embeddedJPEGs: [range],
+        let full = try ImageLoader.load(Self.photo(raw: true, compressed: false), embeddedJPEGs: [range], orientation: .up,
                                         in: Self.folder, using: fs2, maxPixelSize: nil)
         #expect(full.width == 300)
         #expect(fs2.counts.bytesRead["DSC00001.ARW"] == jpeg.count)
@@ -49,9 +49,25 @@ struct ImageLoaderTests {
         #expect(bytes == jpeg)
     }
 
+    /// The photo's orientation turns only a lone ARW's embedded JPEG; a
+    /// HIF/JPG goes by its own tag (none here: left as stored).
+    @Test func onlyTheEmbeddedJPEGTakesThePhotosOrientation() throws {
+        let jpeg = try ImageDecoderTests.jpeg(width: 300, height: 200, orientation: nil)
+        let fs = MemoryFileSystem()
+        fs.add(Self.folder.appending(path: "DSC00001.HIF").path, data: jpeg)
+        fs.add(Self.folder.appending(path: "DSC00001.ARW").path, data: jpeg)
+        let range: Range<Int64> = 0 ..< Int64(jpeg.count)
+        let compressed = try ImageLoader.load(Self.photo(raw: true, compressed: true), embeddedJPEGs: [range], orientation: .left,
+                                              in: Self.folder, using: fs, maxPixelSize: nil)
+        #expect(compressed.width == 300 && compressed.height == 200)
+        let embedded = try ImageLoader.load(Self.photo(raw: true, compressed: false), embeddedJPEGs: [range], orientation: .left,
+                                            in: Self.folder, using: fs, maxPixelSize: nil)
+        #expect(embedded.width == 200 && embedded.height == 300)
+    }
+
     @Test func noImageFileIsAFailure() {
         #expect(throws: ImageDecoder.Failure.self) {
-            try ImageLoader.load(Self.photo(raw: false, compressed: false), embeddedJPEGs: [], in: Self.folder,
+            try ImageLoader.load(Self.photo(raw: false, compressed: false), embeddedJPEGs: [], orientation: .up, in: Self.folder,
                                  using: MemoryFileSystem(), maxPixelSize: nil)
         }
     }

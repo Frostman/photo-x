@@ -327,7 +327,8 @@ final class ViewerModel {
                     return try ImageLoader.loadRAW(photo.photo, in: folder, using: fs, maxPixelSize: maxSize)
                 }
                 // A lone ARW shows its largest embedded JPEG.
-                return try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs, in: folder,
+                return try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs,
+                                            orientation: photo.metadata?.displayOrientation ?? .up, in: folder,
                                             using: fs, maxPixelSize: maxSize)
             }
             await MainActor.run { self.finish(key, result, name: file.name) }
