@@ -25,7 +25,6 @@ struct GridView: View {
     @State private var topID: String?
     /// The photo a finished pinch keeps at the top once tiles settle.
     @State private var pinchAnchor: String?
-    @State private var thumbnails = ThumbnailCache()
     @State private var showingSettings = false
     /// The filter bar's date list (here, so it survives header relayouts).
     @State private var showingDays = false
@@ -53,7 +52,7 @@ struct GridView: View {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
                         ForEach(photos) { photo in
-                            Tile(photo: photo, score: shoot.scores[photo.id] ?? photo.score, image: thumbnails.image(for: photo),
+                            Tile(photo: photo, score: shoot.scores[photo.id] ?? photo.score, image: model.thumbnails.image(for: photo),
                                  isLastViewed: photo.id == model.lastViewed)
                                 .onTapGesture {
                                     let longSide = Int(max(geo.size.width, geo.size.height) * displayScale)
@@ -324,10 +323,17 @@ struct Tile: View {
 }
 
 /// Decoded embedded thumbnails, without the camera's black bands
-/// (`ThumbnailBands`), kept while the shoot is open.
+/// (`ThumbnailBands`), kept while the shoot is open (one per shoot, held by
+/// `AppModel`, so a trip to the viewer doesn't decode them all again).
+/// Capped by bytes: a 5,000-photo shoot scrolled end to end would
+/// otherwise keep every one.
 @MainActor
 final class ThumbnailCache {
-    private let cache = NSCache<NSString, UIImage>()
+    private let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
 
     func image(for photo: IndexedPhoto) -> UIImage? {
         let key = photo.id as NSString
@@ -335,7 +341,7 @@ final class ThumbnailCache {
         guard let data = photo.thumbnail, let decoded = ThumbnailBands.decode(data) else { return nil }
         let cg = ThumbnailBands.cropped(decoded, photoSize: photo.metadata?.pixelSize)
         let image = UIImage(cgImage: cg, scale: 1, orientation: Self.orientation(photo.metadata?.displayOrientation ?? .up))
-        cache.setObject(image, forKey: key)
+        cache.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
         return image
     }
 

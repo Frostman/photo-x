@@ -316,6 +316,7 @@ final class AppModel {
                             seconds: ProcessInfo.processInfo.systemUptime - start, thermalStart: thermalStart)
             let volume = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
             guard mine == generation else { return }
+            thumbnails = ThumbnailCache()
             // On screen first, so the queue's events for it land.
             screen = .shoot(Shoot(folder: url, folderName: name, location: location, index: index, volume: volume))
             // Nothing is ever written to a read-only folder, a replay neither.
@@ -346,6 +347,9 @@ final class AppModel {
         viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, startAt: id, fs: fileSystem,
                              screenPixels: screenPixels, shown: { [weak self] in self?.shownPositions })
     }
+
+    /// The open shoot's grid thumbnails (a new cache with each shoot).
+    private(set) var thumbnails = ThumbnailCache()
 
     /// The open Export page, over the grid.
     private(set) var export: ExportModel?
@@ -430,6 +434,7 @@ final class AppModel {
         lastViewed = nil
         viewer?.close()
         viewer = nil
+        thumbnails = ThumbnailCache()
         screen = .start(message: nil)
     }
 
