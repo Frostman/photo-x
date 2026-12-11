@@ -106,10 +106,15 @@ final class LabsModel {
     /// Compares the folder's volume with the last time a folder of this name
     /// was opened or checked (a card replugged, a share reconnected).
     func check(_ folder: URL, scoped: Bool) {
-        let access = scoped && folder.startAccessingSecurityScopedResource()
-        defer { if access { folder.stopAccessingSecurityScopedResource() } }
-        let identity = try? LocalFileSystem().volumeIdentity(of: folder)
-        lastCheck = (folder.lastPathComponent, history.checkVolume(folderName: folder.lastPathComponent, identity: identity))
+        // Read off the main thread: a stalled share mustn't freeze the screen.
+        Task {
+            let identity = await BlockingIO.run { () -> VolumeIdentity? in
+                let access = scoped && folder.startAccessingSecurityScopedResource()
+                defer { if access { folder.stopAccessingSecurityScopedResource() } }
+                return try? LocalFileSystem().volumeIdentity(of: folder)
+            }
+            lastCheck = (folder.lastPathComponent, history.checkVolume(folderName: folder.lastPathComponent, identity: identity))
+        }
     }
 
     /// Lists the folder several ways and compares (`ListingCheck`): counts
