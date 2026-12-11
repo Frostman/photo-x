@@ -571,13 +571,13 @@ struct ViewerView: View {
             let stacked = typeSize.isAccessibilitySize
             let buttons = HStack(spacing: 10) {
                 Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
-                    .labelStyle(.iconOnly)
+                    .labelStyle(.iconButton)
                     .buttonStyle(.glass)
                     .accessibilityIdentifier("viewer.close")
                 Button("Details", systemImage: app.detailsOpen ? "info.circle.fill" : "info.circle") {
                     setDetails(!app.detailsOpen)
                 }
-                .labelStyle(.iconOnly)
+                .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("viewer.details")
                 .accessibilityValue(app.detailsOpen ? "open" : "closed")

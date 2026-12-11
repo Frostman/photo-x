@@ -133,11 +133,11 @@ struct GridView: View {
         let close = HStack(spacing: 8) {
             FilterButton(shoot: shoot)
             Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                .labelStyle(.headerIcon)
+                .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("grid.settings")
             Button("Close shoot", systemImage: "xmark") { model.close() }
-                .labelStyle(.headerIcon)
+                .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("shoot.close")
         }

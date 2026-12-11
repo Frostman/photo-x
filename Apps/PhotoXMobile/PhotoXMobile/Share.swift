@@ -162,9 +162,9 @@ struct ShareButton: View {
 
     @ViewBuilder private var label: some View {
         if preparing {
-            ProgressView().accessibilityLabel("Share")
+            IconBox { ProgressView().accessibilityLabel("Share") }
         } else {
-            Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+            Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconButton)
         }
     }
 

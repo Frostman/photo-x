@@ -26,24 +26,30 @@ struct FilterButton: View {
         Button("Filter", systemImage: "line.3.horizontal.decrease") {
             withAnimation(.snappy(duration: 0.25)) { model.filterBarOpen.toggle() }
         }
-        .labelStyle(.headerIcon)
+        .labelStyle(.iconButton)
     }
 }
 
-/// The grid header's icon buttons (filter, share, settings, close): the
-/// icon in a box of one size, so glyphs of different heights (the gear is
-/// taller than ✕) make buttons of one size.
-struct HeaderIconLabelStyle: LabelStyle {
+/// The box an icon button's icon sits in, one size for every glyph, so
+/// glyphs of different heights (the gear is taller than ✕) make buttons of
+/// one size. Grows with the text size.
+struct IconBox<Content: View>: View {
     @ScaledMetric(relativeTo: .body) private var width = 24.0
     @ScaledMetric(relativeTo: .body) private var height = 18.0
+    @ViewBuilder var content: Content
 
+    var body: some View { content.frame(width: width, height: height) }
+}
+
+/// Icon-only, in an `IconBox`: the grid header's and the viewer's buttons.
+struct IconButtonLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Label(configuration).labelStyle(.iconOnly).frame(width: width, height: height)
+        IconBox { Label(configuration).labelStyle(.iconOnly) }
     }
 }
 
-extension LabelStyle where Self == HeaderIconLabelStyle {
-    static var headerIcon: HeaderIconLabelStyle { HeaderIconLabelStyle() }
+extension LabelStyle where Self == IconButtonLabelStyle {
+    static var iconButton: IconButtonLabelStyle { IconButtonLabelStyle() }
 }
 
 /// The row under the stats: date picker, ✕ rejected, ○ no rating, 1★–5★,

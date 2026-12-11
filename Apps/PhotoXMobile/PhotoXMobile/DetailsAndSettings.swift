@@ -446,7 +446,7 @@ struct DetailsPanel: View {
             quickToggle("AF overlay", "viewfinder", isOn: $settings.showAFOverlay, id: "details.afToggle")
             quickToggle("Exposure pill", "camera.aperture", isOn: $settings.showExposurePill, id: "details.exposureToggle")
             Button("Settings", systemImage: "gearshape") { openSettings() }
-                .labelStyle(.iconOnly)
+                .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("viewer.settings")
         }
@@ -458,7 +458,7 @@ struct DetailsPanel: View {
     private func rawButton(_ raw: RawToggle) -> some View {
         Button(raw.showsRAW ? "Show \(raw.standardName)" : "Show RAW",
                systemImage: raw.showsRAW ? "r.square.fill" : "r.square") { raw.toggle() }
-            .labelStyle(.iconOnly)
+            .labelStyle(.iconButton)
             .foregroundStyle(raw.showsRAW ? Color.yellow : Color.secondary)
             .buttonStyle(.glass)
             .accessibilityIdentifier("details.rawToggle")
@@ -467,7 +467,7 @@ struct DetailsPanel: View {
 
     private func quickToggle(_ title: String, _ symbol: String, isOn: Binding<Bool>, id: String) -> some View {
         Button(title, systemImage: symbol) { isOn.wrappedValue.toggle() }
-            .labelStyle(.iconOnly)
+            .labelStyle(.iconButton)
             .foregroundStyle(isOn.wrappedValue ? Color.yellow : Color.secondary)
             .buttonStyle(.glass)
             .accessibilityIdentifier(id)
