@@ -64,6 +64,14 @@ final class CardTestModel {
         self.allowed = allowed
     }
 
+    /// Reads the saved test again (it couldn't be read before: storage
+    /// was busy or locked). Forgetting it stays the other way out.
+    func readSavedAgain() {
+        guard !busy else { return }
+        unrestored = store.load()
+        unreadable = store.unreadable
+    }
+
     nonisolated static var defaultURL: URL {
         URL.applicationSupportDirectory.appending(path: "PhotoX/card-test.json")
     }

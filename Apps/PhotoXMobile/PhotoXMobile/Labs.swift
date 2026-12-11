@@ -390,6 +390,11 @@ struct LabsView: View {
         .font(.callout)
         .foregroundStyle(.orange)
         .accessibilityIdentifier("labs.cardTest.unrestored")
+        if cardTest.unreadable {
+            Button("Try reading it again", systemImage: "arrow.clockwise") { cardTest.readSavedAgain() }
+                .disabled(cardTest.busy)
+                .accessibilityIdentifier("labs.cardTest.readAgain")
+        }
         Button("Forget the test", systemImage: "xmark.circle", role: .destructive) { confirmForget = true }
             .disabled(cardTest.busy)
             .accessibilityIdentifier("labs.cardTest.forget")

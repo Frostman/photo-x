@@ -177,8 +177,28 @@ struct CardTestModelTests {
         await model.open(f.dir)
         #expect(model.cardTest.unreadable)
         #expect(model.cardTest.blocked(model)?.contains("can’t be read") == true)
+        // Still damaged: reading again changes nothing.
+        model.cardTest.readSavedAgain()
+        #expect(model.cardTest.unreadable)
         await model.cardTest.forget()
         #expect(model.cardTest.blocked(model) == nil)
+    }
+
+    /// Storage was only busy: once the saved test reads, it's back.
+    @Test func aSavedTestThatReadsAgainIsBack() async throws {
+        let f = try fixture()
+        defer { f.remove() }
+        try FileManager.default.createDirectory(at: f.cardTest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: f.cardTest)
+        let model = await f.model()
+        #expect(model.cardTest.unreadable)
+        // A good record now (as a test that ran on another photo would have saved).
+        let volume = try #require(try LocalFileSystem().volumeIdentity(of: f.dir))
+        let record = CardTestRecord(started: Date(), folder: f.dir, volume: volume, entries: [:])
+        try CardTestStore(url: f.cardTest).save(record)
+        model.cardTest.readSavedAgain()
+        #expect(!model.cardTest.unreadable)
+        #expect(model.cardTest.unrestored?.folderName == f.dir.lastPathComponent)
     }
 
     /// The card's folder disappears while `pulled` (a pulled card or a
