@@ -38,6 +38,10 @@ If a design needs to break one of these, raise it with the user before building 
      through the sidecar write queue (plus the transient temp file of its atomic write). It
      never renames, moves, deletes or rewrites originals, folders or any other file. This
      holds on every platform, including cards and NAS folders opened on iOS.
+   - One exception: **Export** copies photos and their sidecars into a folder the user picks,
+     which may be on another card. It never writes into the folder it exports from. It only
+     creates new files there, each under a temporary name and renamed once complete, and it
+     replaces an existing file only when the user chooses Replace.
    - The one deletion allowed: the app's own temp file (`.<stem>.xmp.photox-next`) left by
      an interrupted write, and only after showing the user what it would have changed and
      the user chooses to discard it (or apply it).
