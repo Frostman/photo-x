@@ -6,7 +6,8 @@
 //   testflight-group <bundle-id> <build-number> <group-name> <wait-minutes>
 //
 // Waits until App Store Connect has processed the build (polls every 30 s,
-// up to <wait-minutes>), then adds it to the group. A group that already
+// up to <wait-minutes>), then adds it to the group (retrying up to 20 min
+// while App Store Connect doesn't know the just-processed build yet). A group that already
 // gets every build automatically is left alone. Only internal groups are
 // accepted: builds could go to external testers, but that's a manual step
 // in App Store Connect (it starts Beta App Review), never this tool.
@@ -228,12 +229,17 @@ func run() async throws {
         return
     }
     // Adding a build that's already in the group is harmless, so a retry is safe.
-    try await retrying(until: Date().addingTimeInterval(300)) {
+    // Right after processing, App Store Connect can answer 404 ("no resource of
+    // type 'builds'") for a while although it just listed the build as valid
+    // (about 15 min seen): that's a wait too. Any other 404 (a group gone)
+    // fails at once.
+    try await retrying(until: Date().addingTimeInterval(1200)) {
         let (status, json) = try await client.call("POST", "betaGroups/\(groupID)/relationships/builds",
                                                    body: ["data": [["type": "builds", "id": buildID]]])
         guard status == 204 || status == 200 else {
             let message = "adding build \(buildNumber) to \"\(groupName)\" failed: \(apiError(status, json))"
-            if status == 429 || status >= 500 { throw Transient(description: message) }
+            let buildNotFoundYet = status == 404 && apiError(status, json).contains("'builds'")
+            if buildNotFoundYet || status == 429 || status >= 500 { throw Transient(description: message) }
             throw Failure(description: message)
         }
     }

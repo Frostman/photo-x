@@ -98,8 +98,11 @@ APP="${ARCHIVE}/Products/Applications/PhotoXMobile.app"
 GOT_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APP}/Info.plist")
 [[ "${GOT_ID}" == "${BUNDLE_ID}" ]] || die "archive bundle ID is ${GOT_ID}, expected ${BUNDLE_ID}; nothing uploaded"
 # Whole bundle: Debug builds keep the code in PhotoXMobile.debug.dylib.
-# Fails closed: a grep error (exit 2) stops the upload too.
-for marker in -PhotoXFixture PhotoXFixture-synthetic -PhotoXUITest test.snapshot; do
+# Fails closed: a grep error (exit 2) stops the upload too. Short literals
+# could be folded into code by the optimiser, so long literals and type
+# names (kept in Swift's metadata) are checked too.
+for marker in -PhotoXFixture PhotoXFixture-synthetic -PhotoXUITest test.snapshot \
+    PhotoXUITest-photos-exports.log PhotoXUITest-pending-scores.log TestSnapshotView FakePhotos; do
   rc=0
   grep -rqaF -- "${marker}" "${APP}" || rc=$?
   case "${rc}" in

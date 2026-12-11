@@ -6,7 +6,8 @@
 #
 # Warns when the group has no testers. Waits for App Store Connect to
 # finish processing the build (default up to 30 min), then adds it to the
-# group; testers in the group get it in the TestFlight app. The tool itself
+# group (up to 20 min more while App Store Connect doesn't know the new
+# build yet); testers in the group get it in the TestFlight app. The tool itself
 # is scripts/testflight-group.swift, compiled into build/tools/ (module
 # cache in build/ too) when the source changes.
 # Exit 3: the build itself was rejected or has expired (needs a new upload);
