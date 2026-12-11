@@ -35,6 +35,10 @@ final class AppSettings {
         }
     }
 
+    /// Every key the settings are saved under.
+    static let keys = ["leftHanded", "showExposurePill", "showAFOverlay", "nextPhotoAfterRating", "defaultRating",
+                       "defaultLabel", "switchToRAWAbove100", "hundredPercentPerPoint", "ratingButtons", "textSize"]
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         leftHanded = defaults.bool(forKey: "leftHanded")

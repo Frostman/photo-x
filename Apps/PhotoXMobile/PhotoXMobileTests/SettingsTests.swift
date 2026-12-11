@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotoXModel
 import Testing
 @testable import PhotoXMobile
 
@@ -22,6 +23,27 @@ struct SettingsTests {
         let settings = AppSettings(defaults: defaults)
         #expect(settings.textSize == .accessibility3)
         #expect(defaults.persistentDomain(forName: name)?["textSize"] == nil)
+    }
+
+    /// UI tests clear settings by `AppSettings.keys`: every setting set
+    /// here must be saved under a listed key. (A new setting has to be added
+    /// both here and to the list.)
+    @Test func everySavedSettingIsInTheKeyList() {
+        let (defaults, name) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        settings.leftHanded = true
+        settings.showExposurePill = false
+        settings.showAFOverlay = false
+        settings.nextPhotoAfterRating = false
+        settings.defaultRating = Rating(5)!
+        settings.defaultLabel = .red
+        settings.switchToRAWAbove100 = true
+        settings.hundredPercentPerPoint = true
+        settings.ratingButtons = [.star]
+        settings.textSize = .xxLarge
+        let saved = Set(defaults.persistentDomain(forName: name)?.keys.map { $0 } ?? [])
+        #expect(saved == Set(AppSettings.keys))
     }
 
     @Test func textSizeChoiceIsSavedAndSystemClearsIt() {

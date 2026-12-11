@@ -138,6 +138,36 @@ enum TestLaunch {
         return url
     }()
 
+    /// The settings store: in UI tests, the settings (and recent albums) a
+    /// previous test changed are cleared first (a test that failed mid-way can't leave them set
+    /// for the next). Launch arguments still pin values for one launch.
+    /// Saved grid columns are kept (a test checks they survive a relaunch).
+    @MainActor static let defaults: UserDefaults = {
+        if current.uiTest {
+            for key in AppSettings.keys + [RecentAlbums.key] { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        return .standard
+    }()
+
+    /// The journal of unsaved scores: a fresh temp file in UI tests, so a
+    /// change one test left unsaved can't replay into the next test's
+    /// fixture (they share folder paths and photo names).
+    @MainActor static let journalURL: URL = {
+        guard current.uiTest else { return AppModel.defaultJournalURL }
+        let url = FileManager.default.temporaryDirectory.appending(path: "PhotoXUITest-pending-scores.log")
+        try? FileManager.default.removeItem(at: url)
+        return url
+    }()
+
+    /// Labs' saved results: fresh in UI tests (the history is capped, so a
+    /// simulator that has run many tests would otherwise stop counting).
+    @MainActor static let labsURL: URL? = {
+        guard current.uiTest else { return LabsModel.defaultHistoryURL }
+        let url = FileManager.default.temporaryDirectory.appending(path: "PhotoXUITest-labs.json")
+        try? FileManager.default.removeItem(at: url)
+        return url
+    }()
+
     static var photosLibrary: any PhotosLibrary {
         current.photosFake ? FakePhotos.shared : PhotoKitLibrary()
     }
