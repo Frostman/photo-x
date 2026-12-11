@@ -163,3 +163,66 @@ enum SidecarTestXMP {
         </x:xmpmeta>
         """
 }
+
+/// Reads that hang (a dropped share) until released.
+final class StuckReadsFileSystem: FileSystem {
+    let base: MemoryFileSystem
+    private let state = Mutex((released: false, started: 0))
+    init(_ base: MemoryFileSystem) { self.base = base }
+    /// Reads begun so far (each hangs until `release`).
+    var started: Int { state.withLock { $0.started } }
+    func release() { state.withLock { $0.released = true } }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+        state.withLock { $0.started += 1 }
+        while !state.withLock({ $0.released }) { Thread.sleep(forTimeInterval: 0.005) }
+        return try base.fingerprint(of: file)
+    }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        try base.read(file, offset: offset, length: length)
+    }
+}
+
+struct NoHost: SidecarQueueHost {
+    func beginAccess(to folder: URL) {}
+    func endAccess(to folder: URL) {}
+    func beginBackgroundWork() {}
+    func endBackgroundWork() {}
+}
+
+struct StuckReadsTests {
+    /// Indexing a folder whose reads all hang must not hold up a sidecar
+    /// write elsewhere: more reads are stuck than Swift's pool has threads.
+    @Test func aSidecarWriteGoesThroughWhileManyReadsAreStuck() async throws {
+        let folder = URL(fileURLWithPath: "/nas/shoot")
+        let base = MemoryFileSystem()
+        for i in 1 ... 64 { base.add(folder.appending(path: String(format: "DSC%05d.JPG", i)).path, data: Data([0xFF, 0xD8])) }
+        let reads = StuckReadsFileSystem(base)
+        let card = URL(fileURLWithPath: "/card/DCIM/100MSDCF")
+        let writes = MemoryFileSystem()
+        writes.add(card.appending(path: "DSC00001.ARW").path, data: Data(repeating: 1, count: 10))
+        let sidecar = card.appending(path: "DSC00001.xmp").path
+
+        // A Dispatch thread (it doesn't need Swift's pool) waits for the
+        // sidecar while the reads are stuck, then lets the reads go, so a
+        // failing run ends instead of hanging.
+        let watcher = Mutex<Bool?>(nil)
+        DispatchQueue.global().async {
+            let end = DispatchTime.now() + .seconds(5)
+            while writes.contents(sidecar) == nil, DispatchTime.now() < end { Thread.sleep(forTimeInterval: 0.01) }
+            let startedWhenSeen = reads.started
+            watcher.withLock { $0 = writes.contents(sidecar) != nil && startedWhenSeen >= 32 }
+            reads.release()
+        }
+
+        let indexing = Task { try await Indexer.index(folder, using: reads, inFlight: 32) }
+        let queue = SidecarWriteQueue(fs: writes, host: NoHost())
+        let location = SidecarLocation(folder: card, volume: MemoryFileSystem.defaultVolume, sidecarName: "DSC00001.xmp")
+        while reads.started < 32, watcher.withLock({ $0 == nil }) { try await Task.sleep(for: .milliseconds(5)) }
+        try await queue.enqueue(.rating(of: Score(rating: Rating(5)!)), at: location, shownOnDisk: .empty)
+        await queue.idle()
+        _ = try await indexing.value
+        while watcher.withLock({ $0 == nil }) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(watcher.withLock { $0 } == true, "the write waited behind stuck reads")
+    }
+}

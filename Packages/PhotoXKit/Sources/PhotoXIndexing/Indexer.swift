@@ -81,8 +81,13 @@ public enum Indexer {
                              progress: @escaping @Sendable (IndexProgress) -> Void = { _ in }) async throws -> ShootIndex {
         var names: [String] = []
         for attempt in 0 ..< 2 {
+            // Off Swift's pool too: on a dropped share the listing is the
+            // first call to hang.
+            let listed: Result<[String], FileSystemError> = await BlockingIO.run {
+                Result { () throws(FileSystemError) -> [String] in try fs.names(in: folder) }
+            }
             do {
-                names = try fs.names(in: folder).filter(PhotoGrouping.isVisible)
+                names = try listed.get().filter(PhotoGrouping.isVisible)
             } catch {
                 throw IndexError.cannotList(error)
             }
@@ -102,7 +107,9 @@ public enum Indexer {
             func add() {
                 let i = next
                 let photo = photos[i]
-                group.addTask { (i, indexPhoto(photo, in: folder, using: fs)) }
+                // On Dispatch threads: a read stuck on a dropped share must not
+                // hold Swift's pool (the sidecar write queue runs there).
+                group.addTask { (i, await BlockingIO.run { indexPhoto(photo, in: folder, using: fs) }) }
                 next += 1
             }
             while next < min(inFlight, photos.count) { add() }

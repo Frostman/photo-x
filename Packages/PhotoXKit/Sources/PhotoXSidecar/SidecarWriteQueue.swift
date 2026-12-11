@@ -105,6 +105,9 @@ public actor SidecarWriteQueue {
     private let retryDelays: [Duration]
     private let now: @Sendable () -> Date
     private let clock = ContinuousClock()
+    /// Where this queue's file I/O runs: its own thread, off Swift's pool,
+    /// so reads stuck elsewhere (a dropped share) never hold up a write.
+    private let io = DispatchQueue(label: "photox.io.sidecars", qos: .userInitiated)
 
     private var photos: [SidecarLocation: PhotoState] = [:]
     /// Photos with work, oldest first.
@@ -372,9 +375,9 @@ public actor SidecarWriteQueue {
         if let action {
             // Read the leftover; for Apply, journal what it meant (under
             // anything newer) before the temp file goes; then remove it.
-            let found: Result<LeftoverTemp?, any Error> = await Task.detached {
+            let found: Result<LeftoverTemp?, any Error> = await BlockingIO.run(on: io) {
                 Result { try SidecarWriter.leftover(at: location, using: fs) }
-            }.value
+            }
             state = photos[location]!
             var failure: SidecarWriteError?
             /// The fields only the leftover supplied (nothing newer was pending for them).
@@ -401,9 +404,9 @@ public actor SidecarWriteQueue {
             }
             if failure == nil {
                 photos[location] = state
-                let removed: Result<Void, any Error> = await Task.detached {
+                let removed: Result<Void, any Error> = await BlockingIO.run(on: io) {
                     Result { try SidecarWriter.discardLeftover(at: location, using: fs) }
-                }.value
+                }
                 state = photos[location]!
                 if case .failure(let error) = removed {
                     failure = error as? SidecarWriteError ?? .io(FileSystemError(.remove, name: location.tempName, code: EIO))
@@ -412,9 +415,9 @@ public actor SidecarWriteQueue {
             if failure != nil, !leftoverOnly.isEmpty {
                 // Did the temp file go anyway? Then the Apply stands. If that
                 // can't be checked (card gone), treat it as still there.
-                let stillThere: Bool = await Task.detached {
+                let stillThere: Bool = await BlockingIO.run(on: io) {
                     do { return try SidecarWriter.leftover(at: location, using: fs) != nil } catch { return true }
-                }.value
+                }
                 state = photos[location]!
                 if !stillThere { failure = nil }
             }
@@ -459,18 +462,18 @@ public actor SidecarWriteQueue {
         var expected = baseline
         let landed = state.mayHaveLanded
         let time = now()
-        var result: Result<SidecarWriteResult, any Error> = await Task.detached(priority: .userInitiated) {
+        var result: Result<SidecarWriteResult, any Error> = await BlockingIO.run(on: io) {
             Result { try SidecarWriter.write(intent, expected: baseline, at: location, using: fs, now: time) }
-        }.value
+        }
         // Our own earlier attempt landed after all: write again from there.
         var ownWriteLanded = false
         if case .success(.changedElsewhere(let onDisk)) = result, let landed, onDisk == landed {
             expected = landed
             ownWriteLanded = true
             let retryExpected = expected
-            result = await Task.detached(priority: .userInitiated) {
+            result = await BlockingIO.run(on: io) {
                 Result { try SidecarWriter.write(intent, expected: retryExpected, at: location, using: fs, now: time) }
-            }.value
+            }
         }
         state = photos[location]!
         state.inFlight = false
