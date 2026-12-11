@@ -42,6 +42,7 @@ struct SettingsTests {
         settings.hundredPercentPerPoint = true
         settings.ratingButtons = [.star]
         settings.textSize = .xxLarge
+        settings.gRejectsAll = true
         let saved = Set(defaults.persistentDomain(forName: name)?.keys.map { $0 } ?? [])
         #expect(saved == Set(AppSettings.keys))
     }
