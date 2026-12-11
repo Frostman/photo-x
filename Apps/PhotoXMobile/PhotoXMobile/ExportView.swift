@@ -360,18 +360,20 @@ struct ExportView: View {
             Text("The folder is empty.").font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("export.targetEmpty")
         } else {
-            let same = check.identical.count + check.differing.count
-            let text = "\(check.existingFiles.formatted()) \(check.existingFiles == 1 ? "file" : "files") already there"
-                + (same > 0 ? " · \(same) same \(same == 1 ? "name" : "names")" : "")
-            Note(text: text, tint: .primary, open: $targetOpen, id: "export.targetSummary") {
+            // The folded line says what happens; the details only add to it.
+            let other = Self.otherFiles(check)
+            Note(text: Self.targetLine(check, leftovers: leftovers), tint: .primary, open: $targetOpen, id: "export.targetSummary") {
                 VStack(alignment: .leading, spacing: 6) {
-                    let newest = check.newest.map { ", newest \(Self.date($0))" } ?? ""
-                    Text("**Already there** \(check.existingFiles.formatted()) files, \(ExportModel.size(check.existingBytes))\(newest)")
                     if !check.identical.isEmpty {
-                        Text("**\(check.identical.count) identical** (same name, size and date): skipped")
+                        Text("**Already there**: same name, size and date.")
+                    }
+                    if check.existingFiles > 0 {
+                        let newest = check.newest.map { ", newest \(Self.date($0))" } ?? ""
+                        let count = other > 0 ? "\(check.existingFiles.formatted()) files, " : ""
+                        Text("**In the folder**: \(count)\(ExportModel.size(check.existingBytes))\(newest)")
                     }
                     if !check.differing.isEmpty {
-                        Text("**\(check.differing.count) differ**, Export asks first:").foregroundStyle(.orange)
+                        Text("**Differ**: same name, but not the same file. Export asks first:").foregroundStyle(.orange)
                         ForEach(Array(check.differing.prefix(20).enumerated()), id: \.offset) { _, d in
                             Text("\(Text(d.ours.name).monospaced()) \(ExportModel.size(d.ours.size)) · \(Self.date(d.ours.modificationTimeNanos)), there \(ExportModel.size(d.theirs.size)) · \(Self.date(d.theirs.modificationTimeNanos))")
                         }
@@ -383,6 +385,22 @@ struct ExportView: View {
                 }
             }
         }
+    }
+
+    /// Files in the target that share no name with what's exported.
+    static func otherFiles(_ check: TargetCheck) -> Int {
+        max(0, check.existingFiles - check.identical.count - check.differing.count)
+    }
+
+    /// "32 already there, skipped · 4 differ · 5 other files".
+    static func targetLine(_ check: TargetCheck, leftovers: Int) -> String {
+        let other = otherFiles(check)
+        var parts: [String] = []
+        if !check.identical.isEmpty { parts.append("\(check.identical.count.formatted()) already there, skipped") }
+        if !check.differing.isEmpty { parts.append("\(check.differing.count.formatted()) \(check.differing.count == 1 ? "differs" : "differ")") }
+        if other > 0 { parts.append("\(other.formatted()) other \(other == 1 ? "file" : "files")") }
+        if parts.isEmpty { parts.append("\(leftovers) unfinished \(leftovers == 1 ? "copy" : "copies")") }
+        return parts.joined(separator: " · ")
     }
 
     static func date(_ nanos: Int64) -> String {

@@ -129,7 +129,7 @@ final class ExportTests: XCTestCase {
         }
         let summary = element(app, "export.targetSummary")
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        XCTAssertTrue(summary.label.contains("3 files already there · 2 same names"), summary.label)
+        XCTAssertTrue(summary.label.contains("1 already there, skipped · 1 differs · 1 other file"), summary.label)
         summary.tap()
         XCTAssertTrue(element(app, "export.targetSummary.details").waitForExistence(timeout: 5))
         screenshot(app, "export-existing-details")
