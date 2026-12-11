@@ -230,6 +230,30 @@ struct CardTestModelTests {
         #expect(try await ratings(f.dir)["DSC00001.xmp"] == "5")
     }
 
+    /// A change left on the device for a folder that's then opened
+    /// read-only (a test fixture) is never written there.
+    @Test func aReadOnlyFolderIsntWrittenByAReplay() async throws {
+        let f = try fixture()
+        defer { f.remove() }
+        let before = try await ratings(f.dir)
+        let fs = PullableFileSystem()
+        let first = await f.model(writeFS: fs, gated: true)
+        await first.open(f.dir)
+        fs.pulled = true
+        guard case .shoot(let shoot) = first.screen else { Issue.record("no shoot"); return }
+        #expect(await first.score(.setRating(Rating(5)!), photo: shoot.index.photos[0].id))
+        await first.queue.idle()
+        #expect(try PendingScoresJournal(url: f.journal).records.count == 1, "left on the device")
+
+        // Relaunch; the folder is read-only now.
+        let second = await f.model(gated: true)
+        second.readOnlyFolders.insert(f.dir.standardizedFileURL.path)
+        await second.open(f.dir)
+        await second.queue.idle()
+        #expect(try await ratings(f.dir) == before, "nothing written")
+        #expect(try PendingScoresJournal(url: f.journal).records.count == 1, "still kept for later")
+    }
+
     @Test func aPulledCardStopsTheTestAndRestoreFinishesOnceItIsBack() async throws {
         let f = try fixture()
         defer { f.remove() }

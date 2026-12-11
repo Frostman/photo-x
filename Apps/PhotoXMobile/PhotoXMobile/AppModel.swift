@@ -315,7 +315,8 @@ final class AppModel {
             guard mine == generation else { return }
             // On screen first, so the queue's events for it land.
             screen = .shoot(Shoot(folder: url, folderName: name, location: location, index: index, volume: volume))
-            guard let volume else { return }
+            // Nothing is ever written to a read-only folder, a replay neither.
+            guard let volume, !readOnlyFolders.contains(url.standardizedFileURL.path) else { return }
             // Unsaved changes from an earlier session.
             var current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)] = [:]
             for photo in index.photos {
