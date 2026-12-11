@@ -9,6 +9,8 @@ enum ViewerCommand: Equatable {
     case step(Int)
     case first
     case last
+    /// The next (1) or previous (-1) burst's first frame.
+    case burst(Int)
     case previousUnrated
     case nextUnrated
     case jump
@@ -33,7 +35,8 @@ enum ViewerCommand: Equatable {
 
     /// Every command, in menu order.
     static let all: [ViewerCommand] = ratingCommands + labelCommands
-        + [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .nextUnrated, .previousUnrated, .jump, .grid]
+        + [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .burst(1), .burst(-1),
+           .nextUnrated, .previousUnrated, .jump, .grid]
         + [.toggleDetails, .toggleAFOverlay, .toggleZoom, .help]
 
     /// Stable name, carried by the menu-bar item.
@@ -47,6 +50,7 @@ enum ViewerCommand: Equatable {
         case .step(let n): "step\(n)"
         case .first: "first"
         case .last: "last"
+        case .burst(let n): n > 0 ? "nextBurst" : "previousBurst"
         case .previousUnrated: "previousUnrated"
         case .nextUnrated: "nextUnrated"
         case .jump: "jump"
@@ -75,6 +79,7 @@ enum ViewerCommand: Equatable {
         case .step(let n): n > 0 ? "Forward \(n)" : "Back \(-n)"
         case .first: "First Photo"
         case .last: "Last Photo"
+        case .burst(let n): n > 0 ? "Next Burst" : "Previous Burst"
         case .previousUnrated: "Previous Unrated"
         case .nextUnrated: "Next Unrated"
         case .jump: "Go to Photo…"
@@ -99,6 +104,7 @@ enum ViewerCommand: Equatable {
         case .step(let n): n > 0 ? "⌥→" : "⌥←"
         case .first: "Home"
         case .last: "End"
+        case .burst(let n): n > 0 ? "⌘→" : "⌘←"
         case .previousUnrated: "["
         case .nextUnrated: "]"
         case .jump: "J"
@@ -168,7 +174,10 @@ enum KeyMap {
 
     static func command(for key: KeyPress) -> ViewerCommand? {
         let m = key.modifiers
-        // ⌘ and ⌃ belong to the system and the menus.
+        // ⌘← / ⌘→: bursts, as on the Mac.
+        if m == [.command], key.code == HID.right { return .burst(1) }
+        if m == [.command], key.code == HID.left { return .burst(-1) }
+        // Otherwise ⌘ and ⌃ belong to the system and the menus.
         guard !m.contains(.command), !m.contains(.control) else { return nil }
         switch key.code {
         case HID.right: return m == [] ? .step(1) : m == [.option] ? .step(10) : nil
@@ -272,6 +281,7 @@ enum ViewerKeyCommands {
             (n > 0 ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow, abs(n) > 1 ? .alternate : [])
         case .first: (UIKeyCommand.inputHome, [])
         case .last: (UIKeyCommand.inputEnd, [])
+        case .burst(let n): (n > 0 ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow, .command)
         case .previousUnrated: ("[", [])
         case .nextUnrated: ("]", [])
         case .jump: ("j", [])

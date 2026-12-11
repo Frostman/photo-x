@@ -88,9 +88,15 @@ struct KeyMapTests {
     @Test func commandAndControlBelongToTheSystem() {
         #expect(command(H.one + 2, "3", .command) == nil)
         #expect(command(H.r, "r", .control) == nil)
-        #expect(command(H.right, "UIKeyInputRightArrow", .command) == nil)
+        #expect(command(H.right, "UIKeyInputRightArrow", [.command, .shift]) == nil)
+        #expect(command(H.right, "UIKeyInputRightArrow", .control) == nil)
         #expect(command(H.r, "®", base: "r", .option) == nil)
         #expect(command(H.one + 2, "£", base: "3", .option) == nil)
+    }
+
+    @Test func commandArrowsMoveBetweenBursts() {
+        #expect(command(H.right, "UIKeyInputRightArrow", .command) == .burst(1))
+        #expect(command(H.left, "UIKeyInputLeftArrow", .command) == .burst(-1))
     }
 
     /// A held 3 or R must never score a run of photos: only moving repeats.
@@ -122,6 +128,7 @@ struct KeyMapTests {
             var m: KeyPress.Modifiers = []
             if flags.contains(.shift) { m.insert(.shift) }
             if flags.contains(.alternate) { m.insert(.option) }
+            if flags.contains(.command) { m.insert(.command) }
             guard let code = positions[input] else {
                 Issue.record("no position for \(input)")
                 continue

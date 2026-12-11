@@ -23,6 +23,8 @@ final class ViewerModel {
 
     let folder: URL
     let photos: [IndexedPhoto]
+    /// The shoot's bursts, by position in `photos`.
+    let bursts: Bursts
     private(set) var index: Int
     /// What's on screen: screen size, then full size once zoomed in.
     private(set) var image: CGImage?
@@ -74,10 +76,11 @@ final class ViewerModel {
     /// screen stays even when it stops matching.
     private let shownProvider: @MainActor () -> [Int]?
 
-    init(folder: URL, photos: [IndexedPhoto], startAt id: String, fs: any FileSystem, screenPixels: Int,
+    init(folder: URL, photos: [IndexedPhoto], bursts: Bursts? = nil, startAt id: String, fs: any FileSystem, screenPixels: Int,
          shown: @escaping @MainActor () -> [Int]? = { nil }) {
         self.folder = folder
         self.photos = photos
+        self.bursts = bursts ?? Bursts(photos)
         shownProvider = shown
         self.fs = fs
         self.screenPixels = screenPixels
@@ -182,6 +185,35 @@ final class ViewerModel {
     }
 
     func canGo(by step: Int) -> Bool { target(by: step) != nil }
+
+    // MARK: Bursts
+
+    /// The current photo's place in its burst, among the burst's shown
+    /// frames (1-based; where it would be when it isn't shown), or nil
+    /// when it isn't in a burst.
+    var burstPlace: (frame: Int, count: Int)? { Self.burstPlace(of: index, shown: shownPositions, bursts: bursts) }
+
+    nonisolated static func burstPlace(of index: Int, shown: [Int], bursts: Bursts) -> (frame: Int, count: Int)? {
+        guard let range = bursts.range(at: index) else { return nil }
+        let list = shown.filter { range.contains($0) }
+        let i = WindowModel.Shoot.insertionPoint(of: index, in: list)
+        let isShown = i < list.count && list[i] == index
+        return (i + (isShown ? 1 : 0), list.count)
+    }
+
+    /// The first shown frame of the next (`forward`) or previous burst, or
+    /// nil when there's none that way.
+    func burstTarget(forward: Bool) -> Int? {
+        Self.burstTarget(from: index, forward: forward, shown: shownPositions, bursts: bursts)
+    }
+
+    nonisolated static func burstTarget(from index: Int, forward: Bool, shown list: [Int], bursts: Bursts) -> Int? {
+        let here = bursts.burst(at: index)
+        func other(_ p: Int) -> Int? { bursts.burst(at: p).flatMap { $0 == here ? nil : $0 } }
+        let near = forward ? list.first { $0 > index && other($0) != nil } : list.last { $0 < index && other($0) != nil }
+        guard let burst = near.flatMap(other) else { return nil }
+        return list.first { bursts.burst(at: $0) == burst }
+    }
 
     /// Home / End would move: the first or last shown photo isn't this one.
     var canGoFirst: Bool { shownPositions.first.map { $0 != index } ?? false }
@@ -468,7 +500,9 @@ struct ViewerView: View {
                 .padding(.leading, open && edge == .leading ? Self.sidePanelWidth : 0)
                 .padding(.trailing, open && edge == .trailing ? Self.sidePanelWidth : 0)
             if open {
-                DetailsPanel(photo: model.current, image: model.image, edge: edge,
+                DetailsPanel(photo: model.current, image: model.image,
+                             burst: model.bursts.range(at: model.index).map { "Burst: frame \(model.index - $0.lowerBound + 1) of \($0.count)" },
+                             edge: edge,
                              maxHeight: max(200, viewSize.height * 0.5),
                              raw: model.hasRAW ? .init(showsRAW: model.variant == .raw, problem: model.rawProblem,
                                                        standardName: standardName, toggle: { model.toggleRAW() }) : nil,
@@ -569,6 +603,7 @@ struct ViewerView: View {
         case .step(let n): model.go(by: n)
         case .first: model.go(toShown: 0)
         case .last: model.go(toShown: .max)
+        case .burst(let n): if let target = model.burstTarget(forward: n > 0) { model.go(to: target) }
         case .previousUnrated, .nextUnrated:
             if let i = model.unrated(forward: command == .nextUnrated, { app.score(of: $0).isUnrated }) {
                 model.go(to: i)
@@ -592,6 +627,7 @@ struct ViewerView: View {
         case .step(let n): model.canGo(by: n)
         case .first: model.canGoFirst
         case .last: model.canGoLast
+        case .burst(let n): model.burstTarget(forward: n > 0) != nil
         default: true
         }
     }
@@ -725,8 +761,10 @@ struct ViewerView: View {
     private var positionPill: some View {
         let place = model.shownPlace
         let filtered = app.filter.isActive
+        let burst = model.burstPlace
         return HStack(spacing: 5) {
-            Text("\((place.position + (place.isShown ? 1 : 0)).formatted()) / \(place.count.formatted())")
+            Text("\((place.position + (place.isShown ? 1 : 0)).formatted()) / \(place.count.formatted())"
+                 + (burst.map { " · burst \($0.frame)/\($0.count)" } ?? ""))
             if filtered {
                 Image(systemName: place.isShown ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle")
                     .imageScale(.small)
@@ -740,7 +778,7 @@ struct ViewerView: View {
         .padding(.horizontal, 10).padding(.vertical, 5)
         .glassEffect()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.positionText(place, filtered: filtered))
+        .accessibilityLabel(Self.positionText(place, filtered: filtered) + (burst.map { ", burst frame \($0.frame) of \($0.count)" } ?? ""))
         .accessibilityIdentifier("viewer.position")
     }
 

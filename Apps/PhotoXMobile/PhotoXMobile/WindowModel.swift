@@ -41,6 +41,8 @@ final class WindowModel {
         let positions: [String: Int]
         /// Every day the shoot covers (nil: photos without a date).
         let shootDays: Set<ShotDay?>
+        /// Runs of frames from one press of the shutter, by position.
+        let bursts: Bursts
         /// Positions in `index.photos` of the photos the filter shows, in
         /// order. Rebuilt in one pass when a score or the filter changes.
         private(set) var shown: [Int]
@@ -65,6 +67,7 @@ final class WindowModel {
             days = index.photos.map { ShotDay($0.metadata?.captureTime) }
             positions = Dictionary(index.photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             shootDays = Set(days)
+            bursts = Bursts(index.photos)
             shown = Array(index.photos.indices)
         }
 
@@ -332,7 +335,7 @@ final class WindowModel {
     func openViewer(at id: String, screenPixels: Int) {
         guard case .shoot(let shoot) = screen else { return }
         lastViewed = id
-        viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, startAt: id, fs: fileSystem,
+        viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, bursts: shoot.bursts, startAt: id, fs: fileSystem,
                              screenPixels: screenPixels, shown: { [weak self] in self?.shownPositions })
     }
 

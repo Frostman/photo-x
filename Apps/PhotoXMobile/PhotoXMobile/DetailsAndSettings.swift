@@ -324,6 +324,8 @@ struct DetailsPanel: View {
     @Environment(WindowModel.self) private var app
     var photo: IndexedPhoto
     var image: CGImage?
+    /// "Burst: frame 3 of 5" (all its frames), nil for a single shot.
+    var burst: String? = nil
     /// The screen edge it's docked to.
     var edge: Edge
     /// Under the photo it scrolls past this height.
@@ -532,6 +534,7 @@ struct DetailsPanel: View {
             }
         }
         column("Files") {
+            if let burst { Text(burst).accessibilityIdentifier("details.burst") }
             ForEach([photo.photo.compressed, photo.photo.raw, photo.photo.sidecar, photo.photo.voiceMemo].compactMap { $0 }, id: \.name) { f in
                 Text("\(f.name) · \(ByteCountFormatter.string(fromByteCount: f.fingerprint.size, countStyle: .file))")
             }

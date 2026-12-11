@@ -283,7 +283,7 @@ struct ViewerMenuCommands: Commands {
         CommandMenu("Go") {
             items([.step(1), .step(-1), .step(10), .step(-10)])
             Divider()
-            items([.first, .last, .nextUnrated, .previousUnrated, .jump])
+            items([.first, .last, .burst(1), .burst(-1), .nextUnrated, .previousUnrated, .jump])
             Divider()
             items([.grid])
         }
