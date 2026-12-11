@@ -36,6 +36,8 @@ final class AppModel {
         var filter = PhotoFilter.none { didSet { if filter != oldValue { updateShown() } } }
         /// Each photo's day, in `index.photos` order.
         let days: [ShotDay?]
+        /// Each photo's place in `index.photos`, by ID.
+        let positions: [String: Int]
         /// Every day the shoot covers (nil: photos without a date).
         let shootDays: Set<ShotDay?>
         /// Positions in `index.photos` of the photos the filter shows, in
@@ -60,6 +62,7 @@ final class AppModel {
             self.index = index
             self.volume = volume
             days = index.photos.map { ShotDay($0.metadata?.captureTime) }
+            positions = Dictionary(index.photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             shootDays = Set(days)
             shown = Array(index.photos.indices)
         }
@@ -113,7 +116,7 @@ final class AppModel {
         }
 
         func score(_ id: String) -> Score {
-            scores[id] ?? index.photos.first { $0.id == id }?.score ?? .none
+            scores[id] ?? photo(id)?.score ?? .none
         }
 
         /// Counts as shown: from indexing, with every change since.
@@ -141,7 +144,7 @@ final class AppModel {
             } + strayChanges.count + waitingForUnreadable.count
         }
 
-        func photo(_ id: String) -> IndexedPhoto? { index.photos.first { $0.id == id } }
+        func photo(_ id: String) -> IndexedPhoto? { positions[id].map { index.photos[$0] } }
     }
 
     enum Screen: Equatable {
@@ -466,7 +469,7 @@ final class AppModel {
         guard case .shoot(let shoot) = screen else { return "No shoot open." }
         guard !readOnlyFolders.contains(shoot.folder.standardizedFileURL.path) else { return "This folder is read-only." }
         guard shoot.volume != nil else { return "This location can’t be written to." }
-        guard let photo = shoot.index.photos.first(where: { $0.id == id }) else { return "Unknown photo." }
+        guard let photo = shoot.photo(id) else { return "Unknown photo." }
         if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
         if !forCardTest, let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),
            test.holds(sidecarName: photo.photo.sidecarName, photo: Self.check(photo)) {
@@ -545,13 +548,13 @@ final class AppModel {
         if let reason = scoringBlocked(id, forCardTest: pin != nil) { return refuse(reason) }
         if let pin {
             guard case .shoot(let open) = screen, open.folder == pin.folder,
-                  let photo = open.index.photos.first(where: { $0.id == id }), Self.check(photo) == pin.photo,
+                  let photo = open.photo(id), Self.check(photo) == pin.photo,
                   case .fields = photo.sidecar else {
                 return refuse("The tested shoot isn’t the open one any more.")
             }
         }
         guard case .shoot(let shoot) = screen, let volume = shoot.volume,
-              let photo = shoot.index.photos.first(where: { $0.id == id }), let onDisk = photo.sidecar.fields else { return false }
+              let photo = shoot.photo(id), let onDisk = photo.sidecar.fields else { return false }
         guard let (intent, after) = make(shoot.score(id)) else { return true }
         let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
         let check = Self.check(photo)
