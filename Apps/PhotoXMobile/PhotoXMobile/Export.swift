@@ -275,10 +275,20 @@ final class ExportModel {
         photosPlan.items.filter { record.state($0.key) == .maybe }
     }
 
-    /// Photos PhotoX sent before, or already in the album.
+    /// Add the photos PhotoX sent before again (the user deleted them in
+    /// Photos since). Those found in the album are still skipped.
+    var addAgain = false
+
+    /// Photos PhotoX sent before, and not found in the album.
+    var sentBefore: [PhotosItem] {
+        let there = inAlbum ?? []
+        return photosPlan.items.filter { record.contains($0.key) && !there.contains($0.key) }
+    }
+
+    /// Photos skipped: in the album, or (unless `addAgain`) sent before.
     var alreadyInPhotos: [PhotosItem] {
         let there = inAlbum ?? []
-        return photosPlan.items.filter { record.contains($0.key) || there.contains($0.key) }
+        return photosPlan.items.filter { there.contains($0.key) || (!addAgain && record.contains($0.key)) }
     }
 
     /// The photos Photos would get now.
@@ -368,7 +378,8 @@ final class ExportModel {
     private func startAdding() {
         stop.set(false)
         let items = photosPlan.items, folder = folder, read = read, stop = stop
-        let skip = inAlbum ?? [], album = album, library = photosLibrary, albums = photosAlbums, record = record
+        let skip = inAlbum ?? [], addAgain = addAgain, album = album, library = photosLibrary, albums = photosAlbums
+        let record = record
         begin(.adding(PhotosExporter.Progress()))
         let finished = finished
         let last = Mutex<Double>(0)
@@ -387,7 +398,8 @@ final class ExportModel {
             if let album { RecentAlbums.use(album.id) }
             let outcome = await Task.detached(priority: .userInitiated) {
                 defer { finished.signal() }
-                return await PhotosExporter.run(items, from: folder, album: album?.id, skip: skip, record: record,
+                return await PhotosExporter.run(items, from: folder, album: album?.id, skip: skip, addAgain: addAgain,
+                                                record: record,
                                                 library: library, read: read,
                                                 progress: { [weak self] p in
                                                     guard Self.due(p.current == nil || p.done == 0, last) else { return }

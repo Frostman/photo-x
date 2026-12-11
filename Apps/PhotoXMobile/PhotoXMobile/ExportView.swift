@@ -290,15 +290,34 @@ struct ExportView: View {
         let there = model.alreadyInPhotos
         if model.album != nil, model.inAlbum == nil {
             HStack(spacing: 8) { ProgressView(); Text("Checking the album…") }.font(.caption).foregroundStyle(.secondary)
-        } else if !there.isEmpty {
-            let maybe = Set(model.maybeInPhotos.map(\.key))
-            Note(text: "\(there.count) already in Photos, skipped", tint: .primary, open: $photosOpen, id: "export.alreadyInPhotos") {
-                NameList(title: model.album == nil ? "Sent before" : "Sent before or in the album",
-                         names: there.filter { !maybe.contains($0.key) }.map(\.file.name))
-                if !maybe.isEmpty {
-                    NameList(title: "Maybe in Photos (PhotoX was stopped while adding them; check Photos)",
-                             names: model.maybeInPhotos.map(\.file.name))
+        } else {
+            if !there.isEmpty {
+                let maybe = Set(model.maybeInPhotos.map(\.key))
+                Note(text: "\(there.count) already in Photos, skipped", tint: .primary, open: $photosOpen, id: "export.alreadyInPhotos") {
+                    NameList(title: model.addAgain ? "In the album" : model.album == nil ? "Sent before" : "Sent before or in the album",
+                             names: there.filter { model.addAgain || !maybe.contains($0.key) }.map(\.file.name))
+                    if !model.addAgain, !maybe.isEmpty {
+                        NameList(title: "Maybe in Photos (PhotoX was stopped while adding them; check Photos)",
+                                 names: model.maybeInPhotos.map(\.file.name))
+                    }
                 }
+            }
+            let sent = model.sentBefore.count
+            if sent > 0 {
+                Toggle(isOn: $model.addAgain) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Add the \(sent) sent before again")
+                        Text(model.album == nil
+                             ? "If you deleted them in Photos. Otherwise Photos gets a second copy."
+                             : "If you deleted them in Photos. Those already in the album stay skipped.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.footnote)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(.fill.tertiary, in: .rect(cornerRadius: 10))
+                .accessibilityIdentifier("export.addAgain")
             }
         }
         Text("Stars go along as Photos ratings, labels as keywords (photox-green…).")
