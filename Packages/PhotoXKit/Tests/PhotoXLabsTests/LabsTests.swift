@@ -182,6 +182,9 @@ struct LabsTests {
         var runs = try #require(json["runs"] as? [[String: Any]])
         for key in ["loadReadMs", "loadReadMB", "screenDecodeMs", "fullDecodeMs", "parallel", "histogramMs",
                     "rawReadMs", "rawScreenLoadMs", "rawFailures"] { runs[0][key] = nil }
+        var context = try #require(runs[0]["context"] as? [String: Any])
+        context["windows"] = nil
+        runs[0]["context"] = context
         json["runs"] = runs
         let url = FileManager.default.temporaryDirectory.appending(path: "photox-labs-\(UUID().uuidString)/labs.json")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -192,6 +195,16 @@ struct LabsTests {
         #expect(loaded.first?.loadReadMs == nil && loaded.first?.parallel == nil)
         #expect(!LabsReport.text(loaded[0], includeNames: false).contains("of which"))
         #expect(!LabsReport.text(loaded[0], includeNames: false).contains("RAW ("))
+    }
+
+    @Test func aRunWithOtherWindowsOpenSaysSo() {
+        var context = Self.context
+        #expect(!LabsReport.text(BenchmarkResult(date: Date(), context: context, repeatRun: false, thermalStart: "nominal"),
+                                 includeNames: false).contains("windows open"))
+        context.windows = 2
+        let text = LabsReport.text(BenchmarkResult(date: Date(), context: context, repeatRun: false, thermalStart: "nominal"),
+                                   includeNames: false)
+        #expect(text.contains("2 PhotoX windows open"))
     }
 
     @Test func historyKeepsNewestFirstCapsAndSurvivesReload() throws {

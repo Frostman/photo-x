@@ -18,13 +18,17 @@ public struct LabsContext: Codable, Sendable, Equatable {
     public var location: String
     public var folderName: String
     public var volumeName: String?
+    /// PhotoX windows open during the run (nil: one, or recorded before
+    /// windows): another window's work skews the numbers.
+    public var windows: Int?
 
-    public init(device: String, system: String, location: String, folderName: String, volumeName: String?) {
+    public init(device: String, system: String, location: String, folderName: String, volumeName: String?, windows: Int? = nil) {
         self.device = device
         self.system = system
         self.location = location
         self.folderName = folderName
         self.volumeName = volumeName
+        self.windows = windows
     }
 }
 

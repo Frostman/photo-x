@@ -203,8 +203,9 @@ public enum LabsReport {
             place += " “\(c.folderName)”"
             if let volume = c.volumeName { place += " on “\(volume)”" }
         }
+        let windows = (c.windows ?? 1) > 1 ? " · \(c.windows ?? 1) PhotoX windows open" : ""
         return "\(title) · \(localTime(date))"
-            + " · \(c.device), iOS \(c.system) · \(place)"
+            + " · \(c.device), iOS \(c.system) · \(place)" + windows
     }
 
     /// Local date and time, `2026-12-08 10:43`.

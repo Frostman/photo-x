@@ -145,10 +145,16 @@ final class LabsModel {
         lastCheck = nil
     }
 
+    /// PhotoX windows open now (nil when just one).
+    static var windowCount: Int? {
+        let count = UIApplication.shared.connectedScenes.count { $0.session.role == .windowApplication }
+        return count > 1 ? count : nil
+    }
+
     static func context(_ folder: URL, _ location: FolderLocation) -> LabsContext {
         LabsContext(device: DeviceModel.identifier, system: UIDevice.current.systemVersion,
                     location: location.kind.rawValue, folderName: folder.lastPathComponent,
-                    volumeName: location.volumeName)
+                    volumeName: location.volumeName, windows: windowCount)
     }
 }
 
