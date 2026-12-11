@@ -3,7 +3,8 @@
 // (Apps/PhotoXMobile) now and by the Mac rebuild later.
 //
 // Dependencies run one way: Model ← Files ← Metadata ← Sidecar / Indexing;
-// Imaging reads through Files; Overlay depends on Model only; Labs (timings
+// Imaging reads through Files; Export copies through Files' export side;
+// Overlay depends on Model only; Labs (timings
 // and the card test for the app's Labs screen) sits on top of Indexing,
 // Imaging and Sidecar. Nothing here imports UIKit, AppKit or SwiftUI.
 import PackageDescription
@@ -20,6 +21,7 @@ let package = Package(
         .library(name: "PhotoXImaging", targets: ["PhotoXImaging"]),
         .library(name: "PhotoXOverlay", targets: ["PhotoXOverlay"]),
         .library(name: "PhotoXLabs", targets: ["PhotoXLabs"]),
+        .library(name: "PhotoXExport", targets: ["PhotoXExport"]),
         // Fakes for tests (in-memory FileSystem). Never linked into the app.
         .library(name: "PhotoXTestSupport", targets: ["PhotoXTestSupport"]),
     ],
@@ -32,6 +34,7 @@ let package = Package(
         .target(name: "PhotoXImaging", dependencies: ["PhotoXModel", "PhotoXFiles"]),
         .target(name: "PhotoXOverlay", dependencies: ["PhotoXModel"]),
         .target(name: "PhotoXLabs", dependencies: ["PhotoXModel", "PhotoXFiles", "PhotoXIndexing", "PhotoXImaging", "PhotoXSidecar"]),
+        .target(name: "PhotoXExport", dependencies: ["PhotoXModel", "PhotoXFiles"]),
         .target(name: "PhotoXTestSupport", dependencies: ["PhotoXModel", "PhotoXFiles"]),
 
         .testTarget(name: "PhotoXModelTests", dependencies: ["PhotoXModel"]),
@@ -41,6 +44,7 @@ let package = Package(
         .testTarget(name: "PhotoXIndexingTests", dependencies: ["PhotoXIndexing", "PhotoXModel", "PhotoXFiles", "PhotoXSidecar", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXImagingTests", dependencies: ["PhotoXImaging", "PhotoXModel", "PhotoXFiles", "PhotoXMetadata", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXOverlayTests", dependencies: ["PhotoXOverlay"]),
+        .testTarget(name: "PhotoXExportTests", dependencies: ["PhotoXExport", "PhotoXModel", "PhotoXFiles"]),
         .testTarget(name: "PhotoXLabsTests", dependencies: ["PhotoXLabs", "PhotoXIndexing", "PhotoXModel", "PhotoXFiles", "PhotoXSidecar", "PhotoXTestSupport"]),
     ]
 )

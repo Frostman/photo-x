@@ -4,9 +4,10 @@ import PhotoXModel
 /// Every file access PhotoXKit makes goes through this protocol, so tests can
 /// swap in a fake (see `PhotoXTestSupport`) and count or fail reads.
 ///
-/// Read side only for now. The write side (temp file, full sync, rename,
-/// folder flush, volume identity) arrives with the sidecar writer, and only
-/// that writer may use it.
+/// Read side only. The write sides are separate protocols with their own
+/// narrow rules: `SidecarFileSystem` (only the sidecar writer uses it) and
+/// `ExportFileSystem` (only the exporter uses it, never on the shoot's own
+/// folder).
 public protocol FileSystem: Sendable {
     /// Names of the entries directly inside `folder`, unsorted, unfiltered
     /// (hidden files and AppleDouble `._*` included). One directory read; no
@@ -25,8 +26,10 @@ public protocol FileSystem: Sendable {
 public struct FileSystemError: Error, Equatable, Sendable, CustomStringConvertible {
     public enum Operation: String, Sendable {
         case list, attributes, open, read
-        // Write side (sidecars only).
+        // Write side (sidecars, and export into a folder the user picks).
         case volume, create, write, sync, rename, remove
+        /// The export target is refused (it's the photos' own folder).
+        case target
     }
 
     public var operation: Operation
