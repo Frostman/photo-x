@@ -179,7 +179,10 @@ enum ImageContainer {
             itemCount = Int(n); p += 4
         }
         var out: [UInt32: [(offset: Int, length: Int)]] = [:]
+        // An extent entry that takes no bytes can't advance: a damaged box.
+        let extentBytes = indexSize + offsetSize + lengthSize
         for _ in 0 ..< min(itemCount, 10_000) {
+            guard p < iloc.end else { break }
             let id: UInt32
             if version < 2 {
                 guard let v = b.u16(p) else { break }
@@ -196,6 +199,9 @@ enum ImageContainer {
             p += 2   // data reference index
             guard let base = b.uintBE(p, size: baseSize), let extentCount = b.u16(p + baseSize) else { break }
             p += baseSize + 2
+            // Real files have one extent or a few; never more than the box holds.
+            guard extentCount <= 64, extentCount == 0 || extentBytes > 0,
+                  p + Int(extentCount) * extentBytes <= iloc.end else { return out }
             var list: [(offset: Int, length: Int)] = []
             for _ in 0 ..< Int(extentCount) {
                 p += indexSize

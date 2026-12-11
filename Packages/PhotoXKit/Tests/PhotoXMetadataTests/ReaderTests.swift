@@ -34,6 +34,18 @@ struct ReaderTests {
         #expect(n?.model == "ILCE-1M2")
     }
 
+    /// A damaged iloc whose extents take no bytes: 10,000 items claiming
+    /// 65,535 extents each. Read as is, that's billions of entries; it must
+    /// be refused quickly instead.
+    @Test func aDamagedItemLocationBoxIsRefused() throws {
+        var payload: [UInt8] = [0x00, 0x00] + Synthetic.be16(10_000)
+        for id in 1 ... 10_000 { payload += Synthetic.be16(UInt16(id)) + Synthetic.be16(0) + Synthetic.be16(0xFFFF) }
+        let started = Date()
+        let (m, _) = try read("BAD.HIF", Synthetic.heif(tiff: Synthetic.sonyTIFF(), ilocPayload: payload))
+        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(m?.model == nil, "no EXIF from a damaged box")
+    }
+
     @Test func heifWithExifPastThePrefixTakesASecondRead() throws {
         let padding = MetadataReader.prefixLength + 1000
         let (m, counts) = try read("FAR.HIF", Synthetic.heif(tiff: Synthetic.sonyTIFF(), padding: padding))

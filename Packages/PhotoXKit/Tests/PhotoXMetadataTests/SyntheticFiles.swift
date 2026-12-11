@@ -204,7 +204,8 @@ enum Synthetic {
     /// HEIF: ftyp, meta (pitm, iinf, iloc, iprp with irot), mdat. Item 1 is
     /// the primary image, item 2 the EXIF. `irotItem` gets the rotation;
     /// `padding` puts that many bytes in front of the EXIF in mdat.
-    static func heif(tiff: [UInt8], irot: UInt8? = 1, irotItem: UInt16 = 1, padding: Int = 0) -> [UInt8] {
+    static func heif(tiff: [UInt8], irot: UInt8? = 1, irotItem: UInt16 = 1, padding: Int = 0,
+                     ilocPayload: [UInt8]? = nil) -> [UInt8] {
         let exifPayload = be32(6) + Array("Exif".utf8) + [0, 0] + tiff
         let image = [UInt8](repeating: 0xAB, count: 32)
         func meta(mdatStart: Int) -> [UInt8] {
@@ -213,9 +214,9 @@ enum Synthetic {
             let infe1 = fullBox("infe", version: 2, be16(1) + be16(0) + Array("hvc1".utf8) + [0])
             let infe2 = fullBox("infe", version: 2, be16(2) + be16(0) + Array("Exif".utf8) + [0])
             let iinf = fullBox("iinf", be16(2) + infe1 + infe2)
-            let iloc = fullBox("iloc", [0x44, 0x00] + be16(2)
+            let iloc = fullBox("iloc", ilocPayload ?? ([0x44, 0x00] + be16(2)
                 + be16(1) + be16(0) + be16(1) + be32(imageOffset) + be32(UInt32(image.count))
-                + be16(2) + be16(0) + be16(1) + be32(exifOffset) + be32(UInt32(exifPayload.count)))
+                + be16(2) + be16(0) + be16(1) + be32(exifOffset) + be32(UInt32(exifPayload.count))))
             var ipco = box("ispe", [0, 0, 0, 0] + be32(8640) + be32(5760))
             var ipmaEntries = be16(1) + [1, 0x81]   // item 1 → ispe (essential)
             var entryCount: UInt32 = 1
