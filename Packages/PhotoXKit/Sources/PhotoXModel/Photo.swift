@@ -2,7 +2,7 @@
 /// camera's voice memo). A lone ARW or HIF/JPG is still a photo.
 public struct Photo: Sendable, Hashable, Identifiable {
     /// The stem as the photo's image file spells it (`DSC00001`).
-    public var stem: String
+    public var stem: String { didSet { id = stem.lowercased() } }
     public var raw: PhotoFile?
     /// HIF/HEIF/HEIC, else JPG. When both exist the HIF wins, as on the Mac.
     public var compressed: PhotoFile?
@@ -16,6 +16,7 @@ public struct Photo: Sendable, Hashable, Identifiable {
     public init(stem: String, raw: PhotoFile? = nil, compressed: PhotoFile? = nil, sidecar: PhotoFile? = nil,
                 voiceMemo: PhotoFile? = nil, ignored: [PhotoFile] = []) {
         self.stem = stem
+        id = stem.lowercased()
         self.raw = raw
         self.compressed = compressed
         self.sidecar = sidecar
@@ -23,8 +24,9 @@ public struct Photo: Sendable, Hashable, Identifiable {
         self.ignored = ignored
     }
 
-    /// Stems match ignoring case, so this is unique within a folder.
-    public var id: String { stem.lowercased() }
+    /// Stems match ignoring case, so this is unique within a folder. Kept,
+    /// not recomputed: the app looks photos up by it all the time.
+    public private(set) var id: String
 
     /// The file metadata and thumbnails come from: HIF/JPG, else the ARW.
     public var mainImage: PhotoFile? { compressed ?? raw }
