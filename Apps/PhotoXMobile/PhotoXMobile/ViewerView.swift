@@ -468,6 +468,8 @@ struct ViewerView: View {
     @State private var showingSettings = false
     @State private var showingHelp = false
     @State private var jumping = false
+    /// "3 frames rejected" after G, for a moment.
+    @State private var rejectedNote: String?
     /// Share is copying or its sheet is up: the viewer's keys are off.
     @State private var sharing = false
     @State private var jumpText = ""
@@ -584,6 +586,23 @@ struct ViewerView: View {
         action.movesToNextPhoto && nextPhotoAfterRating
     }
 
+    /// "Keep this, reject the rest" (G, or the Reject button's list): then
+    /// on to the next burst's first frame when "Next photo after rating" is
+    /// on, with a short note of what changed.
+    private func rejectRest() {
+        let id = model.current.id
+        Task {
+            let n = await app.rejectRest(of: id)
+            guard n > 0 else { return }
+            rejectedNote = n == 1 ? "1 frame rejected" : "\(n) frames rejected"
+            if app.nextPhotoAfterRating, model.current.id == id, let next = model.burstTarget(forward: true) {
+                model.go(to: next)
+            }
+            try? await Task.sleep(for: .seconds(2.5))
+            rejectedNote = nil
+        }
+    }
+
     private func scored(_ action: ScoreAction, _ id: String) {
         if action.movesToNextPhoto, app.nextPhotoAfterRating, model.current.id == id { model.go(by: 1) }
     }
@@ -604,6 +623,7 @@ struct ViewerView: View {
         case .first: model.go(toShown: 0)
         case .last: model.go(toShown: .max)
         case .burst(let n): if let target = model.burstTarget(forward: n > 0) { model.go(to: target) }
+        case .rejectRest: rejectRest()
         case .previousUnrated, .nextUnrated:
             if let i = model.unrated(forward: command == .nextUnrated, { app.score(of: $0).isUnrated }) {
                 model.go(to: i)
@@ -628,6 +648,7 @@ struct ViewerView: View {
         case .first: model.canGoFirst
         case .last: model.canGoLast
         case .burst(let n): model.burstTarget(forward: n > 0) != nil
+        case .rejectRest: app.scoringBlocked(model.current.id) == nil && !app.rejectRestTargets(of: model.current.id).isEmpty
         default: true
         }
     }
@@ -682,6 +703,18 @@ struct ViewerView: View {
             .padding(12)
         }
         .overlay(alignment: .top) { UnsavedBanner().padding(.top, 56) }
+        .overlay(alignment: .top) {
+            if let rejectedNote {
+                Text(rejectedNote)
+                    .font(.footnote)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .glassEffect()
+                    .padding(.top, 56)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("viewer.rejectedNote")
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: rejectedNote)
         .overlay(alignment: app.settings.leftHanded ? .bottomTrailing : .bottomLeading) {
             // At accessibility text sizes the position pill goes above the
             // buttons, so the row stays clear of the rating side.
@@ -726,7 +759,7 @@ struct ViewerView: View {
                         .padding(8).glassEffect(in: .rect(cornerRadius: 10))
                         .accessibilityIdentifier("rating.blockedReason")
                 }
-                RatingButtons(photoID: model.current.id) { action, id in scored(action, id) }
+                RatingButtons(photoID: model.current.id, rejectRest: rejectRest) { action, id in scored(action, id) }
                 ScorePill(photoID: model.current.id)
             }
             .padding(12)
@@ -1121,6 +1154,8 @@ struct ZoomableImage: UIViewRepresentable {
 struct RatingButtons: View {
     @Environment(WindowModel.self) private var app
     var photoID: String
+    /// "Reject N other frames" on a burst frame (the viewer moves on after).
+    var rejectRest: () -> Void = {}
     /// Called after a successful change, with the photo it was for.
     var didScore: (ScoreAction, String) -> Void
 
@@ -1214,17 +1249,34 @@ struct RatingButtons: View {
     // The same slot either way, so the bar doesn't move. Like the other
     // buttons it shows what a tap sets: on a rejected photo that's
     // unrated, a thin empty star.
-    private var rejectButton: some View {
+    @ViewBuilder private var rejectButton: some View {
         let rejected = app.currentScore(photoID).isRejected
-        return Button { act(rejected ? .unreject : .rejectTap) } label: {
-            Group {
-                if rejected {
-                    Image(systemName: "star").font(.title2.weight(.light)).foregroundStyle(.white)
-                } else {
-                    Image(systemName: "xmark").font(.title2.bold()).foregroundStyle(.red)
-                }
+        let rest = app.rejectRestTargets(of: photoID).count
+        let label = Group {
+            if rejected {
+                Image(systemName: "star").font(.title2.weight(.light)).foregroundStyle(.white)
+            } else {
+                Image(systemName: "xmark").font(.title2.bold()).foregroundStyle(.red)
             }
-            .frame(width: 52, height: 52)
+        }
+        .frame(width: 52, height: 52)
+        Group {
+            if rest > 0 {
+                // On a burst frame, holding it offers the rest of the burst,
+                // saying exactly what it will do (there's no undo).
+                Menu {
+                    Button(rejected ? "Unreject" : "Reject", systemImage: rejected ? "star" : "xmark") {
+                        act(rejected ? .unreject : .rejectTap)
+                    }
+                    Button(rest == 1 ? "Reject 1 other frame" : "Reject \(rest) other frames", systemImage: "rectangle.stack.badge.minus",
+                           role: .destructive) { rejectRest() }
+                        .accessibilityIdentifier("rating.rejectRest")
+                } label: { label } primaryAction: {
+                    act(rejected ? .unreject : .rejectTap)
+                }
+            } else {
+                Button { act(rejected ? .unreject : .rejectTap) } label: { label }
+            }
         }
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel(rejected ? "Unreject" : "Reject")

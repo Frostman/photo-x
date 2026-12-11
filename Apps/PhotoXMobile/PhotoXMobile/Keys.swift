@@ -11,6 +11,8 @@ enum ViewerCommand: Equatable {
     case last
     /// The next (1) or previous (-1) burst's first frame.
     case burst(Int)
+    /// Keep this frame, reject the burst's other frames (G).
+    case rejectRest
     case previousUnrated
     case nextUnrated
     case jump
@@ -29,7 +31,7 @@ enum ViewerCommand: Equatable {
 
     /// Stars, Clear and Reject.
     static let ratingCommands: [ViewerCommand] = (1 ... 5).reversed().map { .score(.setRating(Rating($0)!)) }
-        + [.score(.clearRating), .score(.rejectTap)]
+        + [.score(.clearRating), .score(.rejectTap), .rejectRest]
     /// The colours and No Label.
     static let labelCommands: [ViewerCommand] = ColorLabel.allCases.map { .score(.setLabel($0)) } + [.score(.setLabel(nil))]
 
@@ -51,6 +53,7 @@ enum ViewerCommand: Equatable {
         case .first: "first"
         case .last: "last"
         case .burst(let n): n > 0 ? "nextBurst" : "previousBurst"
+        case .rejectRest: "rejectRest"
         case .previousUnrated: "previousUnrated"
         case .nextUnrated: "nextUnrated"
         case .jump: "jump"
@@ -80,6 +83,7 @@ enum ViewerCommand: Equatable {
         case .first: "First Photo"
         case .last: "Last Photo"
         case .burst(let n): n > 0 ? "Next Burst" : "Previous Burst"
+        case .rejectRest: "Reject Rest of Burst"
         case .previousUnrated: "Previous Unrated"
         case .nextUnrated: "Next Unrated"
         case .jump: "Go to Photo…"
@@ -105,6 +109,7 @@ enum ViewerCommand: Equatable {
         case .first: "Home"
         case .last: "End"
         case .burst(let n): n > 0 ? "⌘→" : "⌘←"
+        case .rejectRest: "G"
         case .previousUnrated: "["
         case .nextUnrated: "]"
         case .jump: "J"
@@ -162,7 +167,7 @@ struct KeyPress: Equatable {
 /// Latin letter (a Russian layout's R key types "к").
 enum KeyMap {
     enum HID {
-        static let a = 0x04, i = 0x0C, j = 0x0D, r = 0x15
+        static let a = 0x04, g = 0x0A, i = 0x0C, j = 0x0D, r = 0x15
         /// 1…9 are 0x1E…0x26; 0 is 0x27.
         static let one = 0x1E, zero = 0x27
         static let escape = 0x29, space = 0x2C
@@ -200,6 +205,7 @@ enum KeyMap {
         if key.characters == "?" { return .help }
         switch character(key) {
         case "r": return .score(.rejectTap)
+        case "g": return .rejectRest
         case "i": return .toggleDetails
         case "a": return .toggleAFOverlay
         case "j": return .jump
@@ -227,7 +233,7 @@ enum KeyMap {
     private static func character(_ key: KeyPress) -> String? {
         let typed = key.base.lowercased()
         if typed.count == 1, typed.unicodeScalars.allSatisfy(\.isASCII) { return typed }
-        return [HID.r: "r", HID.i: "i", HID.a: "a", HID.j: "j",
+        return [HID.r: "r", HID.g: "g", HID.i: "i", HID.a: "a", HID.j: "j",
                 HID.openBracket: "[", HID.closeBracket: "]"][key.code]
     }
 }
@@ -282,6 +288,7 @@ enum ViewerKeyCommands {
         case .first: (UIKeyCommand.inputHome, [])
         case .last: (UIKeyCommand.inputEnd, [])
         case .burst(let n): (n > 0 ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow, .command)
+        case .rejectRest: ("g", [])
         case .previousUnrated: ("[", [])
         case .nextUnrated: ("]", [])
         case .jump: ("j", [])

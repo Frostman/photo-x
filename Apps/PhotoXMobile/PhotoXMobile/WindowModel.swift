@@ -656,6 +656,38 @@ final class WindowModel {
         return true
     }
 
+    // MARK: Bursts
+
+    /// The frames G would reject for the photo `id`: the other frames of
+    /// its burst the grid shows (hidden frames are never touched), not
+    /// rejected already, and, unless "G rejects" is All, without stars (a
+    /// colour label alone doesn't protect a frame). Empty off a burst.
+    func rejectRestTargets(of id: String) -> [String] {
+        guard case .shoot(let shoot) = screen, let position = shoot.positions[id],
+              let range = shoot.bursts.range(at: position) else { return [] }
+        let all = settings.gRejectsAll
+        // The burst's frames among the shown ones (sorted): one search.
+        let from = Shoot.insertionPoint(of: range.lowerBound, in: shoot.shown)
+        return shoot.shown[from...].prefix { range.contains($0) }.compactMap { p in
+            guard p != position else { return nil }
+            let score = shoot.score(at: p)
+            guard !score.isRejected, all || score.rating == .unrated else { return nil }
+            return shoot.index.photos[p].id
+        }
+    }
+
+    /// "Keep this, reject the rest": rejects `rejectRestTargets(of:)`, one
+    /// at a time through the write queue like any change. Returns how many
+    /// were rejected.
+    @discardableResult
+    func rejectRest(of id: String) async -> Int {
+        var done = 0
+        for target in rejectRestTargets(of: id) where scoringBlocked(target) == nil {
+            if await score(.rejectTap, photo: target) { done += 1 }
+        }
+        return done
+    }
+
     /// What identifies a photo for the journal: capture time and main file size.
     static func check(_ photo: IndexedPhoto) -> PhotoCheck {
         let main = photo.photo.raw ?? photo.photo.compressed

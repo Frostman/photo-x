@@ -46,14 +46,55 @@ final class BurstTests: XCTestCase {
         XCTAssertTrue(position.label.contains("burst frame 2 of 4"), position.label)
         shot(app, "bursts-viewer")
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
-        // ⌘→: the next burst's first frame (DSC00007).
-        app.typeKey(.rightArrow, modifierFlags: .command)
+        // ⌘→: the next burst's first frame (DSC00007). The viewer takes the
+        // keyboard a moment after it opens: press again until it answers.
         let info = app.descendants(matching: .any)["viewer.info"]
-        XCTAssertTrue(NSPredicate(format: "label BEGINSWITH 'DSC00007'").evaluate(with: info) || {
-            _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH 'DSC00007'"), object: info)], timeout: 5)
-            return info.label.hasPrefix("DSC00007")
-        }(), info.label)
-        app.typeKey(.leftArrow, modifierFlags: .command)
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH 'DSC00002'"), object: info)], timeout: 5), .completed, info.label)
+        XCTAssertTrue(press(app, .rightArrow, until: "DSC00007", info), info.label)
+        XCTAssertTrue(press(app, .leftArrow, until: "DSC00002", info), info.label)
+    }
+
+    @MainActor
+    private func press(_ app: XCUIApplication, _ key: XCUIKeyboardKey, until stem: String, _ info: XCUIElement) -> Bool {
+        for _ in 0 ..< 3 {
+            app.typeKey(key, modifierFlags: .command)
+            let seen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", stem), object: info)
+            if XCTWaiter.wait(for: [seen], timeout: 3) == .completed { return true }
+        }
+        return false
+    }
+
+    /// G (iPad keyboard) or holding Reject (touch) on DSC00002: the burst's
+    /// other 3 frames are rejected, a note says so, and the viewer goes on
+    /// to the next burst (DSC00007).
+    @MainActor
+    func testRejectingTheRestOfABurstMovesOn() throws {
+        let app = launch()
+        let tile = app.descendants(matching: .any)["grid.tile.DSC00002"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 20))
+        tile.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["viewer.position"].waitForExistence(timeout: 10))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            app.typeKey("g", modifierFlags: [])
+        } else {
+            let reject = app.descendants(matching: .any)["rating.reject"]
+            XCTAssertTrue(reject.waitForExistence(timeout: 5))
+            reject.press(forDuration: 1.0)
+            let item = app.buttons["Reject 3 other frames"]
+            XCTAssertTrue(item.waitForExistence(timeout: 5), "the hold list says what it will do")
+            shot(app, "bursts-reject-list")
+            item.tap()
+        }
+        let note = app.descendants(matching: .any)["viewer.rejectedNote"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertEqual(note.label, "3 frames rejected")
+        let info = app.descendants(matching: .any)["viewer.info"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH 'DSC00007'"), object: info)], timeout: 5),
+                       .completed, info.label)
+        // Back in the grid the other three show as rejected.
+        app.descendants(matching: .any)["viewer.close"].tap()
+        let third = app.descendants(matching: .any)["grid.tile.DSC00004"]
+        XCTAssertTrue(third.waitForExistence(timeout: 10))
+        XCTAssertTrue(third.label.contains("rejected"), third.label)
+        XCTAssertFalse(app.descendants(matching: .any)["grid.tile.DSC00002"].label.contains("rejected"))
     }
 }

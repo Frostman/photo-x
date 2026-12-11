@@ -1,5 +1,6 @@
 import Foundation
 import PhotoXFiles
+import PhotoXModel
 import Testing
 import PhotoXIndexing
 @testable import PhotoXMobile
@@ -89,5 +90,57 @@ struct BurstFixtureTests {
         #expect(index.photos.count == 12)
         #expect(index.photos[1].metadata?.sony?.releaseMode == 2)
         #expect(Bursts(index.photos).ranges == [1 ..< 5, 6 ..< 9, 9 ..< 11])
+    }
+}
+
+/// G: keep this frame, reject the burst's other shown frames.
+@MainActor
+struct RejectRestTests {
+    func open(_ settings: (AppSettings) -> Void = { _ in }) async throws -> (WindowModel, URL, URL) {
+        let id = UUID().uuidString
+        let dir = try TestLaunch.makeSyntheticFolder(count: 12, folderName: "RejectRest-\(id)", bursts: true)
+        let journal = FileManager.default.temporaryDirectory.appending(path: "journal-\(id).log")
+        let defaults = UserDefaults(suiteName: "RejectRest-\(id)")!
+        let model = WindowModel(journalURL: journal, labsURL: nil, cardTestURL: nil, defaults: defaults)
+        settings(model.settings)
+        await model.open(dir)
+        return (model, dir, journal)
+    }
+
+    func ratings(_ dir: URL) async throws -> [String: String] {
+        let index = try await Indexer.index(dir, using: LocalFileSystem())
+        var out: [String: String] = [:]
+        for p in index.photos { if let r = p.sidecar.fields?.rating { out[p.photo.stem] = r } }
+        return out
+    }
+
+    // Burst A is DSC00002–05 (positions 1–4).
+    @Test func starsProtectAFrameALabelDoesnt() async throws {
+        let (model, dir, journal) = try await open()
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: journal) }
+        #expect(await model.score(.setRating(Rating(4)!), photo: "dsc00003"))
+        #expect(await model.score(.setLabel(.red), photo: "dsc00004"))
+        #expect(model.rejectRestTargets(of: "dsc00002") == ["dsc00004", "dsc00005"])
+        #expect(await model.rejectRest(of: "dsc00002") == 2)
+        await model.queue.idle()
+        let r = try await ratings(dir)
+        #expect(r["DSC00002"] == nil && r["DSC00003"] == "4" && r["DSC00004"] == "-1" && r["DSC00005"] == "-1")
+        #expect(r["DSC00001"] == nil && r["DSC00006"] == nil, "nothing outside the burst")
+        #expect(model.rejectRestTargets(of: "dsc00002").isEmpty, "nothing left to reject")
+        #expect(model.rejectRestTargets(of: "dsc00001").isEmpty, "a single shot has no rest")
+    }
+
+    @Test func allOtherFramesWhenTheSettingSaysSoButNeverHiddenOnes() async throws {
+        let (model, dir, journal) = try await open { $0.gRejectsAll = true }
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: journal) }
+        #expect(await model.score(.setRating(Rating(4)!), photo: "dsc00003"))
+        #expect(await model.score(.setRating(Rating(2)!), photo: "dsc00005"))
+        // Show only 4★: DSC00005 (2★) is hidden, so G leaves it alone.
+        model.filter = PhotoFilter(kinds: [.stars(4), .unrated])
+        #expect(model.rejectRestTargets(of: "dsc00002") == ["dsc00003", "dsc00004"])
+        #expect(await model.rejectRest(of: "dsc00002") == 2)
+        await model.queue.idle()
+        let r = try await ratings(dir)
+        #expect(r["DSC00003"] == "-1" && r["DSC00004"] == "-1" && r["DSC00005"] == "2")
     }
 }

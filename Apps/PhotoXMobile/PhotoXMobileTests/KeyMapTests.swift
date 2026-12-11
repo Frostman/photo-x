@@ -115,7 +115,7 @@ struct KeyMapTests {
     /// and `KeyMap` never disagree.
     @Test func keyCommandsAgreeWithTheKeyMap() {
         let positions: [String: Int] = ["1": H.one, "2": H.one + 1, "3": H.one + 2, "4": H.one + 3, "5": H.one + 4,
-                                        "0": H.zero, "r": H.r, "i": H.i, "a": H.a, "j": H.j, "[": H.openBracket,
+                                        "0": H.zero, "r": H.r, "g": H.g, "i": H.i, "a": H.a, "j": H.j, "[": H.openBracket,
                                         "]": H.closeBracket, " ": H.space,
                                         UIKeyCommand.inputRightArrow: H.right, UIKeyCommand.inputLeftArrow: H.left,
                                         UIKeyCommand.inputHome: H.home, UIKeyCommand.inputEnd: H.end,

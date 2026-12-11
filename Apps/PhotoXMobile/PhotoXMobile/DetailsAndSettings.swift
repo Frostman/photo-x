@@ -21,6 +21,9 @@ final class AppSettings {
     /// 100% is one photo pixel per point instead of per screen pixel (off:
     /// per screen pixel, as on the Mac).
     var hundredPercentPerPoint: Bool { didSet { defaults.set(hundredPercentPerPoint, forKey: "hundredPercentPerPoint") } }
+    /// G rejects every other frame of the burst, not just the unrated ones
+    /// (stars protect a frame by default; a colour label alone doesn't).
+    var gRejectsAll: Bool { didSet { defaults.set(gRejectsAll, forKey: "gRejectsAll") } }
     /// The viewer's rating buttons, top to bottom; the ones left out are hidden.
     var ratingButtons: [RatingButton] {
         didSet { defaults.set(RatingButton.stored(ratingButtons), forKey: "ratingButtons") }
@@ -37,7 +40,7 @@ final class AppSettings {
 
     /// Every key the settings are saved under.
     static let keys = ["leftHanded", "showExposurePill", "showAFOverlay", "nextPhotoAfterRating", "defaultRating",
-                       "defaultLabel", "switchToRAWAbove100", "hundredPercentPerPoint", "ratingButtons", "textSize"]
+                       "defaultLabel", "switchToRAWAbove100", "hundredPercentPerPoint", "ratingButtons", "textSize", "gRejectsAll"]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -49,6 +52,7 @@ final class AppSettings {
         defaultLabel = ColorLabel(rawValue: defaults.string(forKey: "defaultLabel") ?? "") ?? .green
         switchToRAWAbove100 = defaults.bool(forKey: "switchToRAWAbove100")
         hundredPercentPerPoint = defaults.bool(forKey: "hundredPercentPerPoint")
+        gRejectsAll = defaults.bool(forKey: "gRejectsAll")
         ratingButtons = defaults.string(forKey: "ratingButtons").map(RatingButton.parse) ?? RatingButton.standard
         textSize = defaults.string(forKey: "textSize").flatMap(TextSize.size(named:))
     }
@@ -194,6 +198,17 @@ struct SettingsView: View {
                     Picker("Label sets", selection: $settings.defaultLabel) {
                         ForEach(ColorLabel.allCases, id: \.self) { Text(SidecarFields.labelName($0)).tag($0) }
                     }
+                }
+                Section {
+                    Picker("G rejects", selection: $settings.gRejectsAll) {
+                        Text("Only unrated").tag(false)
+                        Text("All other frames").tag(true)
+                    }
+                    .accessibilityIdentifier("settings.gRejects")
+                } header: {
+                    Text("Bursts")
+                } footer: {
+                    Text("G, or holding Reject on a burst frame, keeps the photo on screen and rejects the burst's other shown frames. Stars protect a frame unless All is chosen; a colour label alone doesn't.")
                 }
                 Section {
                     NavigationLink {
