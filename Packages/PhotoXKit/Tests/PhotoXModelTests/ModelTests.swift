@@ -59,17 +59,19 @@ struct MetadataModelTests {
         #expect(abs(next.cameraClockSeconds - t.cameraClockSeconds - 0.2) < 1e-6)
     }
 
-    @Test func displayOrientationPrefersIFD0ThenMakerNoteThenHEIF() {
+    @Test func displayOrientationPrefersIFD0ThenHEIFThenMakerNote() {
         var m = PhotoMetadata()
         #expect(m.displayOrientation == .up)
-        m.heifRotation = 1
-        #expect(m.displayOrientation == .left)
-        m.heifRotation = 3
-        #expect(m.displayOrientation == .right)
         var sony = SonyMakerNote()
         sony.cameraOrientation = .down
         m.sony = sony
-        #expect(m.displayOrientation == .down)
+        #expect(m.displayOrientation == .down, "no HEIF rotation: the maker note")
+        m.heifRotation = 1
+        #expect(m.displayOrientation == .left, "a HEIF shows by its irot")
+        m.heifRotation = 0
+        #expect(m.displayOrientation == .up)
+        m.heifRotation = 3
+        #expect(m.displayOrientation == .right)
         m.orientation = .up
         #expect(m.displayOrientation == .up)
     }

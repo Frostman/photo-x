@@ -18,16 +18,17 @@ public struct PhotoMetadata: Sendable, Hashable, Codable {
 
     public init() {}
 
-    /// How to turn the stored pixels upright: IFD0 first, then the Sony
-    /// maker note's copy, then the HEIF rotation.
+    /// How to turn the stored pixels upright: IFD0 first, then the HEIF
+    /// rotation (what ImageIO shows a HEIF by, so the grid and the AF
+    /// overlay turn as the viewer does), then the Sony maker note's copy.
     public var displayOrientation: Orientation {
         if let orientation { return orientation }
-        if let o = sony?.cameraOrientation { return o }
         switch heifRotation {
-        case 1: return .left
-        case 2: return .down
-        case 3: return .right
-        default: return .up
+        case 1?: return .left
+        case 2?: return .down
+        case 3?: return .right
+        case 0?: return .up
+        default: return sony?.cameraOrientation ?? .up
         }
     }
 }
