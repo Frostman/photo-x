@@ -6,6 +6,17 @@ import Testing
 @testable import PhotoXExport
 
 /// A Photos library that keeps what it's given.
+/// Photos that never answers (busy or stuck): `add` waits until released.
+final class SilentLibrary: PhotosLibrary {
+    private let released = Mutex(false)
+    func release() { released.withLock { $0 = true } }
+    func add(_ data: Data, name: String, stars: Int, keywords: [String], withScore: Bool, album: String?) async throws -> String {
+        while !released.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(20)) }
+        return "late"
+    }
+    func refusedScore(_ error: any Error) -> Bool { false }
+}
+
 final class FakeLibrary: PhotosLibrary {
     struct Added: Equatable {
         var name: String
@@ -142,10 +153,10 @@ struct PhotosExportTests {
     @Test func stopsOnStopAndOnTheFirstError() async throws {
         let s = try Scratch()
         let items = [try item(s, "DSC00001.HIF"), try item(s, "DSC00002.HIF"), try item(s, "DSC00003.HIF")]
-        let calls = Mutex(0)
+        let first = FakeLibrary()
         let stopped = await PhotosExporter.run(items, from: s.source, album: nil, record: PhotosRecord(url: s.root.appending(path: "r1")),
-                                               library: FakeLibrary(), read: fs,
-                                               shouldStop: { calls.withLock { $0 += 1; return $0 > 1 } })
+                                               library: first, read: fs,
+                                               shouldStop: { first.added.count >= 1 })
         #expect(stopped.stopped && stopped.added == 1)
 
         let library = FakeLibrary(failOn: "DSC00002.HIF")
@@ -158,5 +169,40 @@ struct PhotosExportTests {
         let gone = await PhotosExporter.run([changed], from: s.source, album: nil, record: PhotosRecord(url: s.root.appending(path: "r3")),
                                             library: FakeLibrary(), read: fs)
         #expect(gone.added == 0 && gone.failure?.contains("changed since the folder was opened") == true)
+    }
+
+    /// Photos doesn't answer: Stop still stops at once, and the photo
+    /// handed over is "maybe" in the record.
+    @Test func stopWorksWhilePhotosIsBusy() async throws {
+        let s = try Scratch()
+        let items = [try item(s, "DSC00001.HIF"), try item(s, "DSC00002.HIF")]
+        let library = SilentLibrary()
+        defer { library.release() }
+        let record = PhotosRecord(url: s.root.appending(path: "r"))
+        let stop = Mutex(false)
+        let run = Task {
+            await PhotosExporter.run(items, from: s.source, album: nil, record: record, library: library, read: fs,
+                                     shouldStop: { stop.withLock { $0 } })
+        }
+        while record.state(items[0].key) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        stop.withLock { $0 = true }
+        let started = ContinuousClock.now
+        let outcome = await run.value
+        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(outcome.stopped && outcome.added == 0 && outcome.failure == nil)
+        #expect(record.state(items[0].key) == .maybe && record.state(items[1].key) == nil)
+    }
+
+    @Test func aPhotosThatDoesntAnswerTimesOut() async throws {
+        let s = try Scratch()
+        let items = [try item(s, "DSC00001.HIF"), try item(s, "DSC00002.HIF")]
+        let library = SilentLibrary()
+        defer { library.release() }
+        let record = PhotosRecord(url: s.root.appending(path: "r"))
+        let outcome = await PhotosExporter.run(items, from: s.source, album: nil, record: record, library: library, read: fs,
+                                               answerWithin: .milliseconds(300))
+        #expect(outcome.added == 0 && !outcome.stopped)
+        #expect(outcome.failure?.contains("didn’t answer while adding DSC00001.HIF") == true)
+        #expect(record.state(items[0].key) == .maybe && record.state(items[1].key) == nil, "nothing more was handed over")
     }
 }

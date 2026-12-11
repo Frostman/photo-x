@@ -195,13 +195,17 @@ public enum PhotosExporter {
     /// Adds `items` one at a time (read whole, handed to Photos as data),
     /// skipping those in `skip` (keys) and those `record` has (unless
     /// `addAgain`: the user says they're gone from Photos), noting each
-    /// added one in `record`. `shouldStop` is asked before each photo. The
-    /// first error ends it, keeping what's done. Originals are only read.
+    /// added one in `record`. `shouldStop` is asked before each photo and
+    /// while Photos takes one; Photos gets `answerWithin` per photo. Either
+    /// way the photo handed over stays "maybe" in `record` (Photos may still
+    /// add it). The first error ends it, keeping what's done. Originals are
+    /// only read.
     public static func run(_ items: [PhotosItem], from source: URL, album: String?, skip: Set<String> = [],
                            addAgain: Bool = false,
                            record: PhotosRecord, library: any PhotosLibrary, read: any FileSystem,
+                           answerWithin: Duration = .seconds(60),
                            progress: @Sendable (Progress) -> Void = { _ in },
-                           shouldStop: @Sendable () -> Bool = { false }) async -> Outcome {
+                           shouldStop: @escaping @Sendable () -> Bool = { false }) async -> Outcome {
         var outcome = Outcome()
         var queue: [PhotosItem] = []
         for item in items {
@@ -219,7 +223,10 @@ public enum PhotosExporter {
             progress(state)
             do {
                 let url = source.appending(path: item.file.name, directoryHint: .notDirectory)
-                let data = try read.read(url, offset: 0, length: Int(item.file.fingerprint.size) + 1)
+                let length = Int(item.file.fingerprint.size) + 1
+                let data = try await BlockingIO.run { Result { () throws(FileSystemError) -> Data in
+                    try read.read(url, offset: 0, length: length)
+                } }.get()
                 guard data.count == item.file.fingerprint.size else {
                     throw Exporter.ExportError(description: "\(item.file.name) changed since the folder was opened. Open the folder again to export it.")
                 }
@@ -230,16 +237,34 @@ public enum PhotosExporter {
                     outcome.failure = "Couldn’t note on this device what goes to Photos (\(error.localizedDescription)), so nothing more was added."
                     break
                 }
-                let id: String
-                do {
-                    id = try await library.add(data, name: item.file.name, stars: item.stars, keywords: item.keywords,
-                                               withScore: wantsScore, album: album)
-                } catch let refused where wantsScore && library.refusedScore(refused) {
-                    id = try await library.add(data, name: item.file.name, stars: 0, keywords: [], withScore: false, album: album)
-                    // Only once it went in without them: Photos won't take scores.
-                    withScore = false
-                    outcome.scoreRefused = true
+                let name = item.file.name, stars = item.stars, keywords = item.keywords
+                func add(withScore: Bool) async throws -> String? {
+                    let answer = await waitFor(within: answerWithin, shouldStop: shouldStop) {
+                        try await library.add(data, name: name, stars: withScore ? stars : 0, keywords: withScore ? keywords : [],
+                                              withScore: withScore, album: album)
+                    }
+                    switch answer {
+                    case .answer(let result): return try result.get()
+                    case .stopped:
+                        outcome.stopped = true
+                        return nil
+                    case .timedOut:
+                        outcome.failure = "Photos didn’t answer while adding \(name), so nothing more was added. Photos may still add it: look there before exporting it again."
+                        return nil
+                    }
                 }
+                var id: String?
+                do {
+                    id = try await add(withScore: wantsScore)
+                } catch let refused where wantsScore && library.refusedScore(refused) {
+                    id = try await add(withScore: false)
+                    if id != nil {
+                        // Only once it went in without them: Photos won't take scores.
+                        withScore = false
+                        outcome.scoreRefused = true
+                    }
+                }
+                guard let id else { break }
                 outcome.added += 1
                 do {
                     try record.add(item.key, identifier: id)
@@ -263,5 +288,43 @@ public enum PhotosExporter {
         state.current = nil
         progress(state)
         return outcome
+    }
+
+    enum Waited<T: Sendable>: Sendable {
+        case answer(Result<T, any Error>)
+        case stopped
+        case timedOut
+    }
+
+    /// `work`'s answer, or `.stopped` / `.timedOut` as soon as `shouldStop`
+    /// says so or `limit` passes. PhotoKit can't be cancelled: on stop or
+    /// time-out `work` goes on by itself and its answer is dropped.
+    static func waitFor<T: Sendable>(within limit: Duration, shouldStop: @escaping @Sendable () -> Bool,
+                                     _ work: @escaping @Sendable () async throws -> T) async -> Waited<T> {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Waited<T>, Never>) in
+            let once = Once()
+            @Sendable func finish(_ waited: Waited<T>) {
+                if once.first() { continuation.resume(returning: waited) }
+            }
+            Task {
+                do { finish(.answer(.success(try await work()))) } catch { finish(.answer(.failure(error))) }
+            }
+            Task {
+                let start = ContinuousClock.now
+                while !once.done {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if shouldStop() { return finish(.stopped) }
+                    if ContinuousClock.now - start >= limit { return finish(.timedOut) }
+                }
+            }
+        }
+    }
+
+    /// True for the first caller only.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var taken = false
+        var done: Bool { lock.withLock { taken } }
+        func first() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
     }
 }
