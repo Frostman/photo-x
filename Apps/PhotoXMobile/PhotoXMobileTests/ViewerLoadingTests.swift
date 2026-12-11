@@ -142,6 +142,36 @@ struct ViewerLoadingTests {
         #expect(fs.names.count == settled)
     }
 
+    /// The viewer grew (a Duo unfolded): screen-size images are decoded
+    /// again at the new size; shrinking keeps what's there.
+    @Test func aLargerScreenDecodesAgainAtItsSize() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "PhotoXViewerResize-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for i in 0 ..< 3 {
+            let ctx = try #require(CGContext(data: nil, width: 1000, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let url = dir.appending(path: String(format: "DSC%05d.JPG", i + 1))
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, try #require(ctx.makeImage()), nil)
+            #expect(CGImageDestinationFinalize(dest))
+        }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let fs = GatedFileSystem()
+        fs.open()
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[1].id, fs: fs, screenPixels: 400)
+        try await settle(model)
+        #expect(model.image?.width == 400)
+        model.screenChanged(pixels: 380)
+        try await settle(model)
+        #expect(model.image?.width == 400, "smaller: kept")
+        model.screenChanged(pixels: 800)
+        try await settle(model)
+        #expect(model.image?.width == 800, "larger: decoded again")
+        model.close()
+    }
+
     /// iOS's memory warning drops the neighbours but keeps the photo on
     /// screen; they're read again only after the next step.
     @Test func aMemoryWarningKeepsOnlyWhatsOnScreen() async throws {

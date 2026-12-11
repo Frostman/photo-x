@@ -43,7 +43,8 @@ final class ViewerModel {
 
     let fs: any FileSystem
     private let cache: ImageCache
-    private let screenPixels: Int
+    /// The long side, in pixels, that screen-size images are decoded to.
+    private var screenPixels: Int
     private let byID: [String: IndexedPhoto]
     /// What the current photo needs, most wanted first (see `plan`).
     private var wanted: [Key] = []
@@ -82,8 +83,7 @@ final class ViewerModel {
         self.screenPixels = screenPixels
         byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         index = photos.firstIndex { $0.id == id } ?? 0
-        // About 4 screen-size images plus one full size, at 4 bytes a pixel.
-        cache = ImageCache(limitBytes: 4 * screenPixels * screenPixels * 3 + 260_000_000)
+        cache = ImageCache(limitBytes: Self.cacheLimit(screenPixels: screenPixels))
         show()
         warmUpRAW()
         memoryWarnings = NotificationCenter.default.addObserver(
@@ -104,6 +104,23 @@ final class ViewerModel {
 
     /// Bytes of decoded images held (tests).
     var cachedBytes: Int { cache.bytes }
+
+    /// About 4 screen-size images plus one full size, at 4 bytes a pixel.
+    static func cacheLimit(screenPixels: Int) -> Int { 4 * screenPixels * screenPixels * 3 + 260_000_000 }
+
+    /// The viewer's long side changed (a Duo unfolded, an iPad window
+    /// resized). Noticeably larger: screen-size images are decoded again at
+    /// the new size (what's shown stays until they're ready). Smaller: the
+    /// sharper images already decoded are kept.
+    func screenChanged(pixels: Int) {
+        guard pixels > screenPixels + screenPixels / 10 else { return }
+        screenPixels = pixels
+        cache.setLimit(Self.cacheLimit(screenPixels: pixels))
+        let keep = shown.map { Set([$0]) } ?? []
+        cache.retain(only: keep.filter(\.fullSize))
+        attempted = attempted.filter(\.fullSize)
+        plan()
+    }
 
     /// Core Image's first RAW decode in a session takes seconds; do it
     /// once, tiny and in the background, so the first "Show RAW" (or the
@@ -414,6 +431,7 @@ final class ViewerModel {
 /// S4: one photo, full screen, dark.
 struct ViewerView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.displayScale) private var displayScale
     @State var model: ViewerModel
     @State private var showingSettings = false
     @State private var showingHelp = false
@@ -459,7 +477,10 @@ struct ViewerView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .background { keys }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: {
+            viewSize = $0
+            model.screenChanged(pixels: Int(max($0.width, $0.height) * displayScale))
+        }
         .onChange(of: model.zoom) { _, now in
             model.zoomChanged(to: now, autoRAW: app.settings.switchToRAWAbove100,
                               perPoint: app.settings.hundredPercentPerPoint)

@@ -110,10 +110,13 @@ public final class ImageCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [(Key, CGImage)] = []
-    private let limitBytes: Int
+    private var limitBytes: Int
 
     /// `limitBytes`: the most decoded pixels kept (4 bytes a pixel).
     public init(limitBytes: Int) { self.limitBytes = limitBytes }
+
+    /// A new limit (the screen grew); applies from the next insert.
+    public func setLimit(_ bytes: Int) { lock.withLock { limitBytes = bytes } }
 
     public func image(_ key: Key) -> CGImage? {
         lock.withLock { entries.first { $0.0 == key }?.1 }
