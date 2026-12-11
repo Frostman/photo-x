@@ -51,6 +51,7 @@ targets:
           - PhotoXImaging
           - PhotoXOverlay
           - PhotoXLabs
+          - PhotoXExport
     info:
       path: PhotoXMobile/Info.plist
       properties:
@@ -74,6 +75,12 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        # Export to Photos: add-only for the library; full access only to
+        # list albums and check one for photos already there.
+        NSPhotoLibraryAddUsageDescription: PhotoX adds the photos you export to your Photos library.
+        NSPhotoLibraryUsageDescription: PhotoX lists your albums so you can export into one, and checks that album for photos already in it.
+        # PhotoX never asks to change a limited selection on its own.
+        PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         # `v0.<commit-count>.0-<sha9>`, shown on the start screen so a report
         # or screenshot says exactly which build it came from.
         GitDescribe: $(GIT_DESCRIBE)

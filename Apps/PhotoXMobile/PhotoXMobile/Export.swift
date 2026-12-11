@@ -1,0 +1,493 @@
+import Foundation
+import Observation
+import PhotoXExport
+import PhotoXFiles
+import PhotoXIndexing
+import PhotoXModel
+import Synchronization
+import UIKit
+
+/// The Export page's state: the photos the grid showed when it opened,
+/// what to export, where to (a folder or Photos) and the run itself.
+/// Reads the shoot's folder (sidecars are looked up on disk, again as
+/// score changes land: the index can be older); writes only into the
+/// target folder through `Exporter`, or into Photos through
+/// `PhotosExporter`.
+@MainActor @Observable
+final class ExportModel {
+    enum Destination: Hashable {
+        case folder, photos
+    }
+
+    enum Run: Equatable {
+        case idle
+        case copying(Exporter.Progress)
+        case copied(Exporter.Outcome)
+        case adding(PhotosExporter.Progress)
+        case added(PhotosExporter.Outcome)
+    }
+
+    /// What to do with files whose name is taken by a different file.
+    enum Differing {
+        case replace, keep
+    }
+
+    let folder: URL
+    let photos: [IndexedPhoto]
+    let filter: PhotoFilter
+    /// Each photo's score as shown, by photo ID (Photos gets the stars).
+    private(set) var scores: [String: Score]
+    /// Stems of exported photos whose score changes aren't on disk yet,
+    /// and whether any of those is still being saved (not failed).
+    private(set) var unsaved: [String]
+    private(set) var saving: Bool
+
+    var destination = Destination.folder {
+        didSet { if destination != oldValue { rebuild() } }
+    }
+
+    var kind = ExportKind.both {
+        didSet { if kind != oldValue { rebuild() } }
+    }
+
+    /// Each photo's sidecar on disk, by photo ID; nil while being looked up.
+    private(set) var sidecars: [String: FileFingerprint]?
+    /// A sidecar that couldn't be looked up (not just missing).
+    private(set) var sidecarProblem: String?
+    private(set) var plan: ExportPlan
+    /// Every file of the photos, whatever the kind (the page's table shows
+    /// the kinds not picked too, greyed out).
+    private(set) var everything: ExportPlan
+
+    // Folder target.
+    private(set) var target: URL?
+    private(set) var targetLocation: FolderLocation?
+    private(set) var targetFree: Int64?
+    /// What's in the target; nil while it's read (or before a target).
+    private(set) var listing: Exporter.Listing?
+    private(set) var scanning = false
+    private(set) var sameFolder = false
+    private(set) var targetProblem: String?
+    private(set) var check: TargetCheck?
+
+    // Photos target.
+    private(set) var photosPlan: PhotosPlan
+    /// The album (nil: the library only).
+    private(set) var album: PhotosAlbum?
+    /// Keys of photos already in the album; nil while it's checked.
+    private(set) var inAlbum: Set<String>? = []
+    let photosLibrary: any PhotosLibrary
+    let photosAlbums: any PhotosAlbums
+    let record: PhotosRecord
+
+    private(set) var run = Run.idle
+    private(set) var startedAt: Double?
+
+    private let read: any FileSystem
+    private let write: any ExportFileSystem
+    private let stop = StopFlag()
+    /// Bumped with every target; older reads of a target are dropped.
+    private var generation = 0
+    private var lookups = 0
+    private var lookup: Task<SidecarLookup, Never>?
+    /// The target whose security-scoped access this page holds.
+    private var accessed: URL?
+    private var background = UIBackgroundTaskIdentifier.invalid
+    /// Signalled by the run when it has finished (and cleaned up), from its
+    /// own thread: the background-time handler waits for it.
+    private var finished = DispatchSemaphore(value: 0)
+
+    init(folder: URL, photos: [IndexedPhoto], filter: PhotoFilter, scores: [String: Score], unsaved: [String], saving: Bool,
+         read: any FileSystem, write: any ExportFileSystem,
+         photosLibrary: any PhotosLibrary, photosAlbums: any PhotosAlbums, record: PhotosRecord) {
+        self.folder = folder
+        self.photos = photos
+        self.filter = filter
+        self.scores = scores
+        self.unsaved = unsaved
+        self.saving = saving
+        self.read = read
+        self.write = write
+        self.photosLibrary = photosLibrary
+        self.photosAlbums = photosAlbums
+        self.record = record
+        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:])
+        plan = all
+        everything = all
+        photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
+        lookUpSidecars()
+    }
+
+    var isRunning: Bool {
+        switch run {
+        case .copying, .adding: true
+        default: false
+        }
+    }
+
+    var isDone: Bool {
+        switch run {
+        case .copied, .added: true
+        default: false
+        }
+    }
+
+    private func rebuild() {
+        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:])
+        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:])
+        check = listing.map { TargetCheck(planned: plan.files, existing: $0.files) }
+        photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
+    }
+
+    /// Score changes landed (or failed) while the page is open: the shown
+    /// scores, the unsaved list and the sidecars on disk follow.
+    func scoresChanged(scores: [String: Score], unsaved: [String], saving: Bool) {
+        guard !isRunning, !isDone else { return }
+        self.scores = scores
+        self.unsaved = unsaved
+        self.saving = saving
+        // Export waits for the fresh lookup: a sidecar just written must go.
+        sidecars = nil
+        lookUpSidecars()
+    }
+
+    /// One attribute lookup per photo, in the shoot's folder (read only).
+    /// Only a missing file means "no sidecar"; any other error stops the
+    /// export with a message (its .xmp would be left out).
+    private func lookUpSidecars() {
+        lookups += 1
+        let mine = lookups
+        lookup?.cancel()
+        let folder = folder, read = read
+        let names = photos.map { ($0.id, $0.photo.sidecarName) }
+        let task = Task.detached(priority: .userInitiated) { () -> SidecarLookup in
+            var found: [String: FileFingerprint] = [:]
+            for (id, name) in names {
+                if Task.isCancelled { return .cancelled }
+                do throws(FileSystemError) {
+                    found[id] = try read.fingerprint(of: folder.appending(path: name, directoryHint: .notDirectory))
+                } catch where error.code == ENOENT {
+                    continue
+                } catch {
+                    return .failed("Couldn’t look up \(name): \(String(cString: strerror(error.code))). Close Export and try again.")
+                }
+            }
+            return .found(found)
+        }
+        lookup = task
+        Task {
+            let result = await task.value
+            guard mine == lookups else { return }
+            switch result {
+            case .found(let found):
+                sidecarProblem = nil
+                sidecars = found
+                rebuild()
+            case .failed(let problem):
+                sidecarProblem = problem
+            case .cancelled:
+                break
+            }
+        }
+    }
+
+    enum SidecarLookup: Sendable {
+        case found([String: FileFingerprint])
+        case failed(String)
+        case cancelled
+    }
+
+    // MARK: Folder target
+
+    /// The folder the user picked: its access is held while this page is
+    /// open; then it's read (names, sizes and dates; nothing is written).
+    func choose(_ url: URL) {
+        guard !isRunning else { return }
+        releaseTarget()
+        if url.startAccessingSecurityScopedResource() { accessed = url }
+        target = url
+        targetLocation = FolderLocation.of(url)
+        rescan()
+    }
+
+    func rescan() {
+        guard let target else { return }
+        generation += 1
+        let mine = generation
+        listing = nil
+        check = nil
+        targetProblem = nil
+        sameFolder = false
+        scanning = true
+        let folder = folder, read = read, write = write
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> (Bool, Result<Exporter.Listing, FileSystemError>, Int64?) in
+                if write.isSameFolder(target, as: folder) { return (true, .success(.init(files: [], leftovers: [])), nil) }
+                let free = (try? URL(filePath: target.path, directoryHint: .isDirectory)
+                    .resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity).map(Int64.init)
+                do throws(FileSystemError) {
+                    return (false, .success(try Exporter.list(target, using: read)), free)
+                } catch {
+                    return (false, .failure(error), free)
+                }
+            }.value
+            guard mine == generation else { return }
+            scanning = false
+            sameFolder = result.0
+            targetFree = result.2
+            switch result.1 {
+            case .success(let listing):
+                if !sameFolder { self.listing = listing }
+            case .failure(let error):
+                targetProblem = "Couldn’t read \(target.lastPathComponent): \(String(cString: strerror(error.code)))."
+            }
+            rebuild()
+        }
+    }
+
+    private func releaseTarget() {
+        accessed?.stopAccessingSecurityScopedResource()
+        accessed = nil
+    }
+
+    // MARK: Photos target
+
+    /// Library only (nil) or an album; an album is checked for photos
+    /// already in it.
+    func chooseAlbum(_ album: PhotosAlbum?) {
+        guard !isRunning else { return }
+        self.album = album
+        guard let album else {
+            inAlbum = []
+            return
+        }
+        inAlbum = nil
+        let items = photosPlan.items, albums = photosAlbums
+        Task {
+            let found = await albums.alreadyIn(album.id, items)
+            guard self.album?.id == album.id else { return }
+            inAlbum = found
+        }
+    }
+
+    /// Photos handed to Photos while PhotoX was stopped: maybe there.
+    var maybeInPhotos: [PhotosItem] {
+        photosPlan.items.filter { record.state($0.key) == .maybe }
+    }
+
+    /// Photos PhotoX sent before, or already in the album.
+    var alreadyInPhotos: [PhotosItem] {
+        let there = inAlbum ?? []
+        return photosPlan.items.filter { record.contains($0.key) || there.contains($0.key) }
+    }
+
+    /// The photos Photos would get now.
+    var photosToAdd: Int { photosPlan.items.count - alreadyInPhotos.count }
+
+    // MARK: Export
+
+    /// Why Export can't start now, or nil.
+    var blocked: String? {
+        if saving { return "Saving score changes first…" }
+        switch destination {
+        case .photos:
+            if let problem = record.problem { return problem }
+            if photosPlan.items.isEmpty { return "None of these photos has a HIF/JPG." }
+            if album != nil, inAlbum == nil { return "Checking the album…" }
+            if photosToAdd == 0 { return "They’re all in Photos already." }
+            return nil
+        case .folder:
+            if let sidecarProblem { return sidecarProblem }
+            if sidecars == nil { return "Looking up the sidecars…" }
+            if plan.files.isEmpty { return "Nothing to export." }
+            guard target != nil else { return "Choose a folder first." }
+            if scanning { return "Reading the folder first." }
+            if sameFolder || targetProblem != nil { return "Choose another folder." }
+            if filesToCopy(.replace)?.isEmpty == true { return "Everything is there already." }
+            if let free = targetFree, let need = bytesToCopy(.keep), need > free {
+                return "Not enough space: it needs \(Self.size(need)), and \(Self.size(free)) is free."
+            }
+            return nil
+        }
+    }
+
+    /// Files an export would copy: all but those already there (and with
+    /// `.keep`, but the differing ones).
+    func filesToCopy(_ differing: Differing) -> [PhotoFile]? {
+        guard let check else { return nil }
+        let skip = check.identicalNames.union(differing == .keep ? check.differingNames : [])
+        return plan.files.filter { !skip.contains($0.name.lowercased()) }
+    }
+
+    func bytesToCopy(_ differing: Differing) -> Int64? {
+        filesToCopy(differing).map { $0.reduce(0) { $0 + $1.fingerprint.size } }
+    }
+
+    /// Export needs a yes first: the folder has files, or scores aren't saved.
+    var needsConfirmation: Bool {
+        switch destination {
+        case .folder: !(check?.isEmpty ?? true) || !unsaved.isEmpty
+        // Photos gets the scores as shown, saved or not.
+        case .photos: false
+        }
+    }
+
+    func start(_ differing: Differing) {
+        guard blocked == nil, !isRunning else { return }
+        switch destination {
+        case .folder: startCopy(differing)
+        case .photos: startAdding()
+        }
+    }
+
+    private func startCopy(_ differing: Differing) {
+        guard let target, let check else { return }
+        stop.set(false)
+        let files = plan.files, folder = folder, read = read, write = write, stop = stop
+        let identical = check.identicalNames
+        let keep = differing == .keep ? check.differingNames : []
+        let replace = differing == .replace ? check.differingNames : []
+        begin(.copying(Exporter.Progress()))
+        let finished = finished
+        let last = Mutex<Double>(0)
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                defer { finished.signal() }
+                return Exporter.run(files, from: folder, to: target, identical: identical, keep: keep, replace: replace,
+                                    read: read, write: write,
+                                    progress: { [weak self] p in
+                                        guard Self.due(p.current == nil || p.bytesDone == 0, last) else { return }
+                                        Task { @MainActor in self?.progressed(.copying(p)) }
+                                    },
+                                    shouldStop: { stop.isSet })
+            }.value
+            end(.copied(outcome))
+        }
+    }
+
+    private func startAdding() {
+        stop.set(false)
+        let items = photosPlan.items, folder = folder, read = read, stop = stop
+        let skip = inAlbum ?? [], album = album, library = photosLibrary, albums = photosAlbums, record = record
+        begin(.adding(PhotosExporter.Progress()))
+        let finished = finished
+        let last = Mutex<Double>(0)
+        Task {
+            // Asked here, on Export: add-only for the library; an album's
+            // full access was asked when it was chosen.
+            guard await albums.requestAccess(full: album != nil) else {
+                var outcome = PhotosExporter.Outcome()
+                outcome.failure = album == nil
+                    ? "PhotoX isn’t allowed to add photos to Photos. Allow it in Settings → Apps → PhotoX → Photos."
+                    : "Adding to an album needs full access to Photos. Allow it in Settings → Apps → PhotoX → Photos, or choose Library only."
+                finished.signal()
+                end(.added(outcome))
+                return
+            }
+            if let album { RecentAlbums.use(album.id) }
+            let outcome = await Task.detached(priority: .userInitiated) {
+                defer { finished.signal() }
+                return await PhotosExporter.run(items, from: folder, album: album?.id, skip: skip, record: record,
+                                                library: library, read: read,
+                                                progress: { [weak self] p in
+                                                    guard Self.due(p.current == nil || p.done == 0, last) else { return }
+                                                    Task { @MainActor in self?.progressed(.adding(p)) }
+                                                },
+                                                shouldStop: { stop.isSet })
+            }.value
+            end(.added(outcome))
+        }
+    }
+
+    /// At most ~10 progress updates a second, plus the first and last.
+    nonisolated private static func due(_ always: Bool, _ last: borrowing Mutex<Double>) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        return last.withLock { l -> Bool in
+            guard always || now - l >= 0.1 else { return false }
+            l = now
+            return true
+        }
+    }
+
+    private func begin(_ state: Run) {
+        finished = DispatchSemaphore(value: 0)
+        startedAt = ProcessInfo.processInfo.systemUptime
+        run = state
+        keepRunning(true)
+    }
+
+    private func end(_ state: Run) {
+        run = state
+        keepRunning(false)
+    }
+
+    private func progressed(_ state: Run) {
+        guard isRunning else { return }
+        run = state
+    }
+
+    /// Stops after the file in hand (which is removed, not left half-done).
+    func requestStop() {
+        stop.set(true)
+    }
+
+    /// The page closes: the target's access goes.
+    func close() {
+        guard !isRunning else { return }
+        generation += 1
+        releaseTarget()
+    }
+
+    /// While exporting the screen stays on; leaving the app asks iOS for
+    /// time to finish the file in hand. When that time is up the run stops,
+    /// and the time is given back once it has (at most 2 s later).
+    private func keepRunning(_ on: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = on
+        if on {
+            let finished = finished
+            background = UIApplication.shared.beginBackgroundTask(withName: "Export") { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.requestStop()
+                    _ = finished.wait(timeout: .now() + 2)
+                    finished.signal()
+                    self?.endBackground()
+                }
+            }
+        } else {
+            endBackground()
+        }
+    }
+
+    private func endBackground() {
+        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        background = .invalid
+    }
+
+    /// Seconds left at the rate so far, once there's a rate.
+    func secondsLeft(done: Double, total: Double) -> Double? {
+        guard let startedAt, done > 0 else { return nil }
+        let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+        guard elapsed >= 2 else { return nil }
+        return (total - done) / (done / elapsed)
+    }
+
+    /// "6.9 GB", "0 KB".
+    static func size(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return formatter.string(fromByteCount: bytes)
+    }
+
+    /// Where PhotoX notes what it added to Photos.
+    nonisolated static var recordURL: URL {
+        URL.applicationSupportDirectory.appending(path: "PhotoX/photos-exports.log")
+    }
+}
+
+/// Stop, asked for on the main thread and read by the run.
+final class StopFlag: Sendable {
+    private let flag = Mutex(false)
+    func set(_ on: Bool) { flag.withLock { $0 = on } }
+    var isSet: Bool { flag.withLock { $0 } }
+}

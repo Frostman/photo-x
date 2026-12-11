@@ -91,6 +91,9 @@ struct GridView: View {
                 .scrollIndicators(.visible)
                 .modifier(ScoringErrorAlert())
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
+                .fullScreenCover(isPresented: Binding { model.export != nil } set: { if !$0 { model.closeExport() } }) {
+                    if let export = model.export { ExportView(model: export).appTextSize() }
+                }
                 .accessibilityIdentifier("grid.scroll")
                 .simultaneousGesture(MagnifyGesture()
                     .onChanged { value in
@@ -132,6 +135,11 @@ struct GridView: View {
         let chip = LocationChip(folderName: shoot.folderName, location: shoot.location)
         let close = HStack(spacing: 8) {
             FilterButton(shoot: shoot)
+            Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
+                .labelStyle(.iconButton)
+                .buttonStyle(.glass)
+                .disabled(shoot.shown.isEmpty)
+                .accessibilityIdentifier("grid.export")
             Button("Settings", systemImage: "gearshape") { showingSettings = true }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)

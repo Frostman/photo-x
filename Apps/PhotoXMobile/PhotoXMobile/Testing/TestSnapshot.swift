@@ -64,6 +64,28 @@ struct TestSnapshot: Codable, Equatable {
     var cardTestState: String
     var cardTestSent: Int
     var cardTestUnrestored: Int?
+    /// The Export page: what it would copy, its target and the run.
+    var exportPhotos: Int?
+    var exportFiles: Int?
+    var exportKind: String?
+    var exportTarget: String?
+    var exportScanning: Bool?
+    var exportSameFolder: Bool?
+    var exportExisting: Int?
+    var exportIdentical: Int?
+    var exportDiffering: Int?
+    var exportBlocked: String?
+    var exportState: String?
+    var exportCopied: Int?
+    var exportReplaced: Int?
+    var exportKept: Int?
+    var exportFailure: String?
+    var exportDestination: String?
+    var exportAlbum: String?
+    var exportAlreadyInPhotos: Int?
+    var exportPhotosToAdd: Int?
+    var exportAdded: Int?
+    var photosFakeAdded: Int?
 
     @MainActor init(_ model: AppModel) {
         cardTestState = switch model.cardTest.state {
@@ -77,6 +99,37 @@ struct TestSnapshot: Codable, Equatable {
         }
         cardTestSent = model.cardTest.sent
         cardTestUnrestored = model.cardTest.unrestored?.entries.count
+        if let export = model.export {
+            exportPhotos = export.photos.count
+            exportFiles = export.sidecars == nil ? nil : export.plan.files.count
+            exportKind = export.kind.rawValue
+            exportTarget = export.target?.lastPathComponent
+            exportScanning = export.scanning
+            exportSameFolder = export.sameFolder
+            exportExisting = export.check?.existingFiles
+            exportIdentical = export.check?.identical.count
+            exportDiffering = export.check?.differing.count
+            exportBlocked = export.blocked
+            exportDestination = export.destination == .photos ? "photos" : "folder"
+            exportAlbum = export.album?.title
+            exportAlreadyInPhotos = export.alreadyInPhotos.count
+            exportPhotosToAdd = export.photosToAdd
+            switch export.run {
+            case .idle: exportState = "idle"
+            case .copying, .adding: exportState = "running"
+            case .copied(let o):
+                exportState = "done"
+                exportCopied = o.copied
+                exportReplaced = o.replaced
+                exportKept = o.skipped.count
+                exportFailure = o.failure
+            case .added(let o):
+                exportState = "done"
+                exportAdded = o.added
+                exportFailure = o.failure
+            }
+        }
+        if TestLaunch.current.photosFake { photosFakeAdded = FakePhotos.shared.added }
         labsRuns = model.labs.contents.runs.count
         labsOpens = model.labs.contents.opens.count
         labsRunning = model.labs.running

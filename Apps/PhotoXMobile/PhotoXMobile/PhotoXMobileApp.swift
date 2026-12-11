@@ -3,7 +3,9 @@ import SwiftUI
 @main
 struct PhotoXMobileApp: App {
     #if DEBUG
-    @State private var model = AppModel(fileSystem: TestLaunch.fileSystem, cardTestURL: TestLaunch.cardTestURL)
+    @State private var model = AppModel(fileSystem: TestLaunch.fileSystem, photosLibrary: TestLaunch.photosLibrary,
+                                        photosAlbums: TestLaunch.photosAlbums, photosRecordURL: TestLaunch.photosRecordURL,
+                                        cardTestURL: TestLaunch.cardTestURL)
     #else
     @State private var model = AppModel()
     #endif

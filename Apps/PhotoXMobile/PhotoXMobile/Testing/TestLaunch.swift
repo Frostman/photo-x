@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import ImageIO
+import PhotoXExport
 import PhotoXFiles
 import PhotoXModel
 import UniformTypeIdentifiers
@@ -29,6 +30,12 @@ import UniformTypeIdentifiers
 ///   purple, none).
 /// - `-PhotoXFilterDays <days>`: and only these days, e.g. `2026-12-05,none`.
 /// - `-PhotoXFilterBar YES`: the filter bar starts open.
+/// - `-PhotoXExportTarget empty|existing|source`: the Export page starts
+///   with a target chosen (no picker): a fresh empty folder in the app's
+///   temp directory; one holding a copy of DSC00001.HIF (identical), a
+///   different DSC00002.HIF and notes.txt; or the shoot's own folder.
+/// - `-PhotoXPhotosFake YES`: export to Photos goes to an in-memory fake
+///   (two albums, access granted), with a fresh record of what was added.
 enum TestLaunch {
     enum Fixture: Equatable {
         case synthetic(count: Int)
@@ -47,6 +54,8 @@ enum TestLaunch {
         var filter = PhotoFilter.none
         var filterDays: [String] = []
         var filterBar = false
+        var exportTarget: String?
+        var photosFake = false
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -75,6 +84,10 @@ enum TestLaunch {
                 for item in (value ?? "").split(separator: ",") { pick(String(item), in: &options.filter) }
             case "-PhotoXFilterBar":
                 options.filterBar = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXPhotosFake":
+                options.photosFake = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXExportTarget":
+                options.exportTarget = value
             case "-PhotoXFilterDays":
                 options.filterDays = (value ?? "").split(separator: ",").map(String.init)
             default:
@@ -125,6 +138,23 @@ enum TestLaunch {
         return url
     }()
 
+    static var photosLibrary: any PhotosLibrary {
+        current.photosFake ? FakePhotos.shared : PhotoKitLibrary()
+    }
+
+    static var photosAlbums: any PhotosAlbums {
+        current.photosFake ? FakePhotos.shared : PhotoKitLibrary()
+    }
+
+    /// A fresh record in UI tests with the fake, so each launch starts with
+    /// nothing added.
+    static let photosRecordURL: URL = {
+        guard current.photosFake else { return ExportModel.recordURL }
+        let url = FileManager.default.temporaryDirectory.appending(path: "PhotoXUITest-photos-exports.log")
+        try? FileManager.default.removeItem(at: url)
+        return url
+    }()
+
     /// The file system the app uses: the real one, slowed down on request.
     static var fileSystem: any FileSystem {
         guard let ms = current.slowReadsMs else { return LocalFileSystem() }
@@ -154,6 +184,26 @@ enum TestLaunch {
         filter.days = Set(shoot.shootDays.filter { day in current.filterDays.contains(day?.description ?? "none") })
         model.filter = filter
         model.filterBarOpen = current.filterBar
+    }
+
+    /// Chooses the Export page's target for UI tests (once).
+    @MainActor
+    static func applyExportTarget(to model: ExportModel) {
+        guard model.target == nil, let kind = current.exportTarget, kind != "none" else { return }
+        if kind == "source" {
+            model.choose(model.folder)
+            return
+        }
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("PhotoXExport-target", isDirectory: true)
+        try? fm.removeItem(at: dir)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if kind == "existing" {
+            try? fm.copyItem(at: model.folder.appendingPathComponent("DSC00001.HIF"), to: dir.appendingPathComponent("DSC00001.HIF"))
+            fm.createFile(atPath: dir.appendingPathComponent("DSC00002.HIF").path, contents: Data([1]))
+            fm.createFile(atPath: dir.appendingPathComponent("notes.txt").path, contents: Data("notes".utf8))
+        }
+        model.choose(dir)
     }
 
     /// `DSC00001.ARW` + `DSC00001.HIF` … in a fresh folder `folderName` under

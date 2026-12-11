@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PhotoXExport
 import PhotoXFiles
 import PhotoXIndexing
 import PhotoXLabs
@@ -170,6 +171,7 @@ final class AppModel {
     private let defaults: UserDefaults
     private let fileSystem: any FileSystem
     private let writeFS: any SidecarFileSystem
+    private let exportFS: any ExportFileSystem
     let queue: SidecarWriteQueue
     /// Set when the journal of unsaved scores can't be opened: then nothing
     /// is scored (a change must be saved on the device before it's written).
@@ -205,12 +207,18 @@ final class AppModel {
     private var accessed: URL?
 
     init(fileSystem: any FileSystem = LocalFileSystem(), writeFS: any SidecarFileSystem = LocalFileSystem(),
-         journalURL: URL = AppModel.defaultJournalURL, labsURL: URL? = LabsModel.defaultHistoryURL,
+         exportFS: any ExportFileSystem = LocalFileSystem(),
+         photosLibrary: any PhotosLibrary = PhotoKitLibrary(), photosAlbums: any PhotosAlbums = PhotoKitLibrary(),
+         photosRecordURL: URL = ExportModel.recordURL, journalURL: URL = AppModel.defaultJournalURL, labsURL: URL? = LabsModel.defaultHistoryURL,
          cardTestURL: URL? = CardTestModel.defaultURL, defaults: UserDefaults = .standard) {
         self.fileSystem = fileSystem
         labs = LabsModel(historyURL: labsURL)
         cardTest = CardTestModel(url: cardTestURL)
         self.writeFS = writeFS
+        self.exportFS = exportFS
+        self.photosLibrary = photosLibrary
+        self.photosAlbums = photosAlbums
+        photosRecord = PhotosRecord(url: photosRecordURL)
         self.defaults = defaults
         settings = AppSettings(defaults: defaults)
         columnCounts = defaults.dictionary(forKey: Self.gridColumnsKey) as? [String: Int] ?? [:]
@@ -255,6 +263,9 @@ final class AppModel {
     /// Indexes `url` (from the folder picker, or a test fixture) and opens
     /// its shoot. Returns when indexing ends, is cancelled or is replaced.
     func open(_ url: URL) async {
+        if export?.isRunning == true { return }
+        export?.close()
+        export = nil
         stop()
         // A viewer never outlives its shoot (it reads the open shoot's filter).
         viewer?.close()
@@ -318,6 +329,45 @@ final class AppModel {
                              screenPixels: screenPixels, shown: { [weak self] in self?.shownPositions })
     }
 
+    /// The open Export page, over the grid.
+    private(set) var export: ExportModel?
+
+    /// What Photos export adds to Photos, and what it noted it added.
+    let photosLibrary: any PhotosLibrary
+    let photosAlbums: any PhotosAlbums
+    let photosRecord: PhotosRecord
+
+    /// Opens the Export page for the photos the grid shows now.
+    func openExport() {
+        guard case .shoot(let shoot) = screen, export == nil else { return }
+        let photos = shoot.shownPhotos
+        let state = Self.exportScores(photos, in: shoot)
+        export = ExportModel(folder: shoot.folder, photos: photos, filter: shoot.filter,
+                             scores: state.scores, unsaved: state.unsaved, saving: state.saving,
+                             read: fileSystem, write: exportFS,
+                             photosLibrary: photosLibrary, photosAlbums: photosAlbums, record: photosRecord)
+    }
+
+    /// The export's photos' scores as shown, those not on disk yet, and
+    /// whether any is still being saved.
+    private static func exportScores(_ photos: [IndexedPhoto], in shoot: Shoot) -> (scores: [String: Score], unsaved: [String], saving: Bool) {
+        var scores: [String: Score] = [:], unsaved: [String] = [], saving = false
+        for photo in photos {
+            scores[photo.id] = shoot.scores[photo.id] ?? photo.score
+            guard let status = shoot.statuses[photo.id] else { continue }
+            unsaved.append(photo.photo.stem)
+            if case .pending = status { saving = true }
+        }
+        return (scores, unsaved, saving)
+    }
+
+    /// Closes the Export page (not while it's copying).
+    func closeExport() {
+        guard let export, !export.isRunning else { return }
+        export.close()
+        self.export = nil
+    }
+
     /// The grid's filter bar is showing (closed again with each new shoot).
     var filterBarOpen = false
 
@@ -351,6 +401,11 @@ final class AppModel {
     /// Cancel during indexing: stops it, drops what was read, releases the
     /// folder and returns to the start screen. Nothing is written.
     func cancel() {
+        // The Export page is over the grid, so a shoot never closes under
+        // a running export (the run reads the shoot's folder).
+        if export?.isRunning == true { return }
+        export?.close()
+        export = nil
         stop()
         generation += 1
         lastViewed = nil
@@ -571,6 +626,10 @@ final class AppModel {
               event.location.volume == shoot.volume else { return }
         Self.apply(event, to: &shoot)
         screen = .shoot(shoot)
+        if let export {
+            let state = Self.exportScores(export.photos, in: shoot)
+            export.scoresChanged(scores: state.scores, unsaved: state.unsaved, saving: state.saving)
+        }
     }
 
     /// The shown score is the photo's pending changes over what the queue
