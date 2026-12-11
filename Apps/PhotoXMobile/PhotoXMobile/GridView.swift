@@ -11,13 +11,19 @@ struct GridView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.displayScale) private var displayScale
     var shoot: AppModel.Shoot
-    /// Columns while a pinch is under way (saved when it ends), and the
-    /// count it started from.
-    @State private var pinchColumns: Int?
-    @State private var pinchBase: Int?
+    /// A pinch under way: the count it started from, the count now (saved
+    /// when it ends) and the photo kept at the top. Gesture state, so a
+    /// pinch cut short (a sheet, a system gesture) can't leave it stuck.
+    struct Pinch: Equatable {
+        var base: Int
+        var columns: Int
+        var anchor: String?
+    }
+    @GestureState private var pinch: Pinch?
     /// The photo at the top of the grid, kept in view when columns change;
     /// fixed when a pinch starts (the top moves while tiles resize).
     @State private var topID: String?
+    /// The photo a finished pinch keeps at the top once tiles settle.
     @State private var pinchAnchor: String?
     @State private var thumbnails = ThumbnailCache()
     @State private var showingSettings = false
@@ -28,7 +34,8 @@ struct GridView: View {
     var body: some View {
         GeometryReader { geo in
             let place = model.gridPlace
-            let columns = pinchColumns ?? place.map(model.gridColumns(for:)) ?? GridColumns.defaultCount(width: geo.size.width)
+            let saved = place.map(model.gridColumns(for:)) ?? GridColumns.defaultCount(width: geo.size.width)
+            let columns = pinch?.columns ?? saved
             let photos = shoot.shownPhotos
             VStack(spacing: 0) {
                 header
@@ -86,7 +93,7 @@ struct GridView: View {
                 }
                 .onChange(of: columns) {
                     // The same photos stay in view as the tiles resize.
-                    if let anchor = pinchAnchor ?? topID { proxy.scrollTo(anchor, anchor: .top) }
+                    if let anchor = pinch?.anchor ?? pinchAnchor ?? topID { proxy.scrollTo(anchor, anchor: .top) }
                 }
                 .scrollIndicators(.visible)
                 .modifier(ScoringErrorAlert())
@@ -96,25 +103,23 @@ struct GridView: View {
                 }
                 .accessibilityIdentifier("grid.scroll")
                 .simultaneousGesture(MagnifyGesture()
-                    .onChanged { value in
-                        let base = pinchBase ?? columns
-                        if pinchBase == nil { pinchAnchor = rowStart(of: topID, columns: base) }
-                        pinchBase = base
-                        let next = GridColumns.pinched(from: base, scale: value.magnification)
-                        if next != columns { withAnimation(.snappy(duration: 0.25)) { pinchColumns = next } }
+                    .updating($pinch) { value, state, transaction in
+                        let start = state ?? Pinch(base: saved, columns: saved, anchor: rowStart(of: topID, columns: saved))
+                        let next = GridColumns.pinched(from: start.base, scale: value.magnification)
+                        if next != start.columns { transaction.animation = .snappy(duration: 0.25) }
+                        state = Pinch(base: start.base, columns: next, anchor: start.anchor)
                     }
-                    .onEnded { _ in
-                        if let pinchColumns, let place { model.setGridColumns(pinchColumns, for: place) }
-                        pinchColumns = nil
-                        pinchBase = nil
-                        if let anchor = pinchAnchor {
-                            // Again once the tiles have settled at their new size:
-                            // mid-animation the grid's row positions are estimates.
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                                proxy.scrollTo(anchor, anchor: .top)
-                            }
+                    .onEnded { value in
+                        let final = GridColumns.pinched(from: saved, scale: value.magnification)
+                        if final != saved, let place { model.setGridColumns(final, for: place) }
+                        guard let anchor = rowStart(of: topID, columns: saved) else { return }
+                        pinchAnchor = anchor
+                        // Again once the tiles have settled at their new size:
+                        // mid-animation the grid's row positions are estimates.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            proxy.scrollTo(anchor, anchor: .top)
+                            pinchAnchor = nil
                         }
-                        pinchAnchor = nil
                     })
                 }
             }
