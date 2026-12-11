@@ -281,7 +281,11 @@ final class AppModel {
         // What this session saved here before is about to be read fresh from
         // disk. Forgotten before the read: a write that lands during
         // indexing is newer than the read, so it stays and is announced.
-        if let early = try? writeFS.volumeIdentity(of: url) {
+        // Off the main actor: a hung card or share mustn't freeze the screen.
+        let writeFS = self.writeFS
+        let early = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
+        guard mine == generation else { return }
+        if let early {
             await queue.forgetSettled(in: url, on: early)
             guard mine == generation else { return }
         }
@@ -307,7 +311,8 @@ final class AppModel {
         case .success(let index):
             labs.recordOpen(url, location: location, photos: index.photos.count,
                             seconds: ProcessInfo.processInfo.systemUptime - start, thermalStart: thermalStart)
-            let volume = try? writeFS.volumeIdentity(of: url)
+            let volume = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
+            guard mine == generation else { return }
             // On screen first, so the queue's events for it land.
             screen = .shoot(Shoot(folder: url, folderName: name, location: location, index: index, volume: volume))
             guard let volume else { return }

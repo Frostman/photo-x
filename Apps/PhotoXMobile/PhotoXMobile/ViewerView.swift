@@ -112,8 +112,10 @@ final class ViewerModel {
         guard !RawDecoder.isWarm, hasRAW else { return }
         let fs = self.fs, folder = self.folder, photo = current.photo
         Task.detached(priority: .utility) {
-            guard let data = try? ImageLoader.readRAW(photo, in: folder, using: fs) else { return }
-            RawDecoder.warmUp(with: data)
+            await BlockingIO.run {
+                guard let data = try? ImageLoader.readRAW(photo, in: folder, using: fs) else { return }
+                RawDecoder.warmUp(with: data)
+            }
         }
     }
 
@@ -343,14 +345,18 @@ final class ViewerModel {
         let folder = self.folder
         let maxSize = key.fullSize ? nil : screenPixels
         Task.detached(priority: .userInitiated) {
-            let result: Result<CGImage, any Error> = Result {
-                if key.raw {
-                    return try ImageLoader.loadRAW(photo.photo, in: folder, using: fs, maxPixelSize: maxSize)
+            // Off Swift's pool: a read stuck on a dropped share holds a
+            // Dispatch thread, not one the sidecar write queue needs.
+            let result: Result<CGImage, any Error> = await BlockingIO.run {
+                Result {
+                    if key.raw {
+                        return try ImageLoader.loadRAW(photo.photo, in: folder, using: fs, maxPixelSize: maxSize)
+                    }
+                    // A lone ARW shows its largest embedded JPEG.
+                    return try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs,
+                                                orientation: photo.metadata?.displayOrientation ?? .up, in: folder,
+                                                using: fs, maxPixelSize: maxSize)
                 }
-                // A lone ARW shows its largest embedded JPEG.
-                return try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs,
-                                            orientation: photo.metadata?.displayOrientation ?? .up, in: folder,
-                                            using: fs, maxPixelSize: maxSize)
             }
             await MainActor.run { self.finish(key, result, name: file.name) }
         }
