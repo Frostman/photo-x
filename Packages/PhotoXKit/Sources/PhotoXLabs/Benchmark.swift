@@ -185,7 +185,7 @@ public enum Benchmark {
         } catch is CancellationError {
             result.stopped = true
         } catch {
-            result.error = "\(error)"
+            result.error = Self.nameless(error)
         }
         result.indexSeconds = clock() - indexStart
         result.indexed = index?.photos.count ?? doneBox.value
@@ -466,6 +466,16 @@ public enum Benchmark {
         let seconds = clock() - start
         guard offset > 0, seconds > 0 else { return nil }
         return Double(offset) / 1e6 / seconds
+    }
+
+    /// An error as kept in a result: what failed and why, never a file or
+    /// folder name (results are shared as text with names left out).
+    static func nameless(_ error: any Error) -> String {
+        if let error = error as? FileSystemError {
+            return "\(error.operation.rawValue): \(String(cString: strerror(error.code))) (errno \(error.code))"
+        }
+        let ns = error as NSError
+        return "\(ns.domain) \(ns.code)"
     }
 
     public static func thermalState() -> String {

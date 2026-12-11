@@ -138,10 +138,13 @@ struct LabsTests {
     }
 
     @Test func benchmarkReportsAFolderItCantList() async {
-        let result = await Benchmark.run(URL(fileURLWithPath: "/nowhere"), using: MemoryFileSystem(), context: Self.context,
+        let result = await Benchmark.run(URL(fileURLWithPath: "/Holiday in Lisbon"), using: MemoryFileSystem(), context: Self.context,
                                          repeatRun: false, screenPixels: 100)
         #expect(result.error != nil)
         #expect(result.indexed == 0)
+        // Shared without names: the folder's name isn't in the error either.
+        #expect(!(result.error ?? "").contains("Lisbon"), "\(result.error ?? "")")
+        #expect(!LabsReport.text(result, includeNames: false).contains("Lisbon"))
     }
 
     @Test func cancelledBenchmarkStopsAndKeepsWhatItHas() async throws {
