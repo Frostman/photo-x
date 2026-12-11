@@ -249,8 +249,8 @@ final class WindowModel {
         openElsewhere = nil
         // One window per folder: taken at once, so two windows picking the
         // same folder can't both win.
-        if let holder = app.claimFolder(url, for: self) {
-            refuseOpenElsewhere(name, holder: holder)
+        if let clash = app.claim(url, .shoot, for: self) {
+            refuseOpenElsewhere(name, clash)
             return
         }
         if url.startAccessingSecurityScopedResource() { accessed = url }
@@ -267,18 +267,14 @@ final class WindowModel {
         // The same folder by another path (a share reached two ways) is the
         // same folder too: two windows would write the same sidecars. Checked
         // against folders claimed earlier; a later claim checks against this.
-        let earlier = app.foldersClaimed(before: self)
-        if !earlier.isEmpty {
-            let exportFS = self.exportFS
-            let clash = await BlockingIO.run { earlier.first { exportFS.isSameFolder(url, as: $0) } }
+        if let clash = await sameFolderClaimedEarlier(url, .shoot) {
             guard mine == generation else { return }
-            if let clash, let holder = app.holder(of: clash), holder !== self {
-                stop()
-                opening = nil
-                refuseOpenElsewhere(name, holder: holder)
-                return
-            }
+            stop()
+            opening = nil
+            refuseOpenElsewhere(name, clash)
+            return
         }
+        guard mine == generation else { return }
         if let early {
             await queue.forgetSettled(in: url, on: early)
             guard mine == generation else { return }
@@ -327,7 +323,7 @@ final class WindowModel {
             await queue.announce(in: url, on: volume)
         case .failure(let error):
             releaseAccess()
-            app.releaseFolder(for: self)
+            app.release(.shoot, for: self)
             screen = .start(message: Self.message(for: error, folderName: name, location: location))
         }
     }
@@ -355,6 +351,7 @@ final class WindowModel {
                              scores: state.scores, unsaved: state.unsaved, saving: state.saving,
                              read: fileSystem, write: exportFS,
                              photosLibrary: photosLibrary, photosAlbums: photosAlbums, record: photosRecord)
+        export?.claims = self
     }
 
     /// The export's photos' scores as shown, those not on disk yet, and
@@ -452,7 +449,7 @@ final class WindowModel {
         running?.cancel()
         running = nil
         releaseAccess()
-        app.releaseFolder(for: self)
+        app.release(.shoot, for: self)
     }
 
     /// The window holding the folder this one tried to open, when it has a
@@ -462,9 +459,29 @@ final class WindowModel {
     /// This window's scene session ID (nil: not a scene's window, e.g. tests).
     var sceneID: String?
 
-    private func refuseOpenElsewhere(_ name: String, holder: WindowModel) {
-        openElsewhere = holder.sceneID
-        screen = .start(message: "\(name) is open in another window.")
+    private func refuseOpenElsewhere(_ name: String, _ clash: AppModel.Clash) {
+        openElsewhere = clash.window.sceneID
+        screen = .start(message: Self.inUse(name, clash))
+    }
+
+    /// Why a folder can't be used here: what another window uses it for.
+    static func inUse(_ name: String, _ clash: AppModel.Clash) -> String {
+        switch clash.kind {
+        case .shoot: "\(name) is open in another window."
+        case .exportTarget: "\(name) is the target of an export in another window."
+        }
+    }
+
+    /// Who holds the same folder as `url` by another path (a share reached
+    /// two ways), among folders claimed before this window's `kind` claim.
+    /// A later claim checks against this one, so only one of two loses.
+    private func sameFolderClaimedEarlier(_ url: URL, _ kind: AppModel.ClaimKind) async -> AppModel.Clash? {
+        let earlier = app.foldersClaimed(before: self, kind)
+        guard !earlier.isEmpty else { return nil }
+        let exportFS = self.exportFS
+        let same = await BlockingIO.run { earlier.filter { exportFS.isSameFolder(url, as: $0) } }
+        // The first still held (one may have been let go during the check).
+        return same.lazy.compactMap { self.app.clash(at: $0, excluding: self) }.first
     }
 
     /// Brings the window holding the folder to the front.
@@ -768,4 +785,20 @@ final class ProgressThrottle: Sendable {
         }
         if due { send(progress) }
     }
+}
+
+extension WindowModel: ExportClaims {
+    func claimExportTarget(_ target: URL) -> String? {
+        app.claim(target, .exportTarget, for: self).map { Self.inUse(target.lastPathComponent, $0) }
+    }
+
+    func exportTargetInUse(_ target: URL) async -> String? {
+        await sameFolderClaimedEarlier(target, .exportTarget).map { Self.inUse(target.lastPathComponent, $0) }
+    }
+
+    func releaseExportTarget() { app.release(.exportTarget, for: self) }
+
+    var photosBusyElsewhere: Bool { app.addingToPhotos != nil && app.addingToPhotos != ObjectIdentifier(self) }
+    func beginAddingToPhotos() -> Bool { app.beginAddingToPhotos(for: self) }
+    func endAddingToPhotos() { app.endAddingToPhotos(for: self) }
 }

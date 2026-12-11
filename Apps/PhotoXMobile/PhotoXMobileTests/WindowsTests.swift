@@ -173,6 +173,120 @@ struct WindowsTests {
         #expect(isShoot(two, f.a))
     }
 
+    // MARK: One export per target
+
+    func emptyFolder() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "WindowsTests-target-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Chooses `target` on `window`'s Export page and waits for its read.
+    func choose(_ target: URL, on window: WindowModel) async throws -> ExportModel {
+        if window.export == nil { window.openExport() }
+        let export = try #require(window.export)
+        export.choose(target)
+        await waitUntil { export.sidecars != nil && !export.scanning && (export.listing != nil || export.targetProblem != nil || export.sameFolder) }
+        return export
+    }
+
+    @Test func anExportIntoAFolderOpenInAnotherWindowIsRefused() async throws {
+        let f = try folders()
+        defer { f.remove() }
+        let app = app(f)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        await one.open(f.a)
+        await two.open(f.b)
+        let export = try await choose(f.a, on: two)
+        #expect(export.targetProblem == "\(f.a.lastPathComponent) is open in another window.")
+        #expect(export.blocked == "Choose another folder.")
+    }
+
+    @Test func anExportTargetIsUsedByOneExportAndOpensNowhereElse() async throws {
+        let f = try folders()
+        let target = try emptyFolder()
+        let link = FileManager.default.temporaryDirectory.appending(path: "WindowsTests-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        defer { f.remove(); try? FileManager.default.removeItem(at: target); try? FileManager.default.removeItem(at: link) }
+        let app = app(f)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2"), three = app.window(for: "window-3")
+        await one.open(f.a)
+        await two.open(f.b)
+        let first = try await choose(target, on: one)
+        #expect(first.targetProblem == nil && first.listing != nil)
+
+        let busy = "\(target.lastPathComponent) is the target of an export in another window."
+        #expect(try await choose(target, on: two).targetProblem == busy)
+        #expect(try await choose(link, on: two).targetProblem == "\(link.lastPathComponent) is the target of an export in another window.",
+                "the same folder by another path")
+        await three.open(target)
+        #expect(three.screen == .start(message: busy))
+
+        // The first page closes: the target is free again.
+        one.closeExport()
+        let second = try await choose(target, on: two)
+        #expect(second.targetProblem == nil && second.listing != nil)
+    }
+
+    /// A target refused as another path to a folder in use isn't held:
+    /// the folder's own window can close and open it again.
+    @Test func aTargetRefusedByAnotherPathIsntHeld() async throws {
+        let f = try folders()
+        let link = FileManager.default.temporaryDirectory.appending(path: "WindowsTests-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: f.a)
+        defer { f.remove(); try? FileManager.default.removeItem(at: link) }
+        let app = app(f)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        await one.open(f.a)
+        await two.open(f.b)
+        let export = try await choose(link, on: two)
+        #expect(export.targetProblem == "\(link.lastPathComponent) is open in another window.")
+        #expect(app.holder(of: link) == nil)
+
+        one.close()
+        await one.open(f.a)
+        #expect(isShoot(one, f.a))
+    }
+
+    /// A window's Export target is let go when the window opens another
+    /// folder or is closed for good.
+    @Test func anExportTargetIsLetGoWithItsWindow() async throws {
+        let f = try folders()
+        let target = try emptyFolder()
+        defer { f.remove(); try? FileManager.default.removeItem(at: target) }
+        let app = app(f)
+        let one = app.window(for: "window-1")
+        await one.open(f.a)
+        _ = try await choose(target, on: one)
+        #expect(app.holder(of: target) === one)
+        await one.open(f.b)
+        #expect(app.holder(of: target) == nil)
+
+        _ = try await choose(target, on: one)
+        #expect(app.holder(of: target) === one)
+        app.discardWindow("window-1")
+        await waitUntil { app.holder(of: target) == nil }
+    }
+
+    @Test func photosTakesOneExportAtATime() async throws {
+        let f = try folders()
+        defer { f.remove() }
+        let app = app(f)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        await one.open(f.a)
+        await two.open(f.b)
+        two.openExport()
+        let export = try #require(two.export)
+        export.destination = .photos
+        #expect(one.beginAddingToPhotos())
+        #expect(export.blocked == "Another window is adding photos to Photos. Export when it’s done.")
+        #expect(!two.beginAddingToPhotos())
+        one.endAddingToPhotos()
+        #expect(export.blocked != "Another window is adding photos to Photos. Export when it’s done.")
+        #expect(two.beginAddingToPhotos())
+        two.endAddingToPhotos()
+    }
+
     func waitUntil(seconds: Int = 10, _ condition: () -> Bool) async {
         for _ in 0 ..< seconds * 40 {
             if condition() { return }

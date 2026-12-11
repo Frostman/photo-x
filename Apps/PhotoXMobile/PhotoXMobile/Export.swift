@@ -15,6 +15,13 @@ import UIKit
 /// `PhotosExporter`.
 @MainActor @Observable
 final class ExportModel {
+    /// What other windows use (the window's `WindowModel`): an export
+    /// target is used by one export at a time and never a folder open in
+    /// any window, and Photos takes one export at a time.
+    weak var claims: (any ExportClaims)?
+    /// This page holds its target's claim.
+    private var targetClaimed = false
+
     enum Destination: Hashable {
         case folder, photos
     }
@@ -218,9 +225,32 @@ final class ExportModel {
         check = nil
         targetProblem = nil
         sameFolder = false
+        if !targetClaimed, let claims {
+            if let reason = claims.claimExportTarget(target) {
+                scanning = false
+                targetFree = nil
+                targetProblem = reason
+                rebuild()
+                return
+            }
+            targetClaimed = true
+        }
         scanning = true
         let folder = folder, read = read, write = write
         Task {
+            // The same folder by another path, in use by another window.
+            if let reason = await claims?.exportTargetInUse(target) {
+                guard mine == generation else { return }
+                // Not this page's to hold: an earlier claim has the folder.
+                claims?.releaseExportTarget()
+                targetClaimed = false
+                scanning = false
+                targetFree = nil
+                targetProblem = reason
+                rebuild()
+                return
+            }
+            guard mine == generation else { return }
             let result = await Task.detached(priority: .userInitiated) { () -> (Bool, Result<Exporter.Listing, FileSystemError>, Int64?) in
                 if write.isSameFolder(target, as: folder) { return (true, .success(.init(files: [], leftovers: [])), nil) }
                 let free = (try? URL(filePath: target.path, directoryHint: .isDirectory)
@@ -248,6 +278,8 @@ final class ExportModel {
     private func releaseTarget() {
         accessed?.stopAccessingSecurityScopedResource()
         accessed = nil
+        if targetClaimed { claims?.releaseExportTarget() }
+        targetClaimed = false
     }
 
     // MARK: Photos target
@@ -301,6 +333,7 @@ final class ExportModel {
         if saving { return "Saving score changes first…" }
         switch destination {
         case .photos:
+            if claims?.photosBusyElsewhere == true { return "Another window is adding photos to Photos. Export when it’s done." }
             if let problem = record.problem { return problem }
             if photosPlan.items.isEmpty { return "None of these photos has a HIF/JPG." }
             if album != nil, inAlbum == nil { return "Checking the album…" }
@@ -376,6 +409,7 @@ final class ExportModel {
     }
 
     private func startAdding() {
+        guard claims?.beginAddingToPhotos() ?? true else { return }
         stop.set(false)
         let items = photosPlan.items, folder = folder, read = read, stop = stop
         let skip = inAlbum ?? [], addAgain = addAgain, album = album, library = photosLibrary, albums = photosAlbums
@@ -431,6 +465,7 @@ final class ExportModel {
     private func end(_ state: Run) {
         run = state
         keepRunning(false)
+        if case .added = state { claims?.endAddingToPhotos() }
     }
 
     private func progressed(_ state: Run) {
@@ -502,4 +537,19 @@ final class StopFlag: Sendable {
     private let flag = Mutex(false)
     func set(_ on: Bool) { flag.withLock { $0 = on } }
     var isSet: Bool { flag.withLock { $0 } }
+}
+
+/// What an Export page needs from the other windows (see `ExportModel.claims`).
+@MainActor
+protocol ExportClaims: AnyObject {
+    /// Claims `target` for this page's export; why it can't be used, or nil.
+    func claimExportTarget(_ target: URL) -> String?
+    /// Why `target` is in use as the same folder by another path, or nil.
+    func exportTargetInUse(_ target: URL) async -> String?
+    func releaseExportTarget()
+    /// Another window is adding photos to Photos.
+    var photosBusyElsewhere: Bool { get }
+    /// Takes Photos for this export; false when another window has it.
+    func beginAddingToPhotos() -> Bool
+    func endAddingToPhotos()
 }

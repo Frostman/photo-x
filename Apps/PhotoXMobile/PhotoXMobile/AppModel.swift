@@ -100,48 +100,6 @@ final class AppModel {
         return window
     }
 
-    // MARK: One window per folder
-
-    private struct FolderClaim {
-        weak var window: WindowModel?
-        var folder: URL
-        var path: String
-        /// Earlier claims win a clash found later (the same folder by
-        /// another path).
-        var order: Int
-    }
-
-    @ObservationIgnored private var folderClaims: [FolderClaim] = []
-    @ObservationIgnored private var claims = 0
-
-    /// Claims `folder` for `window` (dropping its earlier claim). Returns the
-    /// window that holds it already, or nil when it's `window`'s now.
-    func claimFolder(_ folder: URL, for window: WindowModel) -> WindowModel? {
-        folderClaims.removeAll { $0.window == nil }
-        let path = folder.standardizedFileURL.path
-        if let holder = folderClaims.first(where: { $0.path == path && $0.window !== window })?.window { return holder }
-        folderClaims.removeAll { $0.window === window }
-        claims += 1
-        folderClaims.append(FolderClaim(window: window, folder: folder, path: path, order: claims))
-        return nil
-    }
-
-    func releaseFolder(for window: WindowModel) {
-        folderClaims.removeAll { $0.window === window || $0.window == nil }
-    }
-
-    /// Folders other windows claimed before `window` claimed its own.
-    func foldersClaimed(before window: WindowModel) -> [URL] {
-        guard let mine = folderClaims.first(where: { $0.window === window }) else { return [] }
-        return folderClaims.filter { $0.window != nil && $0.window !== window && $0.order < mine.order }.map(\.folder)
-    }
-
-    /// The window holding `folder` (by its claimed path), if any.
-    func holder(of folder: URL) -> WindowModel? {
-        let path = folder.standardizedFileURL.path
-        return folderClaims.first { $0.path == path }?.window
-    }
-
     /// The window was closed for good: its export stops, its shoot closes
     /// and its folder is let go. Unsaved scores stay in the queue and journal.
     func discardWindow(_ id: String) {
@@ -152,6 +110,91 @@ final class AppModel {
     /// iPadOS set the window aside to save memory; it may come back.
     func windowDisconnected(_ id: String) {
         sceneWindows[id]?.dropCaches()
+    }
+
+    // MARK: One window per folder, one export per target
+
+    /// What a window holds a folder for.
+    enum ClaimKind {
+        /// Open (or being opened) as the window's shoot.
+        case shoot
+        /// The target of the window's Export page.
+        case exportTarget
+    }
+
+    /// Who holds a folder another claim asked for.
+    struct Clash {
+        let window: WindowModel
+        let kind: ClaimKind
+    }
+
+    private struct FolderClaim {
+        weak var window: WindowModel?
+        var kind: ClaimKind
+        var folder: URL
+        var path: String
+        /// Earlier claims win a clash found later (the same folder by
+        /// another path).
+        var order: Int
+    }
+
+    @ObservationIgnored private var folderClaims: [FolderClaim] = []
+    @ObservationIgnored private var claims = 0
+
+    /// Claims `folder` for `window` as `kind` (dropping the window's earlier
+    /// claim of that kind). Returns who holds it already: another window,
+    /// for its shoot or its export. The window's own shoot doesn't clash
+    /// with its export target (Export refuses its own folder itself).
+    func claim(_ folder: URL, _ kind: ClaimKind, for window: WindowModel) -> Clash? {
+        folderClaims.removeAll { $0.window == nil }
+        let path = folder.standardizedFileURL.path
+        if let held = folderClaims.first(where: { $0.path == path && $0.window !== window }), let holder = held.window {
+            return Clash(window: holder, kind: held.kind)
+        }
+        release(kind, for: window)
+        claims += 1
+        folderClaims.append(FolderClaim(window: window, kind: kind, folder: folder, path: path, order: claims))
+        return nil
+    }
+
+    func release(_ kind: ClaimKind, for window: WindowModel) {
+        folderClaims.removeAll { ($0.window === window && $0.kind == kind) || $0.window == nil }
+    }
+
+    /// Folders other windows claimed (for anything) before `window` claimed
+    /// its folder as `kind`.
+    func foldersClaimed(before window: WindowModel, _ kind: ClaimKind) -> [URL] {
+        guard let mine = folderClaims.first(where: { $0.window === window && $0.kind == kind }) else { return [] }
+        return folderClaims.filter { $0.window != nil && $0.window !== window && $0.order < mine.order }.map(\.folder)
+    }
+
+    /// Who holds `folder` (by its claimed path), other than `window`.
+    func clash(at folder: URL, excluding window: WindowModel?) -> Clash? {
+        let path = folder.standardizedFileURL.path
+        guard let held = folderClaims.first(where: { $0.path == path && $0.window != nil && $0.window !== window }),
+              let holder = held.window else { return nil }
+        return Clash(window: holder, kind: held.kind)
+    }
+
+    /// The window holding `folder` for anything, if any.
+    func holder(of folder: URL) -> WindowModel? { clash(at: folder, excluding: nil)?.window }
+
+    // MARK: Photos, one export at a time
+
+    /// The window adding photos to Photos now (one at a time in the app:
+    /// the record of what was sent is one file, and Photos one library).
+    private(set) var addingToPhotos: ObjectIdentifier?
+
+    /// Takes Photos for `window`; false when another window has it.
+    func beginAddingToPhotos(for window: WindowModel) -> Bool {
+        let id = ObjectIdentifier(window)
+        guard addingToPhotos == nil || addingToPhotos == id else { return false }
+        addingToPhotos = id
+        return true
+    }
+
+    func endAddingToPhotos(for window: WindowModel) {
+        if addingToPhotos == ObjectIdentifier(window) { addingToPhotos = nil }
     }
 
     private func handle(_ event: SidecarWriteQueue.Event) {
