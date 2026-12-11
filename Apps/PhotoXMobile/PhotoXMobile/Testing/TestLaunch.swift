@@ -56,6 +56,8 @@ enum TestLaunch {
         var filterBar = false
         var exportTarget: String?
         var photosFake = false
+        /// The synthetic fixture's photos come in bursts (`burstPlan`).
+        var bursts = false
         /// Opens a second window after the first: "empty" (start screen) or
         /// "same" (it tries the first window's fixture folder too).
         var secondWindow: String?
@@ -91,6 +93,8 @@ enum TestLaunch {
                 options.photosFake = value == "YES" || value == "1" || value == "true"
             case "-PhotoXExportTarget":
                 options.exportTarget = value
+            case "-PhotoXFixtureBursts":
+                options.bursts = value == "YES" || value == "1" || value == "true"
             case "-PhotoXSecondWindow":
                 if value == "empty" || value == "same" { options.secondWindow = value }
             case "-PhotoXFilterDays":
@@ -215,7 +219,8 @@ enum TestLaunch {
         case .synthetic(let count):
             do {
                 await model.open(try makeSyntheticFolder(count: count, sidecars: current.fixtureSidecars,
-                                                         dated: current.dated, mixedScores: current.mixedScores))
+                                                         dated: current.dated, mixedScores: current.mixedScores,
+                                                         bursts: current.bursts))
             } catch {
                 assertionFailure("fixture: \(error)")
             }
@@ -268,14 +273,18 @@ enum TestLaunch {
     /// `dated`: small JPGs with a capture date instead (see `-PhotoXFixtureDated`).
     /// `mixedScores`: sidecars by i % 6 (see `-PhotoXFixtureScores`).
     static func makeSyntheticFolder(count: Int, folderName: String = "PhotoXFixture-synthetic",
-                                    sidecars: Int = 0, dated: Bool = false, mixedScores: Bool = false) throws -> URL {
+                                    sidecars: Int = 0, dated: Bool = false, mixedScores: Bool = false,
+                                    bursts: Bool = false) throws -> URL {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(folderName, isDirectory: true)
         try? fm.removeItem(at: dir)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         for i in stride(from: 1, through: count, by: 1) {
             let stem = String(format: "DSC%05d", i)
-            if dated {
+            if bursts {
+                let (sequence, t) = burstFrame(i)
+                fm.createFile(atPath: dir.appendingPathComponent("\(stem).JPG").path, contents: burstJPEG(seconds: t, sequence: sequence))
+            } else if dated {
                 let day = i <= count / 2 ? "2026:12:05" : "2026:12:06"
                 let time = String(format: "%02d:%02d:%02d", 10 + i / 3600, (i / 60) % 60, i % 60)
                 let data = i == count ? Data() : datedJPEG("\(day) \(time)")
@@ -307,6 +316,119 @@ enum TestLaunch {
 
     /// A 48×32 grey JPG whose EXIF says it was taken at `dateTime`
     /// (`yyyy:MM:dd HH:mm:ss`).
+    /// Bursts for `-PhotoXFixtureBursts`, repeating every 12 photos: a single
+    /// shot, a burst of 4, a single, then bursts of 3 and 2 back to back,
+    /// and a single. Returns the frame's sequence number (0: single) and
+    /// its time in seconds.
+    static let burstPlan = [0, 1, 2, 3, 4, 0, 1, 2, 3, 1, 2, 0]
+
+    static func burstFrame(_ i: Int) -> (sequence: Int, seconds: Double) {
+        let k = (i - 1) % burstPlan.count, round = (i - 1) / burstPlan.count
+        // Bursts 0.2 s a frame; the back-to-back pair 0.4 s apart; singles 5 s.
+        let times = [0, 5, 5.2, 5.4, 5.6, 10, 15, 15.2, 15.4, 15.8, 16.0, 21]
+        return (burstPlan[k], Double(round) * 30 + times[k])
+    }
+
+    /// A tiny JPEG whose EXIF has a capture time to the hundredth and a Sony
+    /// maker note with only the drive mode (0xb049: 2 continuous, 0 single)
+    /// and the sequence number (0xb04a): the detector's fallback without
+    /// block 0x9400.
+    static func burstJPEG(seconds: Double, sequence: Int) -> Data {
+        let whole = Int(seconds), hundredths = Int(((seconds - Double(whole)) * 100).rounded())
+        let dateTime = String(format: "2026:12:05 10:%02d:%02d", whole / 60, whole % 60)
+        var tiff = TinyTIFF()
+        let note = tiff.directory([(0xB049, .short(sequence > 0 ? 2 : 0)), (0xB04A, .short(UInt16(sequence)))], header: Array("SONY DSC ".utf8) + [0, 0, 0])
+        let exif = tiff.directory([(0x9003, .ascii(dateTime)), (0x9291, .ascii(String(format: "%02d", hundredths))), (0x927C, .undefined(note))])
+        let ifd0 = tiff.directory([(0x010F, .ascii("SONY")), (0x0110, .ascii("ILCE-1M2")), (0x8769, .pointer(exif))])
+        let block = tiff.finish(first: ifd0)
+        let app1 = Array("Exif".utf8) + [0, 0] + block
+        let length = UInt16(app1.count + 2)
+        return Data([0xFF, 0xD8, 0xFF, 0xE1, UInt8(length >> 8), UInt8(length & 0xFF)] + app1
+                    + [0xFF, 0xDB, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x02])
+    }
+
+    /// Writes a little-endian TIFF block for `burstJPEG`. Directories are
+    /// laid out one after another; values over 4 bytes follow their entries.
+    struct TinyTIFF {
+        enum Value {
+            case short(UInt16)
+            case ascii(String)
+            /// A maker note: header bytes then its directory, at this offset.
+            case undefined(Int)
+            /// Offset of a sub-directory written earlier.
+            case pointer(Int)
+        }
+
+        /// Written blocks, in order, with their offsets once laid out.
+        private var parts: [[UInt8]] = []
+        private var fixups: [(part: Int, at: Int, target: Int)] = []
+        private var headers: [Int: Int] = [:]
+        private var notes: [Int: Int] = [:]
+
+        /// Adds a directory (with an optional header before it); returns its id.
+        mutating func directory(_ entries: [(UInt16, Value)], header: [UInt8] = []) -> Int {
+            let id = parts.count
+            var out = header
+            let start = out.count
+            headers[id] = start
+            out += u16(UInt16(entries.count))
+            var tail: [UInt8] = []
+            let tailStart = start + 2 + 12 * entries.count + 4
+            for (tag, value) in entries {
+                switch value {
+                case .short(let v):
+                    out += u16(tag) + u16(3) + u32(1) + u16(v) + [0, 0]
+                case .ascii(let s):
+                    let b = Array(s.utf8) + [0]
+                    if b.count <= 4 {
+                        out += u16(tag) + u16(2) + u32(UInt32(b.count)) + b + [UInt8](repeating: 0, count: 4 - b.count)
+                    } else {
+                        fixups.append((id, out.count + 8, -(tailStart + tail.count) - 1))
+                        out += u16(tag) + u16(2) + u32(UInt32(b.count)) + [0, 0, 0, 0]
+                        tail += b
+                        if tail.count % 2 == 1 { tail.append(0) }
+                    }
+                case .undefined(let note):
+                    notes[id] = note
+                    fixups.append((id, out.count + 8, note))
+                    out += u16(tag) + u16(7) + u32(0) + [0, 0, 0, 0]
+                case .pointer(let child):
+                    fixups.append((id, out.count + 8, child))
+                    out += u16(tag) + u16(4) + u32(1) + [0, 0, 0, 0]
+                }
+            }
+            out += [0, 0, 0, 0] + tail
+            parts.append(out)
+            return id
+        }
+
+        /// The block: header, then every directory; `first` is IFD0.
+        func finish(first: Int) -> [UInt8] {
+            var offsets: [Int] = []
+            var position = 8
+            for part in parts {
+                offsets.append(position)
+                position += part.count + part.count % 2
+            }
+            var out: [UInt8] = Array("II".utf8) + [42, 0] + u32(UInt32(offsets[first]))
+            var laid = parts
+            for (part, at, target) in fixups {
+                // Negative: a value in the same directory's tail (offset within the part).
+                let value = target < 0 ? offsets[part] + (-target - 1) : offsets[target]
+                laid[part].replaceSubrange(at ..< at + 4, with: u32(UInt32(value)))
+                if target >= 0, notes[part] == target {
+                    // A maker note's count is its whole length.
+                    laid[part].replaceSubrange(at - 4 ..< at, with: u32(UInt32(parts[target].count)))
+                }
+            }
+            for part in laid { out += part; if part.count % 2 == 1 { out.append(0) } }
+            return out
+        }
+
+        private func u16(_ v: UInt16) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8)] }
+        private func u32(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 24)] }
+    }
+
     static func datedJPEG(_ dateTime: String) -> Data {
         let width = 48, height = 32
         let pixels = [UInt8](repeating: 128, count: width * height)

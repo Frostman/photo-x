@@ -1,3 +1,5 @@
+import Foundation
+import PhotoXFiles
 import Testing
 import PhotoXIndexing
 @testable import PhotoXMobile
@@ -43,5 +45,49 @@ struct ViewerBurstTests {
         #expect(target(3, true, [0, 1, 2, 3, 4, 5, 7, 8, 9]) == 7)
         // A burst with no shown frame is skipped.
         #expect(target(0, true, [0, 5, 6, 7, 8, 9]) == 6)
+    }
+}
+
+/// The grid's burst bars: which shown frames join, and their counts.
+struct GridBurstMarkTests {
+    typealias Mark = WindowModel.Shoot.BurstMark
+
+    @Test func everyShownFrameOfABurstIsMarked() {
+        let marks = WindowModel.Shoot.marks(shown: ViewerBurstTests.all, bursts: ViewerBurstTests.bursts)
+        #expect(marks[0] == nil && marks[5] == nil && marks[9] == nil, "single shots have no bar")
+        #expect(marks[1] == Mark(joinsPrevious: false, joinsNext: true, frame: 1, count: 4))
+        #expect(marks[4] == Mark(joinsPrevious: true, joinsNext: false, frame: 4, count: 4))
+        #expect(marks[6] == Mark(joinsPrevious: false, joinsNext: true, frame: 1, count: 3))
+    }
+
+    @Test func aFilterJoinsTheShownFramesAndCountsThem() {
+        // Frames 2 and 3 of burst A hidden; burst B hidden entirely.
+        let marks = WindowModel.Shoot.marks(shown: [0, 1, 4, 5, 9], bursts: ViewerBurstTests.bursts)
+        #expect(marks[1] == Mark(joinsPrevious: false, joinsNext: true, frame: 1, count: 2))
+        #expect(marks[4] == Mark(joinsPrevious: true, joinsNext: false, frame: 2, count: 2))
+        #expect(marks.count == 2)
+    }
+
+    @Test func burstsBackToBackStayApart() {
+        typealias F = BurstDetector.Frame
+        let bursts = Bursts(frames: [
+            F(time: 0, fileIndex: 0, sequenceNumber: 3, releaseMode: 2), F(time: 0.2, fileIndex: 1, sequenceNumber: 4, releaseMode: 2),
+            F(time: 0.584, fileIndex: 0, sequenceNumber: 2, releaseMode: 2), F(time: 0.784, fileIndex: 1, sequenceNumber: 3, releaseMode: 2),
+        ])
+        let marks = WindowModel.Shoot.marks(shown: [0, 1, 2, 3], bursts: bursts)
+        #expect(marks[1]?.joinsNext == false && marks[2]?.joinsPrevious == false)
+        #expect(marks[2]?.frame == 1 && marks[2]?.count == 2)
+    }
+}
+
+/// The UI tests' burst fixture reads back as bursts.
+struct BurstFixtureTests {
+    @Test func theBurstFixtureIndexesIntoBursts() async throws {
+        let dir = try TestLaunch.makeSyntheticFolder(count: 12, folderName: "BurstFixture-\(UUID().uuidString)", bursts: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let index = try await Indexer.index(dir, using: LocalFileSystem())
+        #expect(index.photos.count == 12)
+        #expect(index.photos[1].metadata?.sony?.releaseMode == 2)
+        #expect(Bursts(index.photos).ranges == [1 ..< 5, 6 ..< 9, 9 ..< 11])
     }
 }

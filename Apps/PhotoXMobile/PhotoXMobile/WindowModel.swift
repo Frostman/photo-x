@@ -45,7 +45,12 @@ final class WindowModel {
         let bursts: Bursts
         /// Positions in `index.photos` of the photos the filter shows, in
         /// order. Rebuilt in one pass when a score or the filter changes.
-        private(set) var shown: [Int]
+        private(set) var shown: [Int] { didSet { if shown != oldValue { burstMarks = Self.marks(shown: shown, bursts: bursts) } } }
+        /// How each shown burst frame sits among the shown photos, by
+        /// position (the grid's bar and count).
+        private(set) var burstMarks: [Int: BurstMark] = [:]
+        /// Bursts with a shown frame.
+        var shownBursts: Int { burstMarks.values.count { $0.frame == 1 } }
         /// Write status of photos with unsaved changes.
         var statuses: [String: SidecarWriteQueue.Status] = [:]
         /// Each unsettled photo's changes not yet on disk.
@@ -69,6 +74,7 @@ final class WindowModel {
             shootDays = Set(days)
             bursts = Bursts(index.photos)
             shown = Array(index.photos.indices)
+            burstMarks = Self.marks(shown: shown, bursts: bursts)
         }
 
         /// The score shown for the photo at `position` in `index.photos`.
@@ -149,6 +155,32 @@ final class WindowModel {
         }
 
         func photo(_ id: String) -> IndexedPhoto? { positions[id].map { index.photos[$0] } }
+
+        /// A shown frame of a burst: whether the shown photo before and after
+        /// it are of the same burst, and its place among the burst's shown
+        /// frames (1-based).
+        struct BurstMark: Equatable {
+            var joinsPrevious: Bool
+            var joinsNext: Bool
+            var frame: Int
+            var count: Int
+        }
+
+        static func marks(shown: [Int], bursts: Bursts) -> [Int: BurstMark] {
+            guard !bursts.isEmpty else { return [:] }
+            var marks: [Int: BurstMark] = [:]
+            var i = 0
+            while i < shown.count {
+                guard let b = bursts.burst(at: shown[i]) else { i += 1; continue }
+                var end = i + 1
+                while end < shown.count, bursts.burst(at: shown[end]) == b { end += 1 }
+                for k in i ..< end {
+                    marks[shown[k]] = BurstMark(joinsPrevious: k > i, joinsNext: k < end - 1, frame: k - i + 1, count: end - i)
+                }
+                i = end
+            }
+            return marks
+        }
     }
 
     enum Screen: Equatable {

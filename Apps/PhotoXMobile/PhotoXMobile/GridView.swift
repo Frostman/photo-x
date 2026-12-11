@@ -36,6 +36,9 @@ struct GridView: View {
             let saved = place.map(model.gridColumns(for:)) ?? GridColumns.defaultCount(width: geo.size.width)
             let columns = pinch?.columns ?? saved
             let photos = shoot.shownPhotos
+            // Bursts get a wider gap between rows: their bar and count sit in
+            // it, never on a photo.
+            let rowGap: CGFloat = shoot.bursts.isEmpty ? 6 : BurstBar.rowGap
             VStack(spacing: 0) {
                 header
                 if model.filterBarOpen {
@@ -50,19 +53,25 @@ struct GridView: View {
                 }
                 ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: rowGap) {
                         ForEach(photos) { photo in
+                            let mark = shoot.positions[photo.id].flatMap { shoot.burstMarks[$0] }
                             Tile(photo: photo, score: shoot.scores[photo.id] ?? photo.score, image: model.thumbnails.image(for: photo),
-                                 isLastViewed: photo.id == model.lastViewed)
+                                 isLastViewed: photo.id == model.lastViewed, burst: mark.map { ($0.frame, $0.count) })
                                 .onTapGesture {
                                     let longSide = Int(max(geo.size.width, geo.size.height) * displayScale)
                                     model.openViewer(at: photo.id, screenPixels: longSide)
                                 }
                                 .accessibilityIdentifier("grid.tile.\(photo.photo.stem)")
+                                // After the ID: the bar is decoration, not part of the tile's element.
+                                .overlay(alignment: .top) {
+                                    if let mark { BurstBar(mark: mark) }
+                                }
                         }
                     }
                     .scrollTargetLayout()
                     .padding(.horizontal, 8)
+                    .padding(.top, shoot.bursts.isEmpty ? 0 : rowGap)
                     .padding(.bottom, 16)
                 }
                 .scrollPosition(id: $topID, anchor: .top)
@@ -155,14 +164,15 @@ struct GridView: View {
         }
         // Counted once per render; the layouts below may try several.
         let counts = shoot.stats
+        let bursts = shoot.bursts.isEmpty ? nil : shoot.shownBursts
         // The shown count goes under the stats when a row is too narrow.
         let stats = ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                ShootStats(photos: shoot.index.photos.count, stats: counts)
+                ShootStats(photos: shoot.index.photos.count, stats: counts, bursts: bursts)
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
             VStack(alignment: .leading, spacing: 4) {
-                ShootStats(photos: shoot.index.photos.count, stats: counts)
+                ShootStats(photos: shoot.index.photos.count, stats: counts, bursts: bursts)
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
         }
@@ -211,6 +221,8 @@ struct NothingMatches: View {
 struct ShootStats: View {
     var photos: Int
     var stats: WindowModel.Shoot.Stats
+    /// Bursts with a shown frame; nil when the shoot has none.
+    var bursts: Int? = nil
 
     var body: some View {
         let c = stats
@@ -219,6 +231,7 @@ struct ShootStats: View {
             Label(c.rated.formatted(), systemImage: "star.fill").labelStyle(StatLabel(tint: .yellow))
             Label(c.rejected.formatted(), systemImage: "xmark").labelStyle(StatLabel(tint: .red))
             Label(c.unrated.formatted(), systemImage: "circle").labelStyle(StatLabel(tint: .secondary))
+            if let bursts { Text("· \(bursts.formatted()) burst\(bursts == 1 ? "" : "s")").foregroundStyle(.secondary) }
         }
         // One line, or two when even that doesn't fit (large text).
         ViewThatFits(in: .horizontal) {
@@ -228,7 +241,8 @@ struct ShootStats: View {
         .lineLimit(1)
         .font(.footnote.monospacedDigit())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(photos == 1 ? "1 photo" : "\(photos) photos"), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated")
+        .accessibilityLabel("\(photos == 1 ? "1 photo" : "\(photos) photos"), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated"
+                            + (bursts.map { ", \($0) burst\($0 == 1 ? "" : "s")" } ?? ""))
         .accessibilityIdentifier("shoot.stats")
     }
 
@@ -240,12 +254,60 @@ struct ShootStats: View {
     }
 }
 
+/// A burst's bar, in the gap above its frames (never on a photo): it runs
+/// on under neighbouring frames of the same burst, rounded only at the
+/// burst's first and last shown frame, and pulled in there so two bursts in
+/// a row don't touch. The burst's first frame carries the frame count.
+struct BurstBar: View {
+    var mark: WindowModel.Shoot.BurstMark
+
+    /// The gap between rows when the shoot has bursts.
+    static let rowGap: CGFloat = 12
+    static let height: CGFloat = 4
+    /// Half the column spacing: bars of neighbouring frames meet.
+    static let bleed: CGFloat = 3
+    static let inset: CGFloat = 2
+
+    var body: some View {
+        // Where a burst wraps to the next row, the bar runs off the row's end
+        // and starts again flush, without a rounded end.
+        let lead = mark.joinsPrevious ? Self.bleed : -Self.inset
+        let trail = mark.joinsNext ? Self.bleed : -Self.inset
+        let round = Self.height / 2
+        let shape = UnevenRoundedRectangle(topLeadingRadius: mark.joinsPrevious ? 0 : round,
+                                           bottomLeadingRadius: mark.joinsPrevious ? 0 : round,
+                                           bottomTrailingRadius: mark.joinsNext ? 0 : round,
+                                           topTrailingRadius: mark.joinsNext ? 0 : round)
+        ZStack(alignment: .leading) {
+            shape.fill(Color(white: 0.9))
+                .frame(height: Self.height)
+                .padding(.leading, -lead)
+                .padding(.trailing, -trail)
+            if mark.frame == 1 {
+                Text("\(mark.count)")
+                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 14, minHeight: 11)
+                    .background(Capsule().fill(Color(white: 0.9)))
+                    .padding(.leading, Self.inset)
+            }
+        }
+        .frame(height: 11)
+        .offset(y: -(Self.rowGap / 2) - 5.5)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// One photo: its thumbnail and score badges.
 struct Tile: View {
     var photo: IndexedPhoto
     var score: Score
     var image: UIImage?
     var isLastViewed: Bool
+    /// Its place among its burst's shown frames, for VoiceOver.
+    var burst: (frame: Int, count: Int)? = nil
 
     var body: some View {
         Color(white: 0.12)
@@ -293,7 +355,8 @@ struct Tile: View {
             }
             .contentShape(.rect)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Self.accessibilityText(photo, score: score))
+            .accessibilityLabel(Self.accessibilityText(photo, score: score)
+                                + (burst.map { ", burst frame \($0.frame) of \($0.count)" } ?? ""))
             .accessibilityValue(isLastViewed ? "last viewed" : "")
     }
 
