@@ -106,6 +106,73 @@ struct WindowsTests {
         #expect(one.openFolder == f.a)
     }
 
+    // MARK: One window per folder
+
+    func isShoot(_ window: WindowModel, _ folder: URL) -> Bool {
+        if case .shoot(let shoot) = window.screen { return shoot.folder == folder }
+        return false
+    }
+
+    @Test func aFolderOpenInOneWindowIsRefusedInAnother() async throws {
+        let f = try folders()
+        defer { f.remove() }
+        let app = app(f)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        await one.open(f.a)
+        await two.open(f.a)
+        #expect(isShoot(one, f.a))
+        #expect(two.screen == .start(message: "\(f.a.lastPathComponent) is open in another window."))
+        #expect(two.openElsewhere == "window-1")
+
+        // Closed there: it opens here.
+        one.close()
+        await two.open(f.a)
+        #expect(isShoot(two, f.a) && two.openElsewhere == nil)
+    }
+
+    /// The same folder by another path (here a symbolic link) is the same
+    /// folder: two windows would write the same sidecars.
+    @Test func theSameFolderByAnotherPathIsRefused() async throws {
+        let f = try folders()
+        let link = FileManager.default.temporaryDirectory.appending(path: "WindowsTests-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: f.a)
+        defer { f.remove(); try? FileManager.default.removeItem(at: link) }
+        let app = app(f)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        await one.open(f.a)
+        await two.open(link)
+        #expect(two.screen == .start(message: "\(link.lastPathComponent) is open in another window."))
+        #expect(app.holder(of: link) == nil, "the refused window let go of its claim")
+        #expect(isShoot(one, f.a))
+    }
+
+    @Test func twoPicksOfTheSameFolderAtOnceOpenItOnce() async throws {
+        let f = try folders()
+        defer { f.remove() }
+        let app = app(f)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        async let first: Void = one.open(f.a)
+        async let second: Void = two.open(f.a)
+        _ = await (first, second)
+        #expect([isShoot(one, f.a), isShoot(two, f.a)].filter { $0 }.count == 1)
+    }
+
+    @Test func aFolderIsLetGoOnFailureAndWhenItsWindowCloses() async throws {
+        let f = try folders()
+        let empty = try TestLaunch.makeSyntheticFolder(count: 0, folderName: "WindowsTests-empty-\(UUID().uuidString)")
+        defer { f.remove(); try? FileManager.default.removeItem(at: empty) }
+        let app = app(f)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        await one.open(empty)
+        #expect(app.holder(of: empty) == nil, "a folder that didn't open isn't held")
+
+        await one.open(f.a)
+        app.discardWindow("window-1")
+        await waitUntil { app.holder(of: f.a) == nil }
+        await two.open(f.a)
+        #expect(isShoot(two, f.a))
+    }
+
     func waitUntil(seconds: Int = 10, _ condition: () -> Bool) async {
         for _ in 0 ..< seconds * 40 {
             if condition() { return }

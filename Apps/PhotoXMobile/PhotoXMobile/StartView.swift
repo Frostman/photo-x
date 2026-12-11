@@ -54,6 +54,10 @@ struct StartView: View {
                     .padding(.top, 8)
                     .accessibilityIdentifier("start.message")
             }
+            if model.openElsewhere != nil {
+                Button("Show that window", systemImage: "macwindow.on.rectangle") { model.showOpenElsewhere() }
+                    .accessibilityIdentifier("start.showWindow")
+            }
             UnsavedElsewhereBanner()
             Spacer()
             HStack(spacing: 12) {

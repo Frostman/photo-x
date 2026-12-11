@@ -95,8 +95,51 @@ final class AppModel {
     func window(for id: String) -> WindowModel {
         if let window = sceneWindows[id] { return window }
         let window = WindowModel(app: self)
+        window.sceneID = id
         sceneWindows[id] = window
         return window
+    }
+
+    // MARK: One window per folder
+
+    private struct FolderClaim {
+        weak var window: WindowModel?
+        var folder: URL
+        var path: String
+        /// Earlier claims win a clash found later (the same folder by
+        /// another path).
+        var order: Int
+    }
+
+    @ObservationIgnored private var folderClaims: [FolderClaim] = []
+    @ObservationIgnored private var claims = 0
+
+    /// Claims `folder` for `window` (dropping its earlier claim). Returns the
+    /// window that holds it already, or nil when it's `window`'s now.
+    func claimFolder(_ folder: URL, for window: WindowModel) -> WindowModel? {
+        folderClaims.removeAll { $0.window == nil }
+        let path = folder.standardizedFileURL.path
+        if let holder = folderClaims.first(where: { $0.path == path && $0.window !== window })?.window { return holder }
+        folderClaims.removeAll { $0.window === window }
+        claims += 1
+        folderClaims.append(FolderClaim(window: window, folder: folder, path: path, order: claims))
+        return nil
+    }
+
+    func releaseFolder(for window: WindowModel) {
+        folderClaims.removeAll { $0.window === window || $0.window == nil }
+    }
+
+    /// Folders other windows claimed before `window` claimed its own.
+    func foldersClaimed(before window: WindowModel) -> [URL] {
+        guard let mine = folderClaims.first(where: { $0.window === window }) else { return [] }
+        return folderClaims.filter { $0.window != nil && $0.window !== window && $0.order < mine.order }.map(\.folder)
+    }
+
+    /// The window holding `folder` (by its claimed path), if any.
+    func holder(of folder: URL) -> WindowModel? {
+        let path = folder.standardizedFileURL.path
+        return folderClaims.first { $0.path == path }?.window
     }
 
     /// The window was closed for good: its export stops, its shoot closes

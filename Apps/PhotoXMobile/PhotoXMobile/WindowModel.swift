@@ -245,8 +245,15 @@ final class WindowModel {
         filterBarOpen = false
         generation += 1
         let mine = generation
-        if url.startAccessingSecurityScopedResource() { accessed = url }
         let name = url.lastPathComponent
+        openElsewhere = nil
+        // One window per folder: taken at once, so two windows picking the
+        // same folder can't both win.
+        if let holder = app.claimFolder(url, for: self) {
+            refuseOpenElsewhere(name, holder: holder)
+            return
+        }
+        if url.startAccessingSecurityScopedResource() { accessed = url }
         let location = FolderLocation.of(url)
         opening = url
         screen = .indexing(Indexing(folderName: name, location: location))
@@ -257,6 +264,21 @@ final class WindowModel {
         let writeFS = self.writeFS
         let early = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
         guard mine == generation else { return }
+        // The same folder by another path (a share reached two ways) is the
+        // same folder too: two windows would write the same sidecars. Checked
+        // against folders claimed earlier; a later claim checks against this.
+        let earlier = app.foldersClaimed(before: self)
+        if !earlier.isEmpty {
+            let exportFS = self.exportFS
+            let clash = await BlockingIO.run { earlier.first { exportFS.isSameFolder(url, as: $0) } }
+            guard mine == generation else { return }
+            if let clash, let holder = app.holder(of: clash), holder !== self {
+                stop()
+                opening = nil
+                refuseOpenElsewhere(name, holder: holder)
+                return
+            }
+        }
         if let early {
             await queue.forgetSettled(in: url, on: early)
             guard mine == generation else { return }
@@ -305,6 +327,7 @@ final class WindowModel {
             await queue.announce(in: url, on: volume)
         case .failure(let error):
             releaseAccess()
+            app.releaseFolder(for: self)
             screen = .start(message: Self.message(for: error, folderName: name, location: location))
         }
     }
@@ -399,6 +422,7 @@ final class WindowModel {
         viewer?.close()
         viewer = nil
         thumbnails = ThumbnailCache()
+        openElsewhere = nil
         screen = .start(message: nil)
     }
 
@@ -428,6 +452,26 @@ final class WindowModel {
         running?.cancel()
         running = nil
         releaseAccess()
+        app.releaseFolder(for: self)
+    }
+
+    /// The window holding the folder this one tried to open, when it has a
+    /// scene to show ("Show that window").
+    private(set) var openElsewhere: String?
+
+    /// This window's scene session ID (nil: not a scene's window, e.g. tests).
+    var sceneID: String?
+
+    private func refuseOpenElsewhere(_ name: String, holder: WindowModel) {
+        openElsewhere = holder.sceneID
+        screen = .start(message: "\(name) is open in another window.")
+    }
+
+    /// Brings the window holding the folder to the front.
+    func showOpenElsewhere() {
+        guard let id = openElsewhere,
+              let session = UIApplication.shared.openSessions.first(where: { $0.persistentIdentifier == id }) else { return }
+        UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: session))
     }
 
     private func releaseAccess() {
