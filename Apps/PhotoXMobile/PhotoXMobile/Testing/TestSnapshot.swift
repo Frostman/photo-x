@@ -84,6 +84,8 @@ struct TestSnapshot: Codable, Equatable {
     var exportAlbum: String?
     var exportAlreadyInPhotos: Int?
     var exportPhotosToAdd: Int?
+    var exportSentBefore: Int?
+    var exportAddAgain: Bool?
     var exportAdded: Int?
     var photosFakeAdded: Int?
 
@@ -114,6 +116,8 @@ struct TestSnapshot: Codable, Equatable {
             exportAlbum = export.album?.title
             exportAlreadyInPhotos = export.alreadyInPhotos.count
             exportPhotosToAdd = export.photosToAdd
+            exportSentBefore = export.sentBefore.count
+            exportAddAgain = export.addAgain
             switch export.run {
             case .idle: exportState = "idle"
             case .copying, .adding: exportState = "running"

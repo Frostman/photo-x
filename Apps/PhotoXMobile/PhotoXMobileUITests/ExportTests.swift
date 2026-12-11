@@ -30,6 +30,8 @@ final class ExportTests: XCTestCase {
         var exportAlbum: String?
         var exportAlreadyInPhotos: Int?
         var exportPhotosToAdd: Int?
+        var exportSentBefore: Int?
+        var exportAddAgain: Bool?
         var exportAdded: Int?
         var photosFakeAdded: Int?
     }
@@ -161,7 +163,7 @@ final class ExportTests: XCTestCase {
     }
 
     @MainActor
-    func testAddsToPhotosAndSkipsThemNextTime() throws {
+    func testAddsToPhotosSkipsThemNextTimeUnlessAskedAgain() throws {
         let app = try openExport(fixture(target: "none") + ["-PhotoXPhotosFake", "YES"])
         app.buttons["Photos"].firstMatch.tap()
         var s = try waitFor(app, "to Photos") { $0.exportDestination == "photos" && $0.exportPhotosToAdd == 6 }
@@ -186,6 +188,22 @@ final class ExportTests: XCTestCase {
         XCTAssertEqual(s.exportPhotosToAdd, 0)
         XCTAssertEqual(s.exportBlocked, "They’re all in Photos already.")
         XCTAssertTrue(element(app, "export.alreadyInPhotos").waitForExistence(timeout: 5))
+        XCTAssertEqual(s.exportSentBefore, 6)
+
+        // Deleted in Photos since: the user adds them again.
+        let again = app.switches["export.addAgain"].firstMatch
+        XCTAssertTrue(again.waitForExistence(timeout: 5))
+        XCTAssertTrue(again.label.contains("Add the 6 sent before again"), again.label)
+        again.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        s = try waitFor(app, "add again on") { $0.exportAddAgain == true && $0.exportPhotosToAdd == 6 }
+        XCTAssertNil(s.exportBlocked)
+        XCTAssertEqual(s.exportAlreadyInPhotos, 0)
+        screenshot(app, "export-photos-add-again")
+        element(app, "export.start").tap()
+        s = try waitFor(app, "added again") { $0.exportState == "done" }
+        XCTAssertEqual(s.exportAdded, 6)
+        XCTAssertEqual(s.photosFakeAdded, 12)
+        XCTAssertNil(s.exportFailure)
     }
 
     @MainActor
