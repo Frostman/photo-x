@@ -89,7 +89,7 @@ struct TestSnapshot: Codable, Equatable {
     var exportAdded: Int?
     var photosFakeAdded: Int?
 
-    @MainActor init(_ model: AppModel) {
+    @MainActor init(_ model: WindowModel) {
         cardTestState = switch model.cardTest.state {
         case .idle: "idle"
         case .starting: "starting"
@@ -202,7 +202,7 @@ struct TestSnapshot: Codable, Equatable {
 
 /// Present only when launched with `-PhotoXUITest YES`.
 struct TestSnapshotView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         if TestLaunch.current.uiTest {

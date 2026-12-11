@@ -5,8 +5,8 @@ import SwiftUI
 /// The grid header's filter button (the Photos app's icon): shows or
 /// hides the filter bar. Blue while any filter is on, bar open or not.
 struct FilterButton: View {
-    @Environment(AppModel.self) private var model
-    var shoot: AppModel.Shoot
+    @Environment(WindowModel.self) private var model
+    var shoot: WindowModel.Shoot
 
     var body: some View {
         let active = shoot.filter.isActive
@@ -56,8 +56,8 @@ extension LabelStyle where Self == IconButtonLabelStyle {
 /// the five labels, Reset. A lit button means "show these"; lit buttons in
 /// one group add up, groups narrow each other down.
 struct FilterBar: View {
-    @Environment(AppModel.self) private var model
-    var shoot: AppModel.Shoot
+    @Environment(WindowModel.self) private var model
+    var shoot: WindowModel.Shoot
     @Binding var showingDays: Bool
     /// The grid's own (a popover's content always reads compact).
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -177,7 +177,7 @@ struct FilterChipStyle: ButtonStyle {
 /// The bar's first button: opens the list of the shoot's days; shows
 /// "(2)" with two picked. Disabled on a one-day shoot.
 struct DaysChip: View {
-    var shoot: AppModel.Shoot
+    var shoot: WindowModel.Shoot
     @Binding var isPresented: Bool
 
     var body: some View {
@@ -207,7 +207,7 @@ struct DaysAnchorKey: PreferenceKey {
 /// Every day of the shoot with its photos that pass the other filters;
 /// pick any number. "All Days" clears the picks.
 struct DaysList: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     /// Shown as a popover (sized here), not a sheet (fills itself).
     var inPopover: Bool
 
@@ -276,8 +276,8 @@ struct DaysList: View {
 
 /// "340 shown" after the stats while a filter is on; opens the bar.
 struct ShownCount: View {
-    @Environment(AppModel.self) private var model
-    var shoot: AppModel.Shoot
+    @Environment(WindowModel.self) private var model
+    var shoot: WindowModel.Shoot
 
     var body: some View {
         Button {

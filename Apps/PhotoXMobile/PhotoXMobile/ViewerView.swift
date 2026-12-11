@@ -163,7 +163,7 @@ final class ViewerModel {
     /// would be when it isn't shown), how many are shown, and whether it is.
     var shownPlace: (position: Int, count: Int, isShown: Bool) {
         let list = shownPositions
-        let i = AppModel.Shoot.insertionPoint(of: index, in: list)
+        let i = WindowModel.Shoot.insertionPoint(of: index, in: list)
         return (i, list.count, i < list.count && list[i] == index)
     }
 
@@ -173,7 +173,7 @@ final class ViewerModel {
         guard step != 0 else { return nil }
         let list = shownPositions
         guard !list.isEmpty else { return nil }
-        let i = AppModel.Shoot.insertionPoint(of: index, in: list)
+        let i = WindowModel.Shoot.insertionPoint(of: index, in: list)
         let exact = i < list.count && list[i] == index
         let t = min(max(step > 0 ? (exact ? i : i - 1) + step : i + step, 0), list.count - 1)
         let next = list[t]
@@ -215,7 +215,7 @@ final class ViewerModel {
     /// accepts, or nil.
     func unrated(forward: Bool, _ isUnrated: (IndexedPhoto) -> Bool) -> Int? {
         let list = shownPositions
-        let i = AppModel.Shoot.insertionPoint(of: index, in: list)
+        let i = WindowModel.Shoot.insertionPoint(of: index, in: list)
         if forward {
             let from = i < list.count && list[i] == index ? i + 1 : i
             return list[from...].first { isUnrated(photos[$0]) }
@@ -430,7 +430,7 @@ final class ViewerModel {
 
 /// S4: one photo, full screen, dark.
 struct ViewerView: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     @Environment(\.displayScale) private var displayScale
     @State var model: ViewerModel
     @State private var showingSettings = false
@@ -1081,7 +1081,7 @@ struct ZoomableImage: UIViewRepresentable {
 /// a setting): a tap sets the default; a long press opens the value list.
 /// On a rejected photo Reject is Unreject.
 struct RatingButtons: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     var photoID: String
     /// Called after a successful change, with the photo it was for.
     var didScore: (ScoreAction, String) -> Void
@@ -1203,7 +1203,7 @@ struct RatingButtons: View {
 
 /// What the photo has now (the buttons show what a tap would set).
 struct ScorePill: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     var photoID: String
 
     var body: some View {
@@ -1234,7 +1234,7 @@ struct ScorePill: View {
 /// Persistent while any score isn't on disk; never a transient toast.
 /// Tapping it lists the photos and what each needs.
 struct UnsavedBanner: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     @State private var showing = false
 
     var body: some View {
@@ -1261,7 +1261,7 @@ struct UnsavedBanner: View {
 
 /// Every photo whose score isn't on disk, with the choice it needs.
 struct UnsavedList: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1308,7 +1308,7 @@ struct UnsavedList: View {
         }
     }
 
-    @ViewBuilder private func row(id: String, status: SidecarWriteQueue.Status, shoot: AppModel.Shoot) -> some View {
+    @ViewBuilder private func row(id: String, status: SidecarWriteQueue.Status, shoot: WindowModel.Shoot) -> some View {
         let name = shoot.photo(id)?.photo.stem ?? id
         VStack(alignment: .leading, spacing: 6) {
             switch status {
@@ -1347,7 +1347,7 @@ struct UnsavedList: View {
 
 /// A change that couldn't be applied or saved, until dismissed.
 struct ScoringErrorAlert: ViewModifier {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
 
     func body(content: Content) -> some View {
         @Bindable var app = app

@@ -8,7 +8,7 @@ import SwiftUI
 /// library or an album), then the run with progress and Stop. Notes fold
 /// away behind Details.
 struct ExportView: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     @Bindable var model: ExportModel
     @Environment(\.horizontalSizeClass) private var widthClass
     @State private var picking = false

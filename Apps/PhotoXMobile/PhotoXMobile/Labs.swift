@@ -169,7 +169,7 @@ enum DeviceModel {
 /// Settings → Labs, or Labs on the start screen. `shootFolder`: the open
 /// shoot's folder (Labs from Settings); nil: pick a folder just for Labs.
 struct LabsView: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     @Environment(\.displayScale) private var displayScale
     var shootFolder: URL?
     @State private var picked: URL?

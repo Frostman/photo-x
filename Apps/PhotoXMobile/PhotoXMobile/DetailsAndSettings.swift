@@ -129,7 +129,7 @@ extension View {
 
 /// `TextSizeSetting` with the size from the app's settings.
 struct AppTextSize: ViewModifier {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
 
     func body(content: Content) -> some View {
         content.modifier(TextSizeSetting(size: app.settings.textSize))
@@ -148,7 +148,7 @@ struct TextSizeSetting: ViewModifier {
 }
 
 struct SettingsView: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -217,7 +217,7 @@ struct SettingsView: View {
 
 /// Which rating buttons the viewer shows, and their order (top to bottom).
 struct RatingButtonsSettings: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
 
     var body: some View {
         @Bindable var settings = app.settings
@@ -262,7 +262,7 @@ struct RatingButtonsSettings: View {
 /// The grid's columns where it shows now (each screen and orientation
 /// keeps its own), with the default and a reset.
 struct GridSettings: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
 
     var body: some View {
         Section {
@@ -321,7 +321,7 @@ struct RawToggle {
 /// off the photo. Stays open across photos until closed with ⓘ or a swipe
 /// down.
 struct DetailsPanel: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
     var photo: IndexedPhoto
     var image: CGImage?
     /// The screen edge it's docked to.

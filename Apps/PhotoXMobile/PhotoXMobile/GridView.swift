@@ -8,9 +8,9 @@ import UIKit
 
 /// S3: the shoot's photos with their scores, after indexing.
 struct GridView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.displayScale) private var displayScale
-    var shoot: AppModel.Shoot
+    var shoot: WindowModel.Shoot
     /// A pinch under way: the count it started from, the count now (saved
     /// when it ends) and the photo kept at the top. Gesture state, so a
     /// pinch cut short (a sheet, a system gesture) can't leave it stuck.
@@ -190,7 +190,7 @@ struct GridView: View {
 
 /// The filter hides every photo.
 struct NothingMatches: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         VStack(spacing: 12) {
@@ -210,7 +210,7 @@ struct NothingMatches: View {
 /// ✕ rejected, ○ unrated (as on the filter bar).
 struct ShootStats: View {
     var photos: Int
-    var stats: AppModel.Shoot.Stats
+    var stats: WindowModel.Shoot.Stats
 
     var body: some View {
         let c = stats
@@ -324,7 +324,7 @@ struct Tile: View {
 
 /// Decoded embedded thumbnails, without the camera's black bands
 /// (`ThumbnailBands`), kept while the shoot is open (one per shoot, held by
-/// `AppModel`, so a trip to the viewer doesn't decode them all again).
+/// `WindowModel`, so a trip to the viewer doesn't decode them all again).
 /// Capped by bytes: a 5,000-photo shoot scrolled end to end would
 /// otherwise keep every one.
 @MainActor

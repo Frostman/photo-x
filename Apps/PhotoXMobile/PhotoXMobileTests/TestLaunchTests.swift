@@ -33,15 +33,15 @@ struct TestLaunchTests {
 }
 
 @MainActor
-struct AppModelTests {
+struct WindowModelTests {
     @Test func scoresAreWrittenToSidecarsAndReadBack() async throws {
-        let dir = try TestLaunch.makeSyntheticFolder(count: 3, folderName: "AppModelTests-\(UUID().uuidString)")
+        let dir = try TestLaunch.makeSyntheticFolder(count: 3, folderName: "WindowModelTests-\(UUID().uuidString)")
         let journalURL = FileManager.default.temporaryDirectory.appending(path: "journal-\(UUID().uuidString).log")
         defer {
             try? FileManager.default.removeItem(at: dir)
             try? FileManager.default.removeItem(at: journalURL)
         }
-        let model = AppModel(journalURL: journalURL)
+        let model = WindowModel(journalURL: journalURL)
         await model.open(dir)
         #expect(model.scoringBlocked("dsc00001") == nil)
         #expect(await model.score(.starTap(default: model.defaultRating), photo: "dsc00001"))
@@ -65,7 +65,7 @@ struct AppModelTests {
     }
 
     @Test func unsavedScoresFromAnEarlierSessionAreWrittenWhenTheFolderOpens() async throws {
-        let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "AppModelTests-\(UUID().uuidString)")
+        let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "WindowModelTests-\(UUID().uuidString)")
         let journalURL = FileManager.default.temporaryDirectory.appending(path: "journal-\(UUID().uuidString).log")
         defer {
             try? FileManager.default.removeItem(at: dir)
@@ -76,7 +76,7 @@ struct AppModelTests {
         let location = SidecarLocation(folder: dir, volume: volume, sidecarName: "DSC00002.xmp")
         try PendingScoresJournal(url: journalURL).record(.rating(of: Score(rating: Rating(4)!)), at: location,
                                                          photo: PhotoCheck(captureTime: nil, imageSize: 0), baseline: .empty)
-        let model = AppModel(journalURL: journalURL)
+        let model = WindowModel(journalURL: journalURL)
         await model.open(dir)
         await model.queue.idle()
         let text = try String(contentsOf: dir.appending(path: "DSC00002.xmp"), encoding: .utf8)
@@ -85,10 +85,10 @@ struct AppModelTests {
     }
 
     @Test func indexesAFolderIntoAShoot() async throws {
-        let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "AppModelTests-\(UUID().uuidString)")
+        let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "WindowModelTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         FileManager.default.createFile(atPath: dir.appendingPathComponent("._DSC00001.HIF").path, contents: Data())
-        let model = AppModel()
+        let model = WindowModel()
         await model.open(dir)
         guard case .shoot(let shoot) = model.screen else { Issue.record("expected a shoot, got \(model.screen)"); return }
         #expect(shoot.index.photos.map(\.photo.stem) == ["DSC00001", "DSC00002"])
@@ -117,7 +117,7 @@ struct AppModelTests {
         func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { Data() }
     }
 
-    private func waitUntilIndexing(_ model: AppModel) async {
+    private func waitUntilIndexing(_ model: WindowModel) async {
         for _ in 0 ..< 500 {
             if case .indexing = model.screen { return }
             try? await Task.sleep(for: .milliseconds(10))
@@ -127,7 +127,7 @@ struct AppModelTests {
 
     @Test func cancelDuringIndexingWins() async {
         let fs = HeldFileSystem(held: "A")
-        let model = AppModel(fileSystem: fs)
+        let model = WindowModel(fileSystem: fs)
         let opening = Task { await model.open(URL(filePath: "/x/A")) }
         await waitUntilIndexing(model)
         model.cancel()
@@ -138,7 +138,7 @@ struct AppModelTests {
 
     @Test func laterOpenWinsOverAnEarlierSlowerOne() async {
         let fs = HeldFileSystem(held: "A")
-        let model = AppModel(fileSystem: fs)
+        let model = WindowModel(fileSystem: fs)
         let first = Task { await model.open(URL(filePath: "/x/A")) }
         await waitUntilIndexing(model)
         await model.open(URL(filePath: "/x/B"))
@@ -151,11 +151,11 @@ struct AppModelTests {
     }
 
     @Test func reportsAMissingOrEmptyFolder() async throws {
-        let model = AppModel()
+        let model = WindowModel()
         await model.open(URL(filePath: "/nonexistent-\(UUID().uuidString)"))
         guard case .start(let message?) = model.screen else { Issue.record("expected a message"); return }
         #expect(message.hasPrefix("Couldn’t open"))
-        let empty = try TestLaunch.makeSyntheticFolder(count: 0, folderName: "AppModelTests-\(UUID().uuidString)")
+        let empty = try TestLaunch.makeSyntheticFolder(count: 0, folderName: "WindowModelTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: empty) }
         FileManager.default.createFile(atPath: empty.appendingPathComponent("notes.txt").path, contents: Data())
         await model.open(empty)

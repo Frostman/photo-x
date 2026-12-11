@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Picks the screen for the app's state.
 struct RootView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         switch model.screen {
@@ -25,7 +25,7 @@ struct RootView: View {
 /// S1: one Open folder button; the Files picker covers cards, NAS shares
 /// and folders on the device.
 struct StartView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     var message: String?
     @State private var picking = false
     @State private var showingLabs = false
@@ -124,8 +124,8 @@ struct LocationChip: View {
 
 /// S2: full screen until indexing is done, with Cancel.
 struct IndexingView: View {
-    @Environment(AppModel.self) private var model
-    var state: AppModel.Indexing
+    @Environment(WindowModel.self) private var model
+    var state: WindowModel.Indexing
 
     var body: some View {
         VStack(spacing: 18) {
@@ -171,7 +171,7 @@ struct IndexingView: View {
 /// while saving, or with a failed save): on the start and indexing screens,
 /// so they're seen before a card is taken out.
 struct UnsavedElsewhereBanner: View {
-    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var app
 
     var body: some View {
         let folders = app.unsavedElsewhere

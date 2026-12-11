@@ -271,7 +271,7 @@ struct KeyboardHelp: View {
 /// (not dimmed: whether a menu's enabled state follows the model is
 /// unverified, and a stuck-disabled menu would be worse).
 struct ViewerMenuCommands: Commands {
-    var model: AppModel
+    var model: WindowModel
 
     var body: some Commands {
         CommandMenu("Photo") {

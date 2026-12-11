@@ -12,11 +12,11 @@ struct FilterTests {
     /// 12 dated photos with mixed scores (`-PhotoXFixtureScores mixed`):
     /// i % 6 → 1: 5★, 2: rejected, 3: unrated, 4: 3★ Red, 5: unrated,
     /// 0: 1★ Green. 1–6 on 2026-12-05, 7–11 on 2026-12-06, 12 undated.
-    private func openShoot(_ count: Int = 12) async throws -> (AppModel, URL, URL) {
+    private func openShoot(_ count: Int = 12) async throws -> (WindowModel, URL, URL) {
         let dir = try TestLaunch.makeSyntheticFolder(count: count, folderName: "FilterTests-\(UUID().uuidString)",
                                                      dated: true, mixedScores: true)
         let journal = FileManager.default.temporaryDirectory.appending(path: "journal-\(UUID().uuidString).log")
-        let model = AppModel(journalURL: journal)
+        let model = WindowModel(journalURL: journal)
         await model.open(dir)
         return (model, dir, journal)
     }
@@ -26,14 +26,14 @@ struct FilterTests {
         try? FileManager.default.removeItem(at: journal)
     }
 
-    private func shoot(_ model: AppModel) throws -> AppModel.Shoot {
+    private func shoot(_ model: WindowModel) throws -> WindowModel.Shoot {
         guard case .shoot(let shoot) = model.screen else { throw Missing.shoot }
         return shoot
     }
 
     enum Missing: Error { case shoot }
 
-    private func stems(_ model: AppModel) -> [String] {
+    private func stems(_ model: WindowModel) -> [String] {
         guard case .shoot(let shoot) = model.screen else { return [] }
         return shoot.shownPhotos.map { String($0.photo.stem.suffix(2)) }
     }
@@ -97,10 +97,10 @@ struct FilterTests {
         #expect(shoot.nearestShown(to: "dsc00001") == "dsc00001")
         #expect(shoot.nearestShown(to: "dsc00003") == "dsc00007")
         #expect(shoot.nearestShown(to: "dsc00012") == "dsc00007")
-        #expect(AppModel.Shoot.insertionPoint(of: 5, in: [1, 3, 7]) == 2)
-        #expect(AppModel.Shoot.insertionPoint(of: 7, in: [1, 3, 7]) == 2)
-        #expect(AppModel.Shoot.insertionPoint(of: 9, in: [1, 3, 7]) == 3)
-        #expect(AppModel.Shoot.insertionPoint(of: 0, in: []) == 0)
+        #expect(WindowModel.Shoot.insertionPoint(of: 5, in: [1, 3, 7]) == 2)
+        #expect(WindowModel.Shoot.insertionPoint(of: 7, in: [1, 3, 7]) == 2)
+        #expect(WindowModel.Shoot.insertionPoint(of: 9, in: [1, 3, 7]) == 3)
+        #expect(WindowModel.Shoot.insertionPoint(of: 0, in: []) == 0)
     }
 
     @Test func viewerStepsThroughShownPhotosOnly() async throws {
@@ -242,7 +242,7 @@ struct FilterTests {
             copy.photo = Photo(stem: String(format: "DSC%05d", i))
             return copy
         }
-        var shoot = AppModel.Shoot(folder: index.folder, folderName: "x", location: FolderLocation.of(index.folder),
+        var shoot = WindowModel.Shoot(folder: index.folder, folderName: "x", location: FolderLocation.of(index.folder),
                                    index: index, volume: nil)
         // Scores changed this session too (the dictionary path).
         for i in stride(from: 1, through: 9_000, by: 3) { shoot.scores[String(format: "dsc%05d", i)] = Score(rating: Rating(3)!) }

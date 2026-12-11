@@ -2,179 +2,20 @@ import Foundation
 import Observation
 import PhotoXExport
 import PhotoXFiles
-import PhotoXIndexing
-import PhotoXLabs
-import PhotoXModel
 import PhotoXSidecar
 import UIKit
 import Synchronization
 
-/// App-wide state: which screen shows, the folder being indexed, and the
-/// open shoot. One window in M1.
+/// What every window shares: the sidecar write queue and its journal (one
+/// queue for the app, so writes stay serialized per photo), settings, Labs,
+/// the card test, what Photos export sent, and the unsaved changes in every
+/// folder. What a window shows lives in its `WindowModel`.
 @MainActor @Observable
 final class AppModel {
-    struct Indexing: Equatable {
-        var folderName: String
-        var location: FolderLocation
-        var listing = true
-        var done = 0
-        var total = 0
-        var secondsLeft: Double?
-        var photosPerSecond: Double?
-    }
-
-    struct Shoot: Equatable {
-        var folder: URL
-        var folderName: String
-        var location: FolderLocation
-        var index: ShootIndex
-        /// The volume writes must land on; nil: this location can't be written.
-        var volume: VolumeIdentity?
-        /// Scores as shown, by photo ID: from indexing, then each change.
-        var scores: [String: Score] = [:] { didSet { updateShown() } }
-        /// What the grid and the viewer show (reset when the shoot closes).
-        var filter = PhotoFilter.none { didSet { if filter != oldValue { updateShown() } } }
-        /// Each photo's day, in `index.photos` order.
-        let days: [ShotDay?]
-        /// Each photo's place in `index.photos`, by ID.
-        let positions: [String: Int]
-        /// Every day the shoot covers (nil: photos without a date).
-        let shootDays: Set<ShotDay?>
-        /// Positions in `index.photos` of the photos the filter shows, in
-        /// order. Rebuilt in one pass when a score or the filter changes.
-        private(set) var shown: [Int]
-        /// Write status of photos with unsaved changes.
-        var statuses: [String: SidecarWriteQueue.Status] = [:]
-        /// Each unsettled photo's changes not yet on disk.
-        var pending: [String: SidecarIntent] = [:]
-        /// Unsaved changes from an earlier session for photos that are gone
-        /// or changed (another photo has the name): never written; the user
-        /// discards them.
-        var strayChanges: [PendingScore] = []
-        /// Unsaved changes from an earlier session waiting for a sidecar
-        /// that can't be read.
-        var waitingForUnreadable: [PendingScore] = []
-
-        init(folder: URL, folderName: String, location: FolderLocation, index: ShootIndex, volume: VolumeIdentity?) {
-            self.folder = folder
-            self.folderName = folderName
-            self.location = location
-            self.index = index
-            self.volume = volume
-            days = index.photos.map { ShotDay($0.metadata?.captureTime) }
-            positions = Dictionary(index.photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-            shootDays = Set(days)
-            shown = Array(index.photos.indices)
-        }
-
-        /// The score shown for the photo at `position` in `index.photos`.
-        func score(at position: Int) -> Score {
-            let photo = index.photos[position]
-            return scores[photo.id] ?? photo.score
-        }
-
-        private mutating func updateShown() {
-            guard filter.isActive else {
-                if shown.count != index.photos.count { shown = Array(index.photos.indices) }
-                return
-            }
-            let filter = filter
-            shown = index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0]) }
-        }
-
-        /// Photos `filter` would show, in order (one pass).
-        func photos(matching filter: PhotoFilter) -> [IndexedPhoto] {
-            guard filter.isActive else { return index.photos }
-            return index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0]) }.map { index.photos[$0] }
-        }
-
-        /// Photos the filter shows, in order.
-        var shownPhotos: [IndexedPhoto] { filter.isActive ? shown.map { index.photos[$0] } : index.photos }
-
-        /// The filter lists' counts.
-        var filterCounts: FilterCounts {
-            FilterCounts(index.photos.indices.lazy.map { (score: score(at: $0), day: days[$0]) }, filter: filter)
-        }
-
-        /// The photo to keep in view for `id` when it may be hidden: itself
-        /// if shown, else the nearest shown photo after it, else before it.
-        func nearestShown(to id: String) -> String? {
-            guard let position = index.photos.firstIndex(where: { $0.id == id }) else { return shown.first.map { index.photos[$0].id } }
-            let i = Self.insertionPoint(of: position, in: shown)
-            if i < shown.count { return index.photos[shown[i]].id }
-            return shown.last.map { index.photos[$0].id }
-        }
-
-        /// Where `position` is, or would go, in the sorted `list`.
-        static func insertionPoint(of position: Int, in list: [Int]) -> Int {
-            var low = 0, high = list.count
-            while low < high {
-                let mid = (low + high) / 2
-                if list[mid] < position { low = mid + 1 } else { high = mid }
-            }
-            return low
-        }
-
-        func score(_ id: String) -> Score {
-            scores[id] ?? photo(id)?.score ?? .none
-        }
-
-        /// Counts as shown: from indexing, with every change since.
-        var rated: Int { stats.rated }
-        var rejected: Int { stats.rejected }
-        var unrated: Int { stats.unrated }
-
-        typealias Stats = (rated: Int, rejected: Int, unrated: Int)
-
-        /// The header's counts, in one pass.
-        var stats: Stats {
-            var c: Stats = (0, 0, 0)
-            for i in index.photos.indices {
-                let s = score(at: i)
-                if s.isRejected { c.rejected += 1 } else if s.rating == .unrated { c.unrated += 1 } else { c.rated += 1 }
-            }
-            return c
-        }
-
-        /// Photos whose changes aren't on disk and need attention.
-        var problems: Int {
-            statuses.values.count {
-                if case .pending = $0 { return false }
-                return true
-            } + strayChanges.count + waitingForUnreadable.count
-        }
-
-        func photo(_ id: String) -> IndexedPhoto? { positions[id].map { index.photos[$0] } }
-    }
-
-    enum Screen: Equatable {
-        /// The start screen, with a message when opening a folder failed.
-        case start(message: String?)
-        case indexing(Indexing)
-        case shoot(Shoot)
-    }
-
-    private(set) var screen: Screen = .start(message: nil)
-    /// The open shoot's folder, if any.
-    var openFolder: URL? {
-        if case .shoot(let shoot) = screen { return shoot.folder }
-        return nil
-    }
-    /// The photo last opened from the grid, outlined when you come back.
-    var lastViewed: String?
-    /// The open viewer, over the grid.
-    private(set) var viewer: ViewerModel?
-    /// The viewer's key responder, for the menu bar's viewer items.
-    @ObservationIgnored weak var viewerKeys: KeyResponderView?
-    /// Grid column counts the user pinched to, by screen and orientation
-    /// (`GridColumns.Place.key`).
-    private(set) var columnCounts: [String: Int]
-    /// Where the grid shows now (Settings shows its columns).
-    var gridPlace: GridColumns.Place?
-    private let defaults: UserDefaults
-    private let fileSystem: any FileSystem
-    private let writeFS: any SidecarFileSystem
-    private let exportFS: any ExportFileSystem
+    let defaults: UserDefaults
+    let fileSystem: any FileSystem
+    let writeFS: any SidecarFileSystem
+    let exportFS: any ExportFileSystem
     let queue: SidecarWriteQueue
     /// Set when the journal of unsaved scores can't be opened: then nothing
     /// is scored (a change must be saved on the device before it's written).
@@ -184,30 +25,22 @@ final class AppModel {
     let labs: LabsModel
     /// Labs' card test (Dangerous section).
     let cardTest: CardTestModel
-    /// Star and Label tap values (pins change them in the value list).
-    var defaultRating: Rating {
-        get { settings.defaultRating }
-        set { settings.defaultRating = newValue }
-    }
-    var defaultLabel: ColorLabel {
-        get { settings.defaultLabel }
-        set { settings.defaultLabel = newValue }
-    }
-    var nextPhotoAfterRating: Bool { settings.nextPhotoAfterRating }
-    var showAFOverlay: Bool { settings.showAFOverlay }
-    /// The details panel stays open across photos until closed.
-    var detailsOpen = false
+    /// What Photos export adds to Photos, and what it noted it added.
+    let photosLibrary: any PhotosLibrary
+    let photosAlbums: any PhotosAlbums
+    let photosRecord: PhotosRecord
+    /// Grid column counts the user pinched to, by screen and orientation
+    /// (`GridColumns.Place.key`).
+    private(set) var columnCounts: [String: Int]
     /// Folders nothing may be written in: test fixtures opened by path
     /// (e.g. the repo's local sample shoot).
     var readOnlyFolders: Set<String> = []
-    /// Bumped by every `open`, `cancel` and `close`; results of an older
-    /// request are dropped.
-    private var generation = 0
-    /// The indexing run, so Cancel can stop it.
-    private var running: Task<Result<ShootIndex, any Error>, Never>?
-    /// The folder whose security-scoped access the app holds (while
-    /// indexing and while its shoot is open).
-    private var accessed: URL?
+    /// Every photo whose change isn't on disk yet, in any folder: a shoot
+    /// closed with a write still going (or failed) stays visible here.
+    private(set) var unsettled: [SidecarLocation: SidecarWriteQueue.Status] = [:]
+
+    /// The windows, told about the queue's events for their folders.
+    @ObservationIgnored private var windows: [WeakWindow] = []
 
     init(fileSystem: any FileSystem = LocalFileSystem(), writeFS: any SidecarFileSystem = LocalFileSystem(),
          exportFS: any ExportFileSystem = LocalFileSystem(),
@@ -244,6 +77,32 @@ final class AppModel {
         URL.applicationSupportDirectory.appending(path: "PhotoX/pending-scores.log")
     }
 
+    // MARK: Windows
+
+    private struct WeakWindow {
+        weak var window: WindowModel?
+    }
+
+    func add(_ window: WindowModel) {
+        windows.removeAll { $0.window == nil }
+        windows.append(WeakWindow(window: window))
+    }
+
+    private func handle(_ event: SidecarWriteQueue.Event) {
+        if case .written = event.status {
+            unsettled[event.location] = nil
+        } else {
+            unsettled[event.location] = event.status
+        }
+        for entry in windows { entry.window?.handle(event) }
+    }
+
+    func retryUnsaved() {
+        Task { await queue.retryWaiting() }
+    }
+
+    // MARK: Grid columns
+
     static let gridColumnsKey = "grid.columnsByPlace"
 
     func gridColumns(for place: GridColumns.Place) -> Int {
@@ -262,496 +121,7 @@ final class AppModel {
         columnCounts = [:]
         defaults.removeObject(forKey: Self.gridColumnsKey)
     }
-
-    /// Indexes `url` (from the folder picker, or a test fixture) and opens
-    /// its shoot. Returns when indexing ends, is cancelled or is replaced.
-    func open(_ url: URL) async {
-        if export?.isRunning == true { return }
-        export?.close()
-        export = nil
-        stop()
-        // A viewer never outlives its shoot (it reads the open shoot's filter).
-        viewer?.close()
-        viewer = nil
-        filterBarOpen = false
-        generation += 1
-        let mine = generation
-        if url.startAccessingSecurityScopedResource() { accessed = url }
-        let name = url.lastPathComponent
-        let location = FolderLocation.of(url)
-        opening = url
-        screen = .indexing(Indexing(folderName: name, location: location))
-        // What this session saved here before is about to be read fresh from
-        // disk. Forgotten before the read: a write that lands during
-        // indexing is newer than the read, so it stays and is announced.
-        // Off the main actor: a hung card or share mustn't freeze the screen.
-        let writeFS = self.writeFS
-        let early = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
-        guard mine == generation else { return }
-        if let early {
-            await queue.forgetSettled(in: url, on: early)
-            guard mine == generation else { return }
-        }
-        let fs = fileSystem
-        let start = ProcessInfo.processInfo.systemUptime
-        let thermalStart = Benchmark.thermalState()
-        let reporter = ProgressThrottle { [weak self] progress in
-            Task { @MainActor in self?.update(progress, generation: mine, since: start) }
-        }
-        let task = Task.detached(priority: .userInitiated) { () -> Result<ShootIndex, any Error> in
-            do {
-                return .success(try await Indexer.index(url, using: fs, progress: { reporter.report($0) }))
-            } catch {
-                return .failure(error)
-            }
-        }
-        running = task
-        let result = await task.value
-        guard mine == generation else { return }
-        running = nil
-        opening = nil
-        switch result {
-        case .success(let index):
-            labs.recordOpen(url, location: location, photos: index.photos.count,
-                            seconds: ProcessInfo.processInfo.systemUptime - start, thermalStart: thermalStart)
-            let volume = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
-            guard mine == generation else { return }
-            thumbnails = ThumbnailCache()
-            // On screen first, so the queue's events for it land.
-            screen = .shoot(Shoot(folder: url, folderName: name, location: location, index: index, volume: volume))
-            // Nothing is ever written to a read-only folder, a replay neither.
-            guard let volume, !readOnlyFolders.contains(url.standardizedFileURL.path) else { return }
-            // Unsaved changes from an earlier session.
-            var current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)] = [:]
-            for photo in index.photos {
-                current[photo.photo.sidecarName] = (Self.check(photo), photo.sidecar.fields)
-            }
-            let left = await queue.replayJournal(in: url, on: volume, current: current)
-            guard mine == generation, case .shoot(var shoot) = screen else { return }
-            shoot.strayChanges = left.differentPhoto
-            shoot.waitingForUnreadable = left.unreadableSidecar
-            screen = .shoot(shoot)
-            // Then every photo the queue knows here (this session's writes
-            // too, settled or not), through the ordered event stream.
-            await queue.announce(in: url, on: volume)
-        case .failure(let error):
-            releaseAccess()
-            screen = .start(message: Self.message(for: error, folderName: name, location: location))
-        }
-    }
-
-    /// Opens the viewer at `id`.
-    func openViewer(at id: String, screenPixels: Int) {
-        guard case .shoot(let shoot) = screen else { return }
-        lastViewed = id
-        viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, startAt: id, fs: fileSystem,
-                             screenPixels: screenPixels, shown: { [weak self] in self?.shownPositions })
-    }
-
-    /// The open shoot's grid thumbnails (a new cache with each shoot).
-    private(set) var thumbnails = ThumbnailCache()
-
-    /// The open Export page, over the grid.
-    private(set) var export: ExportModel?
-
-    /// What Photos export adds to Photos, and what it noted it added.
-    let photosLibrary: any PhotosLibrary
-    let photosAlbums: any PhotosAlbums
-    let photosRecord: PhotosRecord
-
-    /// Opens the Export page for the photos the grid shows now.
-    func openExport() {
-        guard case .shoot(let shoot) = screen, export == nil else { return }
-        let photos = shoot.shownPhotos
-        let state = Self.exportScores(photos, in: shoot)
-        export = ExportModel(folder: shoot.folder, photos: photos, filter: shoot.filter,
-                             scores: state.scores, unsaved: state.unsaved, saving: state.saving,
-                             read: fileSystem, write: exportFS,
-                             photosLibrary: photosLibrary, photosAlbums: photosAlbums, record: photosRecord)
-    }
-
-    /// The export's photos' scores as shown, those not on disk yet, and
-    /// whether any is still being saved.
-    private static func exportScores(_ photos: [IndexedPhoto], in shoot: Shoot) -> (scores: [String: Score], unsaved: [String], saving: Bool) {
-        var scores: [String: Score] = [:], unsaved: [String] = [], saving = false
-        for photo in photos {
-            scores[photo.id] = shoot.scores[photo.id] ?? photo.score
-            guard let status = shoot.statuses[photo.id] else { continue }
-            unsaved.append(photo.photo.stem)
-            if case .pending = status { saving = true }
-        }
-        return (scores, unsaved, saving)
-    }
-
-    /// Closes the Export page (not while it's copying).
-    func closeExport() {
-        guard let export, !export.isRunning else { return }
-        export.close()
-        self.export = nil
-    }
-
-    /// The grid's filter bar is showing (closed again with each new shoot).
-    var filterBarOpen = false
-
-    /// The open shoot's filter.
-    var filter: PhotoFilter {
-        get {
-            guard case .shoot(let shoot) = screen else { return .none }
-            return shoot.filter
-        }
-        set {
-            guard case .shoot(var shoot) = screen, shoot.filter != newValue else { return }
-            shoot.filter = newValue
-            screen = .shoot(shoot)
-        }
-    }
-
-    /// Positions in the shoot of the photos the filter shows (all of them
-    /// when no shoot is open).
-    var shownPositions: [Int]? {
-        guard case .shoot(let shoot) = screen else { return nil }
-        return shoot.shown
-    }
-
-    /// Back to the grid, outlining the photo shown last.
-    func closeViewer(at id: String) {
-        lastViewed = id
-        viewer?.close()
-        viewer = nil
-    }
-
-    /// Cancel during indexing: stops it, drops what was read, releases the
-    /// folder and returns to the start screen. Nothing is written.
-    func cancel() {
-        // The Export page is over the grid, so a shoot never closes under
-        // a running export (the run reads the shoot's folder).
-        if export?.isRunning == true { return }
-        export?.close()
-        export = nil
-        stop()
-        generation += 1
-        opening = nil
-        lastViewed = nil
-        viewer?.close()
-        viewer = nil
-        thumbnails = ThumbnailCache()
-        screen = .start(message: nil)
-    }
-
-    /// Closes the open shoot.
-    func close() {
-        cancel()
-    }
-
-    private func stop() {
-        running?.cancel()
-        running = nil
-        releaseAccess()
-    }
-
-    private func releaseAccess() {
-        accessed?.stopAccessingSecurityScopedResource()
-        accessed = nil
-    }
-
-    private func update(_ progress: IndexProgress, generation mine: Int, since start: Double) {
-        guard mine == generation, case .indexing(var state) = screen else { return }
-        state.listing = false
-        state.done = progress.done
-        state.total = progress.total
-        state.secondsLeft = progress.secondsLeft
-        let elapsed = ProcessInfo.processInfo.systemUptime - start
-        state.photosPerSecond = elapsed >= 1 && progress.done > 0 ? Double(progress.done) / elapsed : nil
-        screen = .indexing(state)
-    }
-
-    // MARK: Scoring
-
-    /// Why `id` can't be scored now, or nil.
-    /// `forCardTest`: the card test's own change, which may change its photos.
-    func scoringBlocked(_ id: String, forCardTest: Bool = false) -> String? {
-        if let scoringUnavailable { return scoringUnavailable }
-        guard case .shoot(let shoot) = screen else { return "No shoot open." }
-        guard !readOnlyFolders.contains(shoot.folder.standardizedFileURL.path) else { return "This folder is read-only." }
-        guard shoot.volume != nil else { return "This location can’t be written to." }
-        guard let photo = shoot.photo(id) else { return "Unknown photo." }
-        if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
-        if !forCardTest, let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),
-           test.holds(sidecarName: photo.photo.sidecarName, photo: Self.check(photo)) {
-            return "This photo is in a Labs card test. Restore its rating in Settings → Labs first."
-        }
-        return nil
-    }
-
-    /// A change by Labs' card test: only on this photo (by its check) in
-    /// this folder, and only over a sidecar that's there already.
-    struct CardTestPin: Equatable {
-        var folder: URL
-        var photo: PhotoCheck
-    }
-
-    /// Why the card test's last change didn't go through (kept apart from
-    /// `lastError`, which the viewer shows as an alert).
-    private(set) var cardTestError: String?
-
-    /// Applies `action` to the photo `id`: shown at once, saved on the
-    /// device, then written by the queue. Returns false (nothing changed)
-    /// when it can't be saved or scoring is blocked.
-    /// `pin`: Labs' card test (see `CardTestPin`).
-    @discardableResult
-    func score(_ action: ScoreAction, photo id: String, pin: CardTestPin? = nil) async -> Bool {
-        // One at a time, each from the score the previous one left, so
-        // quick presses never compute from a stale score.
-        let previous = scoringTail
-        let task = Task { @MainActor in
-            _ = await previous?.value
-            return await self.scoreNow(action, photo: id, pin: pin)
-        }
-        scoringTail = task
-        return await task.value
-    }
-
-    /// Sets the photo's `xmp:Rating` to exactly `rating` (nil: none), the
-    /// same way a tap changes it. Labs' card test restores ratings with it.
-    @discardableResult
-    func setRating(_ rating: String?, photo id: String, pin: CardTestPin) async -> Bool {
-        let previous = scoringTail
-        let task = Task { @MainActor in
-            _ = await previous?.value
-            return await self.change(photo: id, pin: pin) { before in
-                var fields = SidecarFields(before)
-                fields.rating = rating
-                return (SidecarIntent(rating: .some(rating)), fields.score)
-            }
-        }
-        scoringTail = task
-        return await task.value
-    }
-
-    private var scoringTail: Task<Bool, Never>?
-
-    private func scoreNow(_ action: ScoreAction, photo id: String, pin: CardTestPin?) async -> Bool {
-        await change(photo: id, pin: pin) { before in
-            let after = before.applying(action)
-            guard after != before else { return nil }
-            var intent = SidecarIntent()
-            let (b, a) = (SidecarFields(before), SidecarFields(after))
-            if a.rating != b.rating { intent.rating = .some(a.rating) }
-            if a.label != b.label { intent.label = .some(a.label) }
-            return (intent, after)
-        }
-    }
-
-    /// Journals and queues the change `make` derives from the photo's shown
-    /// score (nil: nothing to change), then shows the new score.
-    private func change(photo id: String, pin: CardTestPin?, _ make: (Score) -> (SidecarIntent, Score)?) async -> Bool {
-        func refuse(_ reason: String) -> Bool {
-            if pin == nil { lastError = reason } else { cardTestError = reason }
-            return false
-        }
-        if pin != nil { cardTestError = nil }
-        if let reason = scoringBlocked(id, forCardTest: pin != nil) { return refuse(reason) }
-        if let pin {
-            guard case .shoot(let open) = screen, open.folder == pin.folder,
-                  let photo = open.photo(id), Self.check(photo) == pin.photo,
-                  case .fields = photo.sidecar else {
-                return refuse("The tested shoot isn’t the open one any more.")
-            }
-        }
-        guard case .shoot(let shoot) = screen, let volume = shoot.volume,
-              let photo = shoot.photo(id), let onDisk = photo.sidecar.fields else { return false }
-        guard let (intent, after) = make(shoot.score(id)) else { return true }
-        let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
-        let check = Self.check(photo)
-        do {
-            try await queue.enqueue(intent, at: location, shownOnDisk: onDisk, photo: check)
-        } catch {
-            return refuse("Couldn’t save the change on this device: \(error)")
-        }
-        guard case .shoot(var current) = screen, current.folder == shoot.folder else { return true }
-        current.scores[id] = after
-        // A new change for this name replaced any stray one in the journal.
-        current.strayChanges.removeAll { $0.location.sidecarName == location.sidecarName }
-        screen = .shoot(current)
-        return true
-    }
-
-    /// What identifies a photo for the journal: capture time and main file size.
-    static func check(_ photo: IndexedPhoto) -> PhotoCheck {
-        let main = photo.photo.raw ?? photo.photo.compressed
-        return PhotoCheck(captureTime: photo.metadata?.captureTime, imageSize: main?.fingerprint.size ?? 0)
-    }
-
-    static func photoID(_ location: SidecarLocation) -> String {
-        String(location.sidecarName.dropLast(4)).lowercased()
-    }
-
-    /// The last scoring error to show (cleared when shown).
-    var lastError: String?
-
-    /// `photo`'s score as shown, without looking it up by ID.
-    func score(of photo: IndexedPhoto) -> Score {
-        guard case .shoot(let shoot) = screen else { return photo.score }
-        return shoot.scores[photo.id] ?? photo.score
-    }
-
-    func currentScore(_ id: String) -> Score {
-        guard case .shoot(let shoot) = screen else { return .none }
-        return shoot.score(id)
-    }
-
-    func status(_ id: String) -> SidecarWriteQueue.Status? {
-        guard case .shoot(let shoot) = screen else { return nil }
-        return shoot.statuses[id]
-    }
-
-    /// The photo has a change that failed, conflicts or waits for a decision.
-    func photoNeedsAttention(_ id: String) -> Bool {
-        switch status(id) {
-        case nil, .pending?, .written?: false
-        default: true
-        }
-    }
-
-    func retryUnsaved() {
-        Task { await queue.retryWaiting() }
-    }
-
-    func resolve(_ id: String, _ resolution: SidecarWriteQueue.Resolution) {
-        guard case .shoot(let shoot) = screen, let volume = shoot.volume, let photo = shoot.photo(id) else { return }
-        let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
-        Task {
-            if !(await queue.resolve(location, resolution)) {
-                lastError = "That choice couldn’t be applied right now (the photo is being saved, or the change couldn’t be removed from this device). Try again in a moment."
-            }
-        }
-    }
-
-    /// Forgets unsaved changes for photos that are no longer here.
-    func discardStrayChanges() {
-        guard case .shoot(let shoot) = screen else { return }
-        let locations = shoot.strayChanges.map(\.location)
-        Task {
-            do {
-                try await queue.discardJournalRecords(locations)
-                if case .shoot(let current) = screen, current.folder == shoot.folder {
-                    var updated = current
-                    updated.strayChanges = []
-                    screen = .shoot(updated)
-                }
-            } catch {
-                lastError = "Couldn’t remove them from this device: \(error)"
-            }
-        }
-    }
-
-    /// Every photo whose change isn't on disk yet, in any folder: a shoot
-    /// closed with a write still going (or failed) stays visible here.
-    private(set) var unsettled: [SidecarLocation: SidecarWriteQueue.Status] = [:]
-
-    /// The folder being indexed (its own unsettled photos aren't "elsewhere").
-    private var opening: URL?
-
-    /// Unsaved changes in a folder other than the open shoot (or the one
-    /// being opened).
-    struct UnsavedFolder: Equatable {
-        var name: String
-        var count: Int
-        /// Any needs the user: failed, conflict or leftover.
-        var stuck: Bool
-        /// Any failed: "Try again" can help.
-        var failed: Bool
-    }
-
-    /// Unsaved changes elsewhere, one entry per folder on its volume (two
-    /// cards' `100MSDCF` stay apart).
-    var unsavedElsewhere: [UnsavedFolder] {
-        var open: (URL, VolumeIdentity?)?
-        if case .shoot(let shoot) = screen { open = (shoot.folder, shoot.volume) }
-        var byFolder: [SidecarLocation: UnsavedFolder] = [:]
-        for (location, status) in unsettled {
-            if let open, location.folder == open.0, location.volume == open.1 { continue }
-            if location.folder == opening { continue }
-            let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
-            var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false)
-            entry.count += 1
-            switch status {
-            case .pending, .written: break
-            case .failed: entry.stuck = true; entry.failed = true
-            default: entry.stuck = true
-            }
-            byFolder[key] = entry
-        }
-        return byFolder.values.sorted { ($0.name, $0.count) < ($1.name, $1.count) }
-    }
-
-    /// Photos elsewhere whose change needs the user (counted in the open
-    /// shoot's banner too).
-    var stuckElsewhere: Int { unsavedElsewhere.filter(\.stuck).reduce(0) { $0 + $1.count } }
-
-    private func handle(_ event: SidecarWriteQueue.Event) {
-        if case .written = event.status {
-            unsettled[event.location] = nil
-        } else {
-            unsettled[event.location] = event.status
-        }
-        guard case .shoot(var shoot) = screen, event.location.folder == shoot.folder,
-              event.location.volume == shoot.volume else { return }
-        Self.apply(event, to: &shoot)
-        screen = .shoot(shoot)
-        if let export {
-            let state = Self.exportScores(export.photos, in: shoot)
-            export.scoresChanged(scores: state.scores, unsaved: state.unsaved, saving: state.saving)
-        }
-    }
-
-    /// The shown score is the photo's pending changes over what the queue
-    /// knows to be on disk.
-    static func apply(_ event: SidecarWriteQueue.Event, to shoot: inout Shoot) {
-        let id = photoID(event.location)
-        shoot.scores[id] = event.pending.applied(to: event.baseline).score
-        if case .written = event.status {
-            shoot.statuses[id] = nil
-            shoot.pending[id] = nil
-        } else {
-            shoot.statuses[id] = event.status
-            shoot.pending[id] = event.pending
-        }
-    }
-
-    static func message(for error: any Error, folderName: String, location: FolderLocation) -> String {
-        switch error {
-        case IndexError.noPhotos:
-            if location.kind == .networkShare {
-                return "No photos found in \(folderName). On a NAS this usually means the share needs file IDs: set “fruit:zero_file_id = no” in the server’s SMB settings."
-            }
-            return "No photos found in \(folderName)."
-        case IndexError.cannotList(let e):
-            return "Couldn’t open \(folderName): \(String(cString: strerror(e.code)))."
-        default:
-            return "Couldn’t open \(folderName)."
-        }
-    }
 }
-
-/// Passes on at most ~10 progress updates a second, plus the first and last.
-final class ProgressThrottle: Sendable {
-    private let send: @Sendable (IndexProgress) -> Void
-    private let last = Mutex<Double>(0)
-
-    init(_ send: @escaping @Sendable (IndexProgress) -> Void) { self.send = send }
-
-    func report(_ progress: IndexProgress) {
-        let now = ProcessInfo.processInfo.systemUptime
-        let due = last.withLock { last -> Bool in
-            guard progress.done == 0 || progress.done == progress.total || now - last >= 0.1 else { return false }
-            last = now
-            return true
-        }
-        if due { send(progress) }
-    }
-}
-
 
 /// Folder access and background time for the write queue.
 final class AppQueueHost: SidecarQueueHost {

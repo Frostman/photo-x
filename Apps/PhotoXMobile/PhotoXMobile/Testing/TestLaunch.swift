@@ -192,7 +192,7 @@ enum TestLaunch {
     }
 
     @MainActor
-    static func apply(to model: AppModel) async {
+    static func apply(to model: WindowModel) async {
         if current.resetGrid { model.resetAllGridColumns() }
         guard let fixture = current.fixture else { return }
         switch fixture {

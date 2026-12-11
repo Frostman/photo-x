@@ -26,7 +26,7 @@ enum LabsGate {
 }
 
 /// Labs' card test on the open shoot (see `CardTest`). Every change goes
-/// through `AppModel`, exactly as a tap: the app's journal, write queue,
+/// through `WindowModel`, exactly as a tap: the app's journal, write queue,
 /// failure banner, replay on reopen and leftover prompt all apply. Each
 /// change is pinned to its photo in the shoot the test started on. Until
 /// Restore, the app won't let anyone rate the test's photos, so Restore
@@ -84,15 +84,15 @@ final class CardTestModel {
     var busy: Bool { state == .starting || state == .running || state == .restoring }
 
     /// The photos a test on `shoot` would change.
-    func candidates(_ shoot: AppModel.Shoot) -> [IndexedPhoto] { CardTest.candidates(shoot.index.photos) }
+    func candidates(_ shoot: WindowModel.Shoot) -> [IndexedPhoto] { CardTest.candidates(shoot.index.photos) }
 
     /// Whether the saved test is on `shoot`'s folder.
-    func isTested(_ shoot: AppModel.Shoot) -> Bool {
+    func isTested(_ shoot: WindowModel.Shoot) -> Bool {
         unrestored?.matches(folder: shoot.folder, volume: shoot.volume) ?? false
     }
 
     /// Why a test can't start on the open shoot, or nil.
-    func blocked(_ app: AppModel) -> String? {
+    func blocked(_ app: WindowModel) -> String? {
         guard allowed else { return "The card test is only in TestFlight builds." }
         guard case .shoot(let shoot) = app.screen else { return "Open a shoot first." }
         if unreadable { return "The last card test’s saved ratings can’t be read right now. Try again later, or forget it." }
@@ -107,7 +107,7 @@ final class CardTestModel {
     /// Saves the photos' current ratings on the device, then changes their
     /// ratings every `CardTest.interval` until stopped, a write fails or the
     /// shoot changes.
-    func start(_ app: AppModel) async {
+    func start(_ app: WindowModel) async {
         guard !busy, blocked(app) == nil, case .shoot(let shoot) = app.screen, let volume = shoot.volume else { return }
         state = .starting
         // Nothing of the user's own may be waiting: the test's changes would
@@ -124,7 +124,7 @@ final class CardTestModel {
         var entries: [String: CardTestRecord.Entry] = [:]
         for photo in picks {
             entries[photo.photo.sidecarName] = .init(original: Self.original(photo, shown: app.currentScore(photo.id)),
-                                                      photo: AppModel.check(photo))
+                                                      photo: WindowModel.check(photo))
         }
         let record = CardTestRecord(started: Date(), folder: now.folder, volume: volume, entries: entries)
         do {
@@ -136,7 +136,7 @@ final class CardTestModel {
         unrestored = record
         sent = 0
         state = .running
-        let pins = picks.map { (id: $0.id, pin: AppModel.CardTestPin(folder: now.folder, photo: AppModel.check($0))) }
+        let pins = picks.map { (id: $0.id, pin: WindowModel.CardTestPin(folder: now.folder, photo: WindowModel.check($0))) }
         loop = Task { [weak self, weak app] in
             var round = 0
             while !Task.isCancelled {
@@ -166,7 +166,7 @@ final class CardTestModel {
     }
 
     /// A test photo whose write failed, conflicts or left a temp file.
-    private func problem(_ app: AppModel, _ ids: [String]) -> String? {
+    private func problem(_ app: WindowModel, _ ids: [String]) -> String? {
         guard ids.contains(where: app.photoNeedsAttention) else { return nil }
         return "A write didn’t go through (see the banner). Replug the card or reconnect the share, reopen the folder, then Restore here."
     }
@@ -192,7 +192,7 @@ final class CardTestModel {
     /// Puts every test photo's original rating back, waits for the writes,
     /// and forgets the saved test once each one is confirmed on disk. Not
     /// gated: a saved test stays restorable in any build.
-    func restore(_ app: AppModel) async {
+    func restore(_ app: WindowModel) async {
         guard unrestored != nil, state != .starting, state != .restoring,
               case .shoot(let shoot) = app.screen, let volume = shoot.volume, isTested(shoot) else { return }
         state = .restoring
@@ -207,11 +207,11 @@ final class CardTestModel {
         var locations: [SidecarLocation] = []
         for (sidecarName, entry) in record.entries.sorted(by: { $0.key < $1.key }) {
             guard let photo = shoot.index.photos.first(where: { $0.photo.sidecarName == sidecarName }),
-                  AppModel.check(photo) == entry.photo, case .fields = photo.sidecar else {
+                  WindowModel.check(photo) == entry.photo, case .fields = photo.sidecar else {
                 notHere += 1
                 continue
             }
-            let pin = AppModel.CardTestPin(folder: shoot.folder, photo: entry.photo)
+            let pin = WindowModel.CardTestPin(folder: shoot.folder, photo: entry.photo)
             guard await app.setRating(entry.original, photo: photo.id, pin: pin) else {
                 state = .failed(app.cardTestError ?? "A rating couldn’t be put back.")
                 return

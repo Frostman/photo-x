@@ -20,8 +20,8 @@ struct CardTestModelTests {
         }
 
         /// `gated`: as in an App Store build, where Start is hidden.
-        @MainActor func model(writeFS: any SidecarFileSystem = LocalFileSystem(), gated: Bool = false) async -> AppModel {
-            let model = AppModel(writeFS: writeFS, journalURL: journal, labsURL: nil, cardTestURL: cardTest)
+        @MainActor func model(writeFS: any SidecarFileSystem = LocalFileSystem(), gated: Bool = false) async -> WindowModel {
+            let model = WindowModel(writeFS: writeFS, journalURL: journal, labsURL: nil, cardTestURL: cardTest)
             if !gated { await model.cardTest.checkAllowed() }
             return model
         }
