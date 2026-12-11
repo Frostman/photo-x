@@ -332,7 +332,6 @@ struct DetailsPanel: View {
     /// Reports the panel's height, so the photo can fit above it.
     var onHeight: (CGFloat) -> Void = { _ in }
     @State private var histogram = RGBHistogram.empty
-    @State private var histogramFor: String?
     @State private var contentHeight: CGFloat = 0
     /// Set once a pull has closed it, so one pull closes once.
     @State private var closing = false
@@ -366,7 +365,9 @@ struct DetailsPanel: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("details.panel")
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
-        .task(id: "\(photo.id)-\(image != nil)") { await computeHistogram() }
+        // Per image shown: a new photo, its full size or its RAW each get
+        // their own histogram.
+        .task(id: HistogramKey(photo: photo.id, image: image.map(ObjectIdentifier.init))) { await computeHistogram() }
     }
 
     #if DEBUG
@@ -543,10 +544,22 @@ struct DetailsPanel: View {
         }
     }
 
+    private struct HistogramKey: Equatable {
+        var photo: String
+        var image: ObjectIdentifier?
+    }
+
     private func computeHistogram() async {
-        guard let image, histogramFor != photo.id else { return }
-        histogramFor = photo.id
-        histogram = await Task.detached(priority: .utility) { RGBHistogram(image) }.value
+        let id = photo.id
+        guard let image else {
+            // Nothing decoded yet: no histogram rather than the last photo's.
+            histogram = .empty
+            return
+        }
+        let computed = await Task.detached(priority: .utility) { RGBHistogram(image) }.value
+        // A newer photo or image replaced this task meanwhile: drop it.
+        guard !Task.isCancelled, id == photo.id else { return }
+        histogram = computed
     }
 }
 
