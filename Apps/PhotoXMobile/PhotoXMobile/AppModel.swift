@@ -41,6 +41,9 @@ final class AppModel {
 
     /// The windows, told about the queue's events for their folders.
     @ObservationIgnored private var windows: [WeakWindow] = []
+    /// Each window's model by its scene session ID, kept while the window
+    /// exists (also while iPadOS has set it aside).
+    @ObservationIgnored private var sceneWindows: [String: WindowModel] = [:]
 
     init(fileSystem: any FileSystem = LocalFileSystem(), writeFS: any SidecarFileSystem = LocalFileSystem(),
          exportFS: any ExportFileSystem = LocalFileSystem(),
@@ -86,6 +89,26 @@ final class AppModel {
     func add(_ window: WindowModel) {
         windows.removeAll { $0.window == nil }
         windows.append(WeakWindow(window: window))
+    }
+
+    /// The model of the window with scene session `id` (made on first use).
+    func window(for id: String) -> WindowModel {
+        if let window = sceneWindows[id] { return window }
+        let window = WindowModel(app: self)
+        sceneWindows[id] = window
+        return window
+    }
+
+    /// The window was closed for good: its export stops, its shoot closes
+    /// and its folder is let go. Unsaved scores stay in the queue and journal.
+    func discardWindow(_ id: String) {
+        guard let window = sceneWindows.removeValue(forKey: id) else { return }
+        Task { await window.closeForGood() }
+    }
+
+    /// iPadOS set the window aside to save memory; it may come back.
+    func windowDisconnected(_ id: String) {
+        sceneWindows[id]?.dropCaches()
     }
 
     private func handle(_ event: SidecarWriteQueue.Event) {

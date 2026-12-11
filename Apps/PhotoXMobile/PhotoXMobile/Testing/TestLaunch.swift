@@ -191,8 +191,13 @@ enum TestLaunch {
         return SlowFileSystem(delay: .milliseconds(ms))
     }
 
+    /// The launch arguments' fixture opens in the first window only.
+    @MainActor private static var applied = false
+
     @MainActor
     static func apply(to model: WindowModel) async {
+        guard !applied else { return }
+        applied = true
         if current.resetGrid { model.resetAllGridColumns() }
         guard let fixture = current.fixture else { return }
         switch fixture {

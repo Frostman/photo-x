@@ -407,6 +407,23 @@ final class WindowModel {
         cancel()
     }
 
+    /// The window is gone for good: a running export stops cleanly (the file
+    /// in hand is finished or removed), then the shoot closes.
+    func closeForGood() async {
+        if let export, export.isRunning {
+            export.requestStop()
+            while export.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        cancel()
+    }
+
+    /// The window was set aside: decoded images go except the photo on
+    /// screen (the rest are decoded again when it comes back).
+    func dropCaches() {
+        viewer?.lowOnMemory()
+        thumbnails = ThumbnailCache()
+    }
+
     private func stop() {
         running?.cancel()
         running = nil

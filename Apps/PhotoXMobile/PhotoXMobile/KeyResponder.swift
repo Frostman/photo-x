@@ -271,7 +271,8 @@ struct KeyboardHelp: View {
 /// (not dimmed: whether a menu's enabled state follows the model is
 /// unverified, and a stuck-disabled menu would be worse).
 struct ViewerMenuCommands: Commands {
-    var model: WindowModel
+    /// The front window's model (nil: no PhotoX window in front).
+    @FocusedValue(\.windowModel) private var model
 
     var body: some Commands {
         CommandMenu("Photo") {
@@ -297,9 +298,9 @@ struct ViewerMenuCommands: Commands {
     private func items(_ commands: [ViewerCommand]) -> some View {
         ForEach(commands, id: \.id) { command in
             if let on = isOn(command) {
-                Toggle(title(command), isOn: Binding(get: { on }, set: { _ in model.viewerKeys?.runFromMenu(command) }))
+                Toggle(title(command), isOn: Binding(get: { on }, set: { _ in model?.viewerKeys?.runFromMenu(command) }))
             } else {
-                Button(title(command)) { model.viewerKeys?.runFromMenu(command) }
+                Button(title(command)) { model?.viewerKeys?.runFromMenu(command) }
             }
         }
     }
@@ -312,8 +313,8 @@ struct ViewerMenuCommands: Commands {
 
     private func isOn(_ command: ViewerCommand) -> Bool? {
         switch command {
-        case .toggleDetails: model.detailsOpen
-        case .toggleAFOverlay: model.settings.showAFOverlay
+        case .toggleDetails: model?.detailsOpen ?? false
+        case .toggleAFOverlay: model?.settings.showAFOverlay ?? false
         default: nil
         }
     }
