@@ -82,11 +82,13 @@ final class LabsModel {
         readThisLaunch.insert(folder.standardizedFileURL.path)
         task = Task {
             let access = scoped && folder.startAccessingSecurityScopedResource()
-            let result = await Task.detached(priority: .userInitiated) {
+            let work = Task.detached(priority: .userInitiated) {
                 await Benchmark.run(folder, using: LocalFileSystem(uncachedReads: true), context: context,
                                     repeatRun: repeatRun, screenPixels: screenPixels,
                                     progress: { phase in Task { @MainActor in self.show(phase) } })
-            }.value
+            }
+            // Stop cancels this task; the detached run has to hear it too.
+            let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             if access { folder.stopAccessingSecurityScopedResource() }
             history.add(result)
             contents = history.current
