@@ -65,6 +65,8 @@ final class ViewerModel {
     private var lastZoomPerPoint = false
     /// Set when the viewer closes: nothing more is loaded.
     private var closed = false
+    /// iOS's low-memory warning, observed while the viewer is open.
+    private var memoryWarnings: (any NSObjectProtocol)?
 
     /// Positions in `photos` of the photos the grid's filter shows, read
     /// live (nil: all of them). Navigation goes only to these; the photo on
@@ -84,7 +86,24 @@ final class ViewerModel {
         cache = ImageCache(limitBytes: 4 * screenPixels * screenPixels * 3 + 260_000_000)
         show()
         warmUpRAW()
+        memoryWarnings = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lowOnMemory() }
+        }
     }
+
+    /// iOS is short of memory: keep only the image on screen (and what the
+    /// current photo still waits for); neighbours are read again on the
+    /// next step.
+    func lowOnMemory() {
+        let id = current.id
+        wanted.removeAll { $0.photoID != id }
+        cache.retain(only: Set(wanted + [shown].compactMap(\.self)))
+    }
+
+    /// Bytes of decoded images held (tests).
+    var cachedBytes: Int { cache.bytes }
 
     /// Core Image's first RAW decode in a session takes seconds; do it
     /// once, tiny and in the background, so the first "Show RAW" (or the
@@ -189,6 +208,8 @@ final class ViewerModel {
     func close() {
         closed = true
         wanted = []
+        if let memoryWarnings { NotificationCenter.default.removeObserver(memoryWarnings) }
+        memoryWarnings = nil
     }
 
     /// RAW ↔ HIF/JPG for the current photo (the details panel's button).

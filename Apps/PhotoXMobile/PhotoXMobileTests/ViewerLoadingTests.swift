@@ -6,6 +6,7 @@ import PhotoXIndexing
 import PhotoXModel
 import Synchronization
 import Testing
+import UIKit
 @testable import PhotoXMobile
 
 /// A held arrow moves faster than photos load: the viewer must not queue
@@ -139,5 +140,34 @@ struct ViewerLoadingTests {
         model.go(by: 1)
         try await Task.sleep(for: .milliseconds(200))
         #expect(fs.names.count == settled)
+    }
+
+    /// iOS's memory warning drops the neighbours but keeps the photo on
+    /// screen; they're read again only after the next step.
+    @Test func aMemoryWarningKeepsOnlyWhatsOnScreen() async throws {
+        let dir = try jpegFolder(count: 6)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let fs = GatedFileSystem()
+        fs.open()
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[2].id, fs: fs, screenPixels: 400)
+        try await settle(model)
+        let full = model.cachedBytes
+        let one = try #require(model.image).bytesPerRow * 80
+        #expect(full > 2 * one, "the photo and both neighbours are held")
+
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #expect(model.cachedBytes == one, "only the shown image is left")
+        #expect(model.image?.width == 102 && model.problem == nil, "the photo stays on screen")
+        let read = fs.names.count
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(fs.names.count == read, "nothing is read again while it sits there")
+
+        // The next step reads what it needs again.
+        model.go(by: 1)
+        try await settle(model)
+        #expect(model.image?.width == 103)
+        #expect(fs.names.count > read)
+        model.close()
     }
 }
