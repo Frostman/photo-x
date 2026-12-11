@@ -15,6 +15,7 @@ final class GridAndRawTests: XCTestCase {
         var viewerShowsRAW: Bool?
         var viewerWantsRAW: Bool?
         var viewerZoomPercent: Int?
+        var viewerStem: String?
     }
 
     @MainActor
@@ -284,5 +285,13 @@ final class GridAndRawTests: XCTestCase {
         image.doubleTap()
         _ = try waitFor(app, "fit again") { ($0.viewerZoomPercent ?? 100) < 100 }
         XCTAssertEqual(try snapshot(app).viewerWantsRAW, true)
+
+        // The next photo opens as its HIF/JPG, and a double tap to 100%
+        // switches it too (its fit level is the same as the last photo's).
+        let before = try snapshot(app).viewerStem
+        image.swipeLeft()
+        _ = try waitFor(app, "next photo") { $0.viewerStem != before && $0.viewerWantsRAW == false && ($0.viewerZoomPercent ?? 0) > 0 }
+        image.doubleTap()
+        _ = try waitFor(app, "100% switches the next photo to RAW", timeout: 60) { $0.viewerZoomPercent == 100 && $0.viewerShowsRAW == true }
     }
 }

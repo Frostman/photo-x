@@ -253,6 +253,11 @@ final class ViewerModel {
     /// is" mode it's measured in; a report after that mode changed is a new
     /// start, never a crossing (the number jumps with no zoom gesture).
     func zoomChanged(to now: Double, autoRAW: Bool, perPoint: Bool = false) {
+        // 0: no image yet (a new photo); its first real report is a start.
+        guard now > 0 else {
+            lastZoom = nil
+            return
+        }
         defer { lastZoom = now; lastZoomPerPoint = perPoint }
         guard let previous = lastZoom, perPoint == lastZoomPerPoint,
               Self.switchesToRAW(previous: previous, now: now, showingStandard: variant == .standard && rawProblem == nil,
@@ -284,6 +289,10 @@ final class ViewerModel {
         variant = .standard
         wantsFull = false
         lastZoom = nil
+        // Reported again for this photo: the same fit value as the last
+        // photo's would otherwise not count as a change, and a jump to 100%
+        // would then look like the photo's first report, not a crossing.
+        zoom = 0
         rawProblem = nil
         problem = nil
         let screen = Key(photoID: id, fullSize: false)
