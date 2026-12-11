@@ -87,6 +87,24 @@ struct PhotosExportTests {
         #expect(third.added == 1)
     }
 
+    @Test func addAgainSendsThoseSentBeforeButNotThoseInTheAlbum() async throws {
+        let s = try Scratch()
+        let items = [try item(s, "DSC00001.HIF", bytes: 300), try item(s, "DSC00002.JPG", bytes: 200),
+                     try item(s, "DSC00003.HIF", bytes: 100)]
+        let recordURL = s.root.appending(path: "record.log")
+        let library = FakeLibrary()
+        _ = await PhotosExporter.run(items, from: s.source, album: nil, record: PhotosRecord(url: recordURL), library: library, read: fs)
+        #expect(library.added.count == 3)
+
+        // Deleted in Photos since: sent again, except the one the album has.
+        let record = PhotosRecord(url: recordURL)
+        let again = await PhotosExporter.run(items, from: s.source, album: "album-1", skip: [items[2].key], addAgain: true,
+                                             record: record, library: library, read: fs)
+        #expect(again.added == 2 && again.alreadyThere == 1 && again.failure == nil)
+        #expect(library.added.suffix(2).map(\.name) == ["DSC00001.HIF", "DSC00002.JPG"])
+        #expect(record.state(items[0].key) == .sent && PhotosRecord(url: recordURL).state(items[1].key) == .sent)
+    }
+
     @Test func aRecordCutShortStillReadsAndTakesTheNextLine() throws {
         let s = try Scratch()
         let url = s.root.appending(path: "record.log")

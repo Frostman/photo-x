@@ -193,17 +193,19 @@ public enum PhotosExporter {
     }
 
     /// Adds `items` one at a time (read whole, handed to Photos as data),
-    /// skipping those `record` has and those in `skip` (keys), noting each
+    /// skipping those in `skip` (keys) and those `record` has (unless
+    /// `addAgain`: the user says they're gone from Photos), noting each
     /// added one in `record`. `shouldStop` is asked before each photo. The
     /// first error ends it, keeping what's done. Originals are only read.
     public static func run(_ items: [PhotosItem], from source: URL, album: String?, skip: Set<String> = [],
+                           addAgain: Bool = false,
                            record: PhotosRecord, library: any PhotosLibrary, read: any FileSystem,
                            progress: @Sendable (Progress) -> Void = { _ in },
                            shouldStop: @Sendable () -> Bool = { false }) async -> Outcome {
         var outcome = Outcome()
         var queue: [PhotosItem] = []
         for item in items {
-            if record.contains(item.key) || skip.contains(item.key) { outcome.alreadyThere += 1 } else { queue.append(item) }
+            if skip.contains(item.key) || (!addAgain && record.contains(item.key)) { outcome.alreadyThere += 1 } else { queue.append(item) }
         }
         var state = Progress(total: queue.count)
         progress(state)
