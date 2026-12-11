@@ -1,0 +1,144 @@
+import Foundation
+import PhotoXFiles
+import PhotoXModel
+import Synchronization
+import Testing
+@testable import PhotoXExport
+
+/// A Photos library that keeps what it's given.
+final class FakeLibrary: PhotosLibrary {
+    struct Added: Equatable {
+        var name: String
+        var bytes: Int
+        var stars: Int
+        var keywords: [String]
+        var album: String?
+    }
+
+    struct Refused: Error {}
+    struct Broken: Error {}
+
+    private let state = Mutex<(added: [Added], refuseScore: Bool, failOn: String?)>(([], false, nil))
+
+    init(refuseScore: Bool = false, failOn: String? = nil) {
+        state.withLock { $0.refuseScore = refuseScore; $0.failOn = failOn }
+    }
+
+    var added: [Added] { state.withLock { $0.added } }
+
+    func add(_ data: Data, name: String, stars: Int, keywords: [String], withScore: Bool, album: String?) async throws -> String {
+        try state.withLock { s in
+            if s.failOn == name { throw Broken() }
+            if withScore, s.refuseScore { throw Refused() }
+            s.added.append(Added(name: name, bytes: data.count, stars: withScore ? stars : 0, keywords: withScore ? keywords : [], album: album))
+            return "asset-\(s.added.count)"
+        }
+    }
+
+    func refusedScore(_ error: any Error) -> Bool { error is Refused }
+}
+
+struct PhotosExportTests {
+    let fs = LocalFileSystem()
+
+    func item(_ s: Scratch, _ name: String, bytes: Int = 100, score: Score = .none, sub: String? = "12") throws -> PhotosItem {
+        let file = try s.file(name, bytes: bytes)
+        return PhotosItem(file: file, captureTime: CaptureTime(year: 2026, month: 12, day: 5, hour: 9, minute: 14, second: 2, subsecondDigits: sub),
+                          score: score)
+    }
+
+    @Test func starsAndLabelsBecomeRatingAndKeywords() throws {
+        let s = try Scratch()
+        let a = try item(s, "DSC00001.HIF", score: Score(rating: Rating(4)!, label: .green))
+        #expect(a.stars == 4 && a.keywords == ["photox-green"])
+        let rejected = try item(s, "DSC00002.HIF", score: Score(isRejected: true))
+        #expect(rejected.stars == 0 && rejected.keywords.isEmpty)
+        #expect(a.key.hasPrefix("dsc00001.hif|100|2026-12-05T09:14:02.12"))
+        let utc = PhotosItem(file: a.file, captureTime: CaptureTime(year: 2026, month: 12, day: 5, hour: 9, minute: 0, second: 0, utcOffsetMinutes: -480),
+                             score: .none)
+        #expect(utc.captureDate()!.formatted(.iso8601) == "2026-12-05T17:00:00Z")
+    }
+
+    @Test func planTakesTheHIFOrJPGAndSaysWhoHasNone() {
+        let f = { (n: String) in PhotoFile(fingerprint: FileFingerprint(name: n, size: 10, modificationTimeNanos: 0), role: .compressed) }
+        let plan = PhotosPlan([(Photo(stem: "A", compressed: f("A.HIF")), nil, .none),
+                               (Photo(stem: "B", raw: PhotoFile(fingerprint: FileFingerprint(name: "B.ARW", size: 9, modificationTimeNanos: 0), role: .raw)), nil, .none)])
+        #expect(plan.items.map(\.file.name) == ["A.HIF"] && plan.withoutImage == ["B"] && plan.bytes == 10)
+    }
+
+    @Test func addsEachPhotoOnceAndRemembersIt() async throws {
+        let s = try Scratch()
+        let items = [try item(s, "DSC00001.HIF", bytes: 300, score: Score(rating: Rating(5)!, label: .red)),
+                     try item(s, "DSC00002.JPG", bytes: 200)]
+        let recordURL = s.root.appending(path: "record.log")
+        let library = FakeLibrary()
+        let first = await PhotosExporter.run(items, from: s.source, album: "album-1", record: PhotosRecord(url: recordURL), library: library, read: fs)
+        #expect(first.added == 2 && first.failure == nil && !first.scoreRefused)
+        #expect(library.added == [.init(name: "DSC00001.HIF", bytes: 300, stars: 5, keywords: ["photox-red"], album: "album-1"),
+                                  .init(name: "DSC00002.JPG", bytes: 200, stars: 0, keywords: [], album: "album-1")])
+
+        // Read back from disk: the next export skips both.
+        let again = await PhotosExporter.run(items, from: s.source, album: nil, record: PhotosRecord(url: recordURL), library: library, read: fs)
+        #expect(again.added == 0 && again.alreadyThere == 2 && library.added.count == 2)
+
+        // Same name, another photo (other size): it goes.
+        let other = try item(s, "DSC00001.HIF", bytes: 301)
+        let third = await PhotosExporter.run([other], from: s.source, album: nil, record: PhotosRecord(url: recordURL), library: library, read: fs)
+        #expect(third.added == 1)
+    }
+
+    @Test func aRecordCutShortStillReadsAndTakesTheNextLine() throws {
+        let s = try Scratch()
+        let url = s.root.appending(path: "record.log")
+        try Data("a|1|-\tid-1\nb|2|-\tid-2\nc|3|-".utf8).write(to: url)
+        let record = PhotosRecord(url: url)
+        #expect(record.problem == nil)
+        #expect(record.contains("a|1|-") && record.contains("b|2|-") && !record.contains("c|3|-"))
+        try record.add("d|4|-", identifier: "id-4")
+        #expect(PhotosRecord(url: url).state("d|4|-") == .sent, "not glued to the cut-off line")
+        // A broken UTF-8 byte doesn't hide the rest.
+        try Data([0x61, 0xC3, 0x09, 0x78, 0x0A] + Array("e|5|-\tid-5\n".utf8)).write(to: url)
+        #expect(PhotosRecord(url: url).state("e|5|-") == .sent)
+    }
+
+    @Test func sendingWithoutAnAnswerIsMaybe() throws {
+        let s = try Scratch()
+        let url = s.root.appending(path: "record.log")
+        let record = PhotosRecord(url: url)
+        try record.sending("a|1|-")
+        #expect(record.state("a|1|-") == .maybe && PhotosRecord(url: url).state("a|1|-") == .maybe)
+        try record.add("a|1|-", identifier: "id-1")
+        #expect(PhotosRecord(url: url).state("a|1|-") == .sent)
+        #expect(PhotosRecord(url: s.root.appending(path: "missing.log")).problem == nil)
+        #expect(PhotosRecord(url: s.root).problem != nil, "a folder isn't a readable record")
+    }
+
+    @Test func refusedStarsGoAgainWithoutThem() async throws {
+        let s = try Scratch()
+        let items = [try item(s, "DSC00001.HIF", score: Score(rating: Rating(3)!, label: nil)), try item(s, "DSC00002.HIF", score: Score(rating: Rating(2)!, label: nil))]
+        let library = FakeLibrary(refuseScore: true)
+        let outcome = await PhotosExporter.run(items, from: s.source, album: nil, record: PhotosRecord(url: s.root.appending(path: "r")), library: library, read: fs)
+        #expect(outcome.added == 2 && outcome.scoreRefused && library.added.allSatisfy { $0.stars == 0 })
+    }
+
+    @Test func stopsOnStopAndOnTheFirstError() async throws {
+        let s = try Scratch()
+        let items = [try item(s, "DSC00001.HIF"), try item(s, "DSC00002.HIF"), try item(s, "DSC00003.HIF")]
+        let calls = Mutex(0)
+        let stopped = await PhotosExporter.run(items, from: s.source, album: nil, record: PhotosRecord(url: s.root.appending(path: "r1")),
+                                               library: FakeLibrary(), read: fs,
+                                               shouldStop: { calls.withLock { $0 += 1; return $0 > 1 } })
+        #expect(stopped.stopped && stopped.added == 1)
+
+        let library = FakeLibrary(failOn: "DSC00002.HIF")
+        let failed = await PhotosExporter.run(items, from: s.source, album: nil, record: PhotosRecord(url: s.root.appending(path: "r2")),
+                                              library: library, read: fs)
+        #expect(failed.added == 1 && failed.failure?.contains("DSC00002.HIF") == true && library.added.count == 1)
+
+        var changed = items[0]
+        changed.file.fingerprint.size += 1
+        let gone = await PhotosExporter.run([changed], from: s.source, album: nil, record: PhotosRecord(url: s.root.appending(path: "r3")),
+                                            library: FakeLibrary(), read: fs)
+        #expect(gone.added == 0 && gone.failure?.contains("changed since the folder was opened") == true)
+    }
+}
