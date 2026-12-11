@@ -188,12 +188,10 @@ struct UnsavedElsewhereBanner: View {
                         } else {
                             ProgressView().controlSize(.small)
                         }
-                        Text(entry.stuck
-                             ? "\(Self.scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved. Keep the card in and open the folder again to see why."
-                             : "Saving \(Self.scores(entry.count)) in \(entry.name)…")
+                        Text(Self.line(entry))
                     }
                 }
-                if folders.contains(where: \.failed) {
+                if folders.contains(where: { $0.failed && !$0.openElsewhere }) {
                     Button("Try again") { app.retryUnsaved() }
                         .accessibilityIdentifier("banner.unsavedElsewhere.retry")
                 }
@@ -208,4 +206,11 @@ struct UnsavedElsewhereBanner: View {
     }
 
     static func scores(_ n: Int) -> String { n == 1 ? "1 score" : "\(n) scores" }
+
+    static func line(_ entry: WindowModel.UnsavedFolder) -> String {
+        let notSaved = "\(scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved."
+        if entry.openElsewhere { return notSaved + " It’s open in another window: see there." }
+        return entry.stuck ? notSaved + " Keep the card in and open the folder again to see why."
+                           : "Saving \(scores(entry.count)) in \(entry.name)…"
+    }
 }

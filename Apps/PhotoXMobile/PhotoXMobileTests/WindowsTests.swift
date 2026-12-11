@@ -81,11 +81,13 @@ struct WindowsTests {
         #expect(await one.score(.setRating(Rating(4)!), photo: "dsc00001"))
         await waitUntil { one.photoNeedsAttention("dsc00001") }
         #expect(two.unsavedElsewhere.map(\.name) == [f.a.lastPathComponent])
+        #expect(two.unsavedElsewhere.first?.openElsewhere == true, "it's open in the other window, which owns it")
 
         app.discardWindow("window-1")
         await waitUntil { one.screen == .start(message: nil) }
         #expect(app.window(for: "window-1") !== one, "a closed window's model is gone")
         #expect(two.unsavedElsewhere.map(\.count) == [1])
+        #expect(two.unsavedElsewhere.first?.openElsewhere == false, "its window closed: Try again belongs here now")
         #expect(try PendingScoresJournal(url: f.journal).records.count == 1)
 
         // Writable again: Try again from the other window saves it.

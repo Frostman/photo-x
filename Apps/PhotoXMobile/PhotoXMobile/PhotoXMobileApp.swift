@@ -13,7 +13,10 @@ struct PhotoXMobileApp: App {
         WindowGroup(id: Self.windowGroupID) {
             WindowRoot(app: delegate.app)
         }
-        .commands { ViewerMenuCommands() }
+        .commands {
+            WindowCommands()
+            ViewerMenuCommands()
+        }
     }
 
     static let windowGroupID = "photox-window"
@@ -22,14 +25,6 @@ struct PhotoXMobileApp: App {
 /// The app delegate owns what every window shares (`AppModel`) and hears
 /// when a window is closed for good.
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    /// For scene delegates (SwiftUI wraps `UIApplication.shared.delegate`).
-    private(set) static weak var shared: AppDelegate?
-
-    override init() {
-        super.init()
-        Self.shared = self
-    }
-
     lazy var app: AppModel = {
         #if DEBUG
         AppModel(fileSystem: TestLaunch.fileSystem, photosLibrary: TestLaunch.photosLibrary,
@@ -41,13 +36,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         #endif
     }()
 
-    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
-                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
-        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
-        if session.role == .windowApplication { configuration.delegateClass = SceneDelegate.self }
-        return configuration
-    }
-
     /// Windows closed for good (also, soon after launch, those closed while
     /// PhotoX wasn't running: nothing is kept for those).
     func application(_ application: UIApplication, didDiscardSceneSessions sessions: Set<UISceneSession>) {
@@ -55,47 +43,70 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// One per window: which window this is, and when iPadOS sets it aside.
-final class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject {
-    /// The window's session ID, stable while the window exists (also across
-    /// a disconnect and reconnect).
-    @Published private(set) var sessionID: String?
-    private(set) weak var session: UISceneSession?
+/// A window's content: its own `WindowModel`, kept by `AppModel` under the
+/// window's scene session ID. The ID is read from the window itself (not a
+/// scene delegate, which a window saved by an earlier version wouldn't have).
+struct WindowRoot: View {
+    let app: AppModel
+    @State private var sessionID: String?
 
-    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        self.session = session
-        sessionID = session.persistentIdentifier
-    }
-
-    /// Set aside to save memory (it may come back): its caches go.
-    func sceneDidDisconnect(_ scene: UIScene) {
-        guard let id = sessionID else { return }
-        AppDelegate.shared?.app.windowDisconnected(id)
+    var body: some View {
+        ZStack {
+            if let sessionID {
+                WindowContent(model: app.window(for: sessionID))
+            } else {
+                Color.clear
+            }
+            SessionIDReader { id in
+                if sessionID != id { sessionID = id }
+            }
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
     }
 }
 
-/// A window's content: its own `WindowModel`, kept by `AppModel` per session.
-struct WindowRoot: View {
-    let app: AppModel
-    @EnvironmentObject private var scene: SceneDelegate
+/// Reports the scene session ID of the window it's in.
+private struct SessionIDReader: UIViewRepresentable {
+    let found: (String) -> Void
 
-    var body: some View {
-        if let id = scene.sessionID {
-            WindowContent(model: app.window(for: id))
-        } else {
-            Color.clear
+    func makeUIView(context: Context) -> Probe { Probe(found: found) }
+    func updateUIView(_ view: Probe, context: Context) { view.found = found }
+
+    final class Probe: UIView {
+        var found: (String) -> Void
+        init(found: @escaping (String) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError("not from a storyboard") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let id = window?.windowScene?.session.persistentIdentifier else { return }
+            // After this layout pass, not during SwiftUI's update.
+            DispatchQueue.main.async { [found] in found(id) }
         }
     }
 }
 
 private struct WindowContent: View {
     let model: WindowModel
+    #if DEBUG
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     var body: some View {
         RootView()
             #if DEBUG
             .overlay(alignment: .topLeading) { TestSnapshotView() }
-            .task { await TestLaunch.apply(to: model) }
+            .task {
+                if await TestLaunch.apply(to: model) {
+                    if TestLaunch.current.secondWindow != nil { openWindow(id: PhotoXMobileApp.windowGroupID) }
+                } else {
+                    await TestLaunch.applySecondWindow(to: model)
+                }
+            }
             #endif
             .modifier(TextSizeSetting(size: model.settings.textSize))
             .environment(model)
@@ -106,4 +117,19 @@ private struct WindowContent: View {
 extension FocusedValues {
     /// The front window's model, for the menu bar.
     @Entry var windowModel: WindowModel?
+}
+
+/// File → New Window (⌘N) on iPad: SwiftUI's iPad File menu has only
+/// Close Window. Each new window opens on the start screen.
+struct WindowCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") { openWindow(id: PhotoXMobileApp.windowGroupID) }
+                .keyboardShortcut("n")
+                .disabled(!supportsMultipleWindows)
+        }
+    }
 }

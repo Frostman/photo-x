@@ -74,7 +74,28 @@ final class AppModel {
         Task { [weak self] in
             for await event in events { self?.handle(event) }
         }
+        // Window life, from the scenes themselves (works for every window,
+        // whatever an earlier version saved for it).
+        let center = NotificationCenter.default
+        sceneObservers = [
+            center.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] note in
+                let scene = note.object as? UIScene
+                MainActor.assumeIsolated {
+                    guard let id = scene?.session.persistentIdentifier else { return }
+                    self?.windowDisconnected(id)
+                }
+            },
+            center.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] note in
+                let scene = note.object as? UIScene
+                MainActor.assumeIsolated {
+                    guard let id = scene?.session.persistentIdentifier else { return }
+                    self?.windowInBackground(id)
+                }
+            },
+        ]
     }
+
+    @ObservationIgnored private var sceneObservers: [any NSObjectProtocol] = []
 
     static var defaultJournalURL: URL {
         URL.applicationSupportDirectory.appending(path: "PhotoX/pending-scores.log")
@@ -91,25 +112,39 @@ final class AppModel {
         windows.append(WeakWindow(window: window))
     }
 
-    /// The model of the window with scene session `id` (made on first use).
+    /// The model of the window with scene session `id` (made on first use;
+    /// a closed window's ID gets a model that isn't kept).
     func window(for id: String) -> WindowModel {
         if let window = sceneWindows[id] { return window }
         let window = WindowModel(app: self)
+        guard !discarded.contains(id) else { return window }
         window.sceneID = id
         sceneWindows[id] = window
         return window
     }
 
+    /// Windows closed for good this run.
+    @ObservationIgnored private var discarded: Set<String> = []
+
     /// The window was closed for good: its export stops, its shoot closes
     /// and its folder is let go. Unsaved scores stay in the queue and journal.
     func discardWindow(_ id: String) {
+        discarded.insert(id)
         guard let window = sceneWindows.removeValue(forKey: id) else { return }
         Task { await window.closeForGood() }
     }
 
-    /// iPadOS set the window aside to save memory; it may come back.
+    /// iPadOS set the window aside to save memory (it may come back): its
+    /// decoded images and grid thumbnails go.
     func windowDisconnected(_ id: String) {
-        sceneWindows[id]?.dropCaches()
+        sceneWindows[id]?.dropCaches(thumbnails: true)
+    }
+
+    /// The window went out of sight (not just behind another): its viewer
+    /// keeps only the photo on screen, so windows in front have the memory.
+    /// Grid thumbnails stay (a trip to another app shouldn't redo the grid).
+    func windowInBackground(_ id: String) {
+        sceneWindows[id]?.dropCaches(thumbnails: false)
     }
 
     // MARK: One window per folder, one export per target
@@ -138,7 +173,8 @@ final class AppModel {
         var order: Int
     }
 
-    @ObservationIgnored private var folderClaims: [FolderClaim] = []
+    // Observed: banners say when a folder is open in another window.
+    private var folderClaims: [FolderClaim] = []
     @ObservationIgnored private var claims = 0
 
     /// Claims `folder` for `window` as `kind` (dropping the window's earlier

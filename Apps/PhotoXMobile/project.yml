@@ -63,8 +63,9 @@ targets:
         # scroll, not simulated touches).
         UIApplicationSupportsIndirectInputEvents: true
         UIApplicationSceneManifest:
-          # One window in M1; several windows come in M2.
-          UIApplicationSupportsMultipleScenes: false
+          # Several windows on iPad (and wherever else the system offers
+          # them): each culls its own folder (WindowModel per scene).
+          UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

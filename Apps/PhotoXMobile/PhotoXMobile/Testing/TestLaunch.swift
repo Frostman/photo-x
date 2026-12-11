@@ -56,6 +56,9 @@ enum TestLaunch {
         var filterBar = false
         var exportTarget: String?
         var photosFake = false
+        /// Opens a second window after the first: "empty" (start screen) or
+        /// "same" (it tries the first window's fixture folder too).
+        var secondWindow: String?
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -88,6 +91,8 @@ enum TestLaunch {
                 options.photosFake = value == "YES" || value == "1" || value == "true"
             case "-PhotoXExportTarget":
                 options.exportTarget = value
+            case "-PhotoXSecondWindow":
+                if value == "empty" || value == "same" { options.secondWindow = value }
             case "-PhotoXFilterDays":
                 options.filterDays = (value ?? "").split(separator: ",").map(String.init)
             default:
@@ -194,12 +199,18 @@ enum TestLaunch {
     /// The launch arguments' fixture opens in the first window only.
     @MainActor private static var applied = false
 
-    @MainActor
-    static func apply(to model: WindowModel) async {
-        guard !applied else { return }
+    /// The fixture folder the first window opened.
+    @MainActor private static var openedFixture: URL?
+
+    /// Applies the launch arguments to the first window; false for later
+    /// windows (`applySecondWindow`).
+    @MainActor @discardableResult
+    static func apply(to model: WindowModel) async -> Bool {
+        guard !applied else { return false }
         applied = true
+        defer { openedFixture = model.openFolder }
         if current.resetGrid { model.resetAllGridColumns() }
-        guard let fixture = current.fixture else { return }
+        guard let fixture = current.fixture else { return true }
         switch fixture {
         case .synthetic(let count):
             do {
@@ -214,11 +225,20 @@ enum TestLaunch {
             model.readOnlyFolders.insert(url.standardizedFileURL.path)
             await model.open(url)
         }
-        guard case .shoot(let shoot) = model.screen else { return }
+        guard case .shoot(let shoot) = model.screen else { return true }
         var filter = current.filter
         filter.days = Set(shoot.shootDays.filter { day in current.filterDays.contains(day?.description ?? "none") })
         model.filter = filter
         model.filterBarOpen = current.filterBar
+        return true
+    }
+
+    /// A later window: with `-PhotoXSecondWindow same` it tries the first
+    /// window's fixture folder.
+    @MainActor
+    static func applySecondWindow(to model: WindowModel) async {
+        guard current.secondWindow == "same", let url = openedFixture else { return }
+        await model.open(url)
     }
 
     /// Chooses the Export page's target for UI tests (once).

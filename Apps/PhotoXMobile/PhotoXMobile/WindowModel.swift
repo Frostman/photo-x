@@ -431,6 +431,9 @@ final class WindowModel {
     /// The window is gone for good: a running export stops cleanly (the file
     /// in hand is finished or removed), then the shoot closes.
     func closeForGood() async {
+        // A tap already made is saved on the device first (then the queue
+        // writes it, window or not).
+        _ = await scoringTail?.value
         if let export, export.isRunning {
             export.requestStop()
             while export.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
@@ -438,11 +441,11 @@ final class WindowModel {
         cancel()
     }
 
-    /// The window was set aside: decoded images go except the photo on
-    /// screen (the rest are decoded again when it comes back).
-    func dropCaches() {
+    /// Decoded images go except the photo on screen (the rest are decoded
+    /// again when needed); `thumbnails`: the grid's too.
+    func dropCaches(thumbnails dropThumbnails: Bool) {
         viewer?.lowOnMemory()
-        thumbnails = ThumbnailCache()
+        if dropThumbnails { thumbnails = ThumbnailCache() }
     }
 
     private func stop() {
@@ -700,6 +703,8 @@ final class WindowModel {
         var stuck: Bool
         /// Any failed: "Try again" can help.
         var failed: Bool
+        /// Open in another window, which shows it and owns its choices.
+        var openElsewhere = false
     }
 
     /// Unsaved changes elsewhere, one entry per folder on its volume (two
@@ -712,7 +717,9 @@ final class WindowModel {
             if let open, location.folder == open.0, location.volume == open.1 { continue }
             if location.folder == opening { continue }
             let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
-            var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false)
+            let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
+            var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false,
+                                                       openElsewhere: elsewhere)
             entry.count += 1
             switch status {
             case .pending, .written: break
@@ -721,7 +728,8 @@ final class WindowModel {
             }
             byFolder[key] = entry
         }
-        return byFolder.values.sorted { ($0.name, $0.count) < ($1.name, $1.count) }
+        // Still saving in another window's folder: that window shows it.
+        return byFolder.values.filter { $0.stuck || !$0.openElsewhere }.sorted { ($0.name, $0.count) < ($1.name, $1.count) }
     }
 
     /// Photos elsewhere whose change needs the user (counted in the open

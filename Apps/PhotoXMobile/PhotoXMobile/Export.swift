@@ -21,6 +21,12 @@ final class ExportModel {
     weak var claims: (any ExportClaims)?
     /// This page holds its target's claim.
     private var targetClaimed = false
+    /// Exports running in all windows (the screen stays on while any runs).
+    private static var running = 0
+    /// The pages exporting now, so background time running out stops all
+    /// of them at once.
+    private static var exporting: [WeakExport] = []
+    private struct WeakExport { weak var model: ExportModel? }
 
     enum Destination: Hashable {
         case folder, photos
@@ -489,12 +495,18 @@ final class ExportModel {
     /// time to finish the file in hand. When that time is up the run stops,
     /// and the time is given back once it has (at most 2 s later).
     private func keepRunning(_ on: Bool) {
-        UIApplication.shared.isIdleTimerDisabled = on
+        // Counted across windows: one export ending doesn't let the screen
+        // sleep while another still runs.
+        Self.running += on ? 1 : -1
+        UIApplication.shared.isIdleTimerDisabled = Self.running > 0
+        Self.exporting.removeAll { $0.model == nil || $0.model === self }
+        if on { Self.exporting.append(WeakExport(model: self)) }
         if on {
             let finished = finished
             background = UIApplication.shared.beginBackgroundTask(withName: "Export") { [weak self] in
                 MainActor.assumeIsolated {
-                    self?.requestStop()
+                    // Every window's export is asked first, then this one waits.
+                    for export in Self.exporting { export.model?.requestStop() }
                     _ = finished.wait(timeout: .now() + 2)
                     finished.signal()
                     self?.endBackground()
