@@ -159,11 +159,12 @@ enum Synthetic {
 
     /// A Sony-like TIFF block: IFD0 → EXIF IFD → maker note.
     static func sonyTIFF(littleEndian: Bool = true, orientation: UInt16? = nil, header: [UInt8] = sonyHeader,
-                         note: Directory? = nil, make: String = "SONY") -> [UInt8] {
+                         note: Directory? = nil, make: String = "SONY", iso: UInt16 = 200,
+                         extraExif: [(UInt16, Value)] = []) -> [UInt8] {
         var exif: [(UInt16, Value)] = [
             (0x829A, .rationals([(1, 250)])),
             (0x829D, .rationals([(40, 10)])),
-            (0x8827, .shorts([200])),
+            (0x8827, .shorts([iso])),
             (0x9003, .ascii("2025:01:02 03:04:05")),
             (0x9011, .ascii("+01:00")),
             (0x9291, .ascii("123")),
@@ -173,7 +174,10 @@ enum Synthetic {
             (0xA405, .shorts([35])),
             (0xA434, .ascii("Test Lens 35mm")),
         ]
+        exif += extraExif
+        exif.sort { $0.0 < $1.0 }
         exif.append((0x927C, .makerNote(header: header, note ?? sonyNote(littleEndian: littleEndian))))
+        exif.sort { $0.0 < $1.0 }
         var ifd0: [(UInt16, Value)] = [(0x010F, .ascii(make)), (0x0110, .ascii("ILCE-1M2"))]
         if let orientation { ifd0.append((0x0112, .shorts([orientation]))) }
         ifd0.append((0x8769, .directory(Directory(exif))))

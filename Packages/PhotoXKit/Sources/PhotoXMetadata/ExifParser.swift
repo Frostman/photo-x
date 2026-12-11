@@ -24,6 +24,8 @@ enum ExifParser {
         static let exposureTime: UInt16 = 0x829A
         static let fNumber: UInt16 = 0x829D
         static let iso: UInt16 = 0x8827
+        static let recommendedExposureIndex: UInt16 = 0x8832
+        static let isoSpeed: UInt16 = 0x8833
         static let dateTimeOriginal: UInt16 = 0x9003
         static let offsetTimeOriginal: UInt16 = 0x9011
         static let subSecTimeOriginal: UInt16 = 0x9291
@@ -53,7 +55,12 @@ enum ExifParser {
                                         offset: t.string(exif[Tag.offsetTimeOriginal]))
             if let (n, d) = t.fractions(exif[Tag.exposureTime]).first { m.exposure.exposureTime = Fraction(n, d) }
             m.exposure.fNumber = decimal(t.fractions(exif[Tag.fNumber]).first)
-            m.exposure.iso = t.uint(exif[Tag.iso])
+            // ISO 65535 and up doesn't fit the SHORT: EXIF 2.3 writes 65535
+            // there and the real value in one of the LONG sensitivity tags.
+            let iso = t.uint(exif[Tag.iso])
+            m.exposure.iso = iso == 65535
+                ? t.uint(exif[Tag.recommendedExposureIndex]) ?? t.uint(exif[Tag.isoSpeed]) ?? iso
+                : iso
             m.exposure.focalLength = decimal(t.fractions(exif[Tag.focalLength]).first)
             m.exposure.focalLength35mm = t.uint(exif[Tag.focalLength35mm])
             if let w = t.uint(exif[Tag.pixelXDimension]), let h = t.uint(exif[Tag.pixelYDimension]) {

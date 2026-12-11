@@ -25,6 +25,17 @@ struct ExifParserTests {
                                              subsecondDigits: "123", utcOffsetMinutes: 60))
     }
 
+    /// Extended ISO above 65535 (the A1 II goes to 102400): the SHORT holds
+    /// 65535, the real value is in a LONG sensitivity tag.
+    @Test func isoAbove65535ComesFromTheSensitivityTags() throws {
+        let rei = try parse(Synthetic.sonyTIFF(iso: 65535, extraExif: [(0x8830, .shorts([2])), (0x8832, .longs([102_400]))]))
+        #expect(rei.exposure.iso == 102_400)
+        let speed = try parse(Synthetic.sonyTIFF(iso: 65535, extraExif: [(0x8830, .shorts([3])), (0x8833, .longs([81_920]))]))
+        #expect(speed.exposure.iso == 81_920)
+        let neither = try parse(Synthetic.sonyTIFF(iso: 65535))
+        #expect(neither.exposure.iso == 65535)
+    }
+
     @Test(arguments: [true, false])
     func sonyPlainTags(littleEndian: Bool) throws {
         let points: [(UInt16, UInt16)] = (0 ..< 15).map { (UInt16(300 + $0), UInt16(200 + $0)) }
