@@ -48,8 +48,8 @@ struct ExportView: View {
         .alert(confirmTitle, isPresented: $confirming) {
             if model.destination == .folder, let check = model.check, !check.differing.isEmpty {
                 let n = check.differing.count
-                Button("Replace \(n == 1 ? "it" : "those \(n)")") { model.start(.replace) }
                 Button("Skip \(n == 1 ? "it" : "those \(n)")") { model.start(.keep) }
+                Button("Replace \(n == 1 ? "it" : "those \(n)")", role: .destructive) { model.start(.replace) }
             } else {
                 Button("Export") { model.start(.replace) }
             }
@@ -198,7 +198,7 @@ struct ExportView: View {
                 .pickerStyle(.segmented)
                 .disabled(toPhotos)
                 .accessibilityIdentifier("export.kind")
-                Text(toPhotos ? "Photos gets the HIF/JPG, with its stars. RAW comes later." : "Plus their .xmp sidecars, always.")
+                Text(toPhotos ? "Photos gets the HIF/JPG, with its stars." : "Plus their .xmp sidecars, always.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
