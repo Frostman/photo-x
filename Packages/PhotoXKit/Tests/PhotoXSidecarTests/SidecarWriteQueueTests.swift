@@ -170,6 +170,69 @@ struct SidecarWriteQueueTests {
         #expect(try W.fields(fs) == SidecarFields(rating: "1", label: "Green"))
     }
 
+    /// Written this session, then changed in another app, then the folder
+    /// opened again: the fresh read is the baseline, not the queue's old
+    /// one, so the next change is written, not reported as a conflict.
+    @Test func reopeningAFolderTrustsTheFreshRead() async throws {
+        let fs = W.card()
+        let q = queue(fs)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(try W.fields(fs) == Self.five)
+        // Another app puts 4★ Green back.
+        fs.add(W.folder.appending(path: "DSC00001.xmp").path, data: W.oldSidecar)
+
+        await q.forgetSettled(in: W.folder, on: W.location().volume)
+        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await q.statuses.isEmpty, "no conflict")
+        #expect(try W.fields(fs) == SidecarFields(rating: "4", label: "Red"))
+    }
+
+    @Test func forgettingSettledKeepsPhotosWithWork() async throws {
+        let fs = W.card()
+        let gate = fs.hold(.rename)
+        let q = queue(fs)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await gate.reached()
+        await q.forgetSettled(in: W.folder, on: W.location().volume)
+        #expect(await q.statuses[W.location()] == .pending(intended: Self.five), "a write under way stays")
+        gate.release()
+        await q.idle()
+        #expect(try W.fields(fs) == Self.five)
+    }
+
+    @Test func forgettingSettledKeepsAFailedChange() async throws {
+        let fs = W.card()
+        fs.failNext(.create, code: EROFS)
+        let q = queue(fs)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        guard case .failed? = await q.statuses[W.location()] else { Issue.record("expected a failure"); return }
+        await q.forgetSettled(in: W.folder, on: W.location().volume)
+        guard case .failed? = await q.statuses[W.location()] else { Issue.record("the failed change must stay"); return }
+        #expect(await q.unconfirmed[W.location()] != nil)
+    }
+
+    /// Forgotten before the folder is read; a write that lands after that
+    /// is newer than the read, so its baseline is kept: a later change made
+    /// against the (older) read is written, not reported as a conflict.
+    @Test func aWriteSettlingAfterTheForgetIsKept() async throws {
+        let fs = W.card()
+        let gate = fs.hold(.rename)
+        let q = queue(fs)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await gate.reached()
+        await q.forgetSettled(in: W.folder, on: W.location().volume)
+        gate.release()
+        await q.idle()
+        // The folder's read saw 4★ Green (before the write landed).
+        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await q.statuses.isEmpty, "no conflict")
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+    }
+
     @Test func keepingTheDiskForgetsThePendingChange() async throws {
         let fs = W.card()
         let q = queue(fs)

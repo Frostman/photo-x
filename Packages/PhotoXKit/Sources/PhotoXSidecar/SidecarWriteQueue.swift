@@ -233,6 +233,21 @@ public actor SidecarWriteQueue {
         return left
     }
 
+    /// A folder is about to be opened and its sidecars read: forgets what
+    /// the queue remembers of photos there that are settled (nothing
+    /// pending, nothing blocked, no write running), so the fresh read wins
+    /// over a baseline from earlier in the session (another app may have
+    /// changed the sidecar since). Call it before the read: what settles
+    /// after it is newer than the read and is kept. Photos with work keep
+    /// their state.
+    public func forgetSettled(in folder: URL, on volume: VolumeIdentity) {
+        for (location, s) in photos where location.folder == folder && location.volume == volume
+            && s.pending.isEmpty && s.blocked == nil && !s.inFlight && s.leftoverAction == nil && s.mayHaveLanded == nil {
+            photos[location] = nil
+            order.removeAll { $0 == location }
+        }
+    }
+
     /// Re-emits, on the event stream, every photo the queue knows in
     /// `folder` on `volume`: settled ones as `.written` with what's on disk,
     /// the rest with their status and pending changes. One ordered channel
@@ -530,7 +545,8 @@ public actor SidecarWriteQueue {
                                  pending: state.pending, baseline: state.baseline))
     }
 
-    /// Drops a settled photo from the work order (its baseline stays known).
+    /// Drops a settled photo from the work order (its baseline stays known
+    /// until its folder is opened again: `forgetSettled`).
     private func forgetIfDone(_ location: SidecarLocation) {
         guard let s = photos[location], s.pending.isEmpty, s.blocked == nil, !s.inFlight, s.leftoverAction == nil else { return }
         order.removeAll { $0 == location }
