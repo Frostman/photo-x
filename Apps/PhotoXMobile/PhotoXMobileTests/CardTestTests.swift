@@ -204,6 +204,32 @@ struct CardTestModelTests {
         }
     }
 
+    /// A score that can't be saved stays visible after its shoot is closed,
+    /// and goes away once it's written.
+    @Test func anUnsavedScoreStaysVisibleAfterClosingTheShoot() async throws {
+        let f = try fixture()
+        defer { f.remove() }
+        let fs = PullableFileSystem()
+        let model = await f.model(writeFS: fs, gated: true)
+        await model.open(f.dir)
+        fs.pulled = true
+        guard case .shoot(let shoot) = model.screen else { Issue.record("no shoot"); return }
+        let id = shoot.index.photos[0].id
+        #expect(await model.score(.setRating(Rating(5)!), photo: id))
+        await waitUntil(seconds: 30) { model.photoNeedsAttention(id) }
+        #expect(model.unsavedElsewhere.isEmpty, "the open shoot shows its own banner")
+
+        model.close()
+        #expect(model.unsavedElsewhere == [.init(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: true)])
+        #expect(model.stuckElsewhere == 1)
+
+        // The card is back: Try again writes it and the banner goes.
+        fs.pulled = false
+        model.retryUnsaved()
+        await waitUntil(seconds: 30) { model.unsavedElsewhere.isEmpty }
+        #expect(try await ratings(f.dir)["DSC00001.xmp"] == "5")
+    }
+
     @Test func aPulledCardStopsTheTestAndRestoreFinishesOnceItIsBack() async throws {
         let f = try fixture()
         defer { f.remove() }

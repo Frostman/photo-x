@@ -276,7 +276,15 @@ final class AppModel {
         if url.startAccessingSecurityScopedResource() { accessed = url }
         let name = url.lastPathComponent
         let location = FolderLocation.of(url)
+        opening = url
         screen = .indexing(Indexing(folderName: name, location: location))
+        // What this session saved here before is about to be read fresh from
+        // disk. Forgotten before the read: a write that lands during
+        // indexing is newer than the read, so it stays and is announced.
+        if let early = try? writeFS.volumeIdentity(of: url) {
+            await queue.forgetSettled(in: url, on: early)
+            guard mine == generation else { return }
+        }
         let fs = fileSystem
         let start = ProcessInfo.processInfo.systemUptime
         let thermalStart = Benchmark.thermalState()
@@ -294,6 +302,7 @@ final class AppModel {
         let result = await task.value
         guard mine == generation else { return }
         running = nil
+        opening = nil
         switch result {
         case .success(let index):
             labs.recordOpen(url, location: location, photos: index.photos.count,
@@ -408,6 +417,7 @@ final class AppModel {
         export = nil
         stop()
         generation += 1
+        opening = nil
         lastViewed = nil
         viewer?.close()
         viewer = nil
@@ -621,7 +631,56 @@ final class AppModel {
         }
     }
 
+    /// Every photo whose change isn't on disk yet, in any folder: a shoot
+    /// closed with a write still going (or failed) stays visible here.
+    private(set) var unsettled: [SidecarLocation: SidecarWriteQueue.Status] = [:]
+
+    /// The folder being indexed (its own unsettled photos aren't "elsewhere").
+    private var opening: URL?
+
+    /// Unsaved changes in a folder other than the open shoot (or the one
+    /// being opened).
+    struct UnsavedFolder: Equatable {
+        var name: String
+        var count: Int
+        /// Any needs the user: failed, conflict or leftover.
+        var stuck: Bool
+        /// Any failed: "Try again" can help.
+        var failed: Bool
+    }
+
+    /// Unsaved changes elsewhere, one entry per folder on its volume (two
+    /// cards' `100MSDCF` stay apart).
+    var unsavedElsewhere: [UnsavedFolder] {
+        var open: (URL, VolumeIdentity?)?
+        if case .shoot(let shoot) = screen { open = (shoot.folder, shoot.volume) }
+        var byFolder: [SidecarLocation: UnsavedFolder] = [:]
+        for (location, status) in unsettled {
+            if let open, location.folder == open.0, location.volume == open.1 { continue }
+            if location.folder == opening { continue }
+            let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
+            var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false)
+            entry.count += 1
+            switch status {
+            case .pending, .written: break
+            case .failed: entry.stuck = true; entry.failed = true
+            default: entry.stuck = true
+            }
+            byFolder[key] = entry
+        }
+        return byFolder.values.sorted { ($0.name, $0.count) < ($1.name, $1.count) }
+    }
+
+    /// Photos elsewhere whose change needs the user (counted in the open
+    /// shoot's banner too).
+    var stuckElsewhere: Int { unsavedElsewhere.filter(\.stuck).reduce(0) { $0 + $1.count } }
+
     private func handle(_ event: SidecarWriteQueue.Event) {
+        if case .written = event.status {
+            unsettled[event.location] = nil
+        } else {
+            unsettled[event.location] = event.status
+        }
         guard case .shoot(var shoot) = screen, event.location.folder == shoot.folder,
               event.location.volume == shoot.volume else { return }
         Self.apply(event, to: &shoot)

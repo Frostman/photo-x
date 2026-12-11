@@ -54,6 +54,7 @@ struct StartView: View {
                     .padding(.top, 8)
                     .accessibilityIdentifier("start.message")
             }
+            UnsavedElsewhereBanner()
             Spacer()
             HStack(spacing: 12) {
                 Button("Labs", systemImage: "flask") { showingLabs = true }
@@ -152,6 +153,7 @@ struct IndexingView: View {
             Button("Cancel", role: .cancel) { model.cancel() }
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("indexing.cancel")
+            UnsavedElsewhereBanner()
             Spacer()
         }
         .padding()
@@ -163,4 +165,43 @@ struct IndexingView: View {
         if let rate = state.photosPerSecond { text += " · \(Int(rate.rounded())) photos/s" }
         return text
     }
+}
+
+/// Changes not on disk yet in folders that aren't open (a shoot closed
+/// while saving, or with a failed save): on the start and indexing screens,
+/// so they're seen before a card is taken out.
+struct UnsavedElsewhereBanner: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let folders = app.unsavedElsewhere
+        if !folders.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(folders.enumerated()), id: \.offset) { _, entry in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if entry.stuck {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(entry.stuck
+                             ? "\(Self.scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved. Keep the card in and open the folder again to see why."
+                             : "Saving \(Self.scores(entry.count)) in \(entry.name)…")
+                    }
+                }
+                if folders.contains(where: \.failed) {
+                    Button("Try again") { app.retryUnsaved() }
+                        .accessibilityIdentifier("banner.unsavedElsewhere.retry")
+                }
+            }
+            .font(.footnote)
+            .padding(12)
+            .frame(maxWidth: 420, alignment: .leading)
+            .background(.fill.tertiary, in: .rect(cornerRadius: 12))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("banner.unsavedElsewhere")
+        }
+    }
+
+    static func scores(_ n: Int) -> String { n == 1 ? "1 score" : "\(n) scores" }
 }

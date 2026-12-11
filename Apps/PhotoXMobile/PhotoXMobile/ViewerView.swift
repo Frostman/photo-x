@@ -1178,11 +1178,14 @@ struct UnsavedBanner: View {
     @State private var showing = false
 
     var body: some View {
-        if case .shoot(let shoot) = app.screen, shoot.problems > 0 {
+        // This shoot's problems, plus those left in folders closed earlier
+        // (another card may be about to be pulled).
+        if case .shoot(let shoot) = app.screen, shoot.problems + app.stuckElsewhere > 0 {
+            let n = shoot.problems + app.stuckElsewhere
             Button { showing = true } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                    Text(shoot.problems == 1 ? "1 photo’s score isn’t saved" : "\(shoot.problems) photos’ scores aren’t saved")
+                    Text(n == 1 ? "1 photo’s score isn’t saved" : "\(n) photos’ scores aren’t saved")
                     Image(systemName: "chevron.right").font(.caption2)
                 }
                 .font(.footnote)
@@ -1215,6 +1218,16 @@ struct UnsavedList: View {
                                 .font(.footnote)
                             Button("Discard them", role: .destructive) { app.discardStrayChanges() }
                         }
+                    }
+                    let elsewhere = app.unsavedElsewhere.filter(\.stuck)
+                    if !elsewhere.isEmpty {
+                        Section("Other folders") {
+                            ForEach(Array(elsewhere.enumerated()), id: \.offset) { _, entry in
+                                Text("\(UnsavedElsewhereBanner.scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved. Keep that card in; open its folder again to see why and choose what to do.")
+                                    .font(.footnote)
+                            }
+                        }
+                        .accessibilityIdentifier("unsaved.elsewhere")
                     }
                     if !shoot.waitingForUnreadable.isEmpty {
                         Section {
