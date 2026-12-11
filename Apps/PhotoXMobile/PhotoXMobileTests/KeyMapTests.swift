@@ -136,4 +136,12 @@ struct KeyMapTests {
         for c in ViewerCommand.all { #expect(ViewerCommand(id: c.id) == c) }
         #expect(ViewerCommand(id: "nope") == nil)
     }
+
+    /// A second key while the first is saving: ignored only when the first
+    /// moves on (it was typed ahead for the next photo).
+    @Test func aSecondKeyWaitsOnlyWhenTheFirstStaysOnThePhoto() {
+        #expect(ViewerView.movesOn(.setRating(Rating(3)!), nextPhotoAfterRating: true))
+        #expect(!ViewerView.movesOn(.setRating(Rating(3)!), nextPhotoAfterRating: false))
+        #expect(!ViewerView.movesOn(.setLabel(.green), nextPhotoAfterRating: true))
+    }
 }

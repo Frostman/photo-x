@@ -441,6 +441,10 @@ struct ViewerView: View {
     @State private var jumpText = ""
     /// The photo a score key is being saved for.
     @State private var scoringKey: String?
+    /// The action being saved for `scoringKey`, and a key pressed meanwhile
+    /// for that same photo (applied once the first is saved).
+    @State private var scoringAction: ScoreAction?
+    @State private var queuedKey: (id: String, action: ScoreAction)?
     @State private var panelHeight: CGFloat = 0
     @State private var viewSize: CGSize = .zero
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -513,17 +517,37 @@ struct ViewerView: View {
 
     /// A key's score: the photo on screen, then on to the next if "Next
     /// photo after rating" says so (only from the photo scored). A second
-    /// key while the first is still being saved is ignored rather than
-    /// scoring the same photo again: typed ahead, it was meant for the next.
+    /// key while the first is still being saved: if the first moves on, it
+    /// was typed ahead for the next photo and is ignored; if not (a label,
+    /// or the setting off), it's for this photo and follows once the first
+    /// is saved.
     private func score(_ action: ScoreAction) {
         let id = model.current.id
-        guard scoringKey != id else { return }
+        if scoringKey == id {
+            if let first = scoringAction, !Self.movesOn(first, nextPhotoAfterRating: app.nextPhotoAfterRating) {
+                queuedKey = (id, action)
+            }
+            return
+        }
         scoringKey = id
+        scoringAction = action
         Task {
             let done = await app.score(action, photo: id)
-            if scoringKey == id { scoringKey = nil }
+            if scoringKey == id {
+                scoringKey = nil
+                scoringAction = nil
+            }
             if done { scored(action, id) }
+            if let queued = queuedKey, queued.id == id {
+                queuedKey = nil
+                if model.current.id == id { score(queued.action) }
+            }
         }
+    }
+
+    /// Whether scoring with `action` goes on to the next photo.
+    nonisolated static func movesOn(_ action: ScoreAction, nextPhotoAfterRating: Bool) -> Bool {
+        action.movesToNextPhoto && nextPhotoAfterRating
     }
 
     private func scored(_ action: ScoreAction, _ id: String) {
