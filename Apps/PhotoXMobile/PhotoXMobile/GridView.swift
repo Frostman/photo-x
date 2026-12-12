@@ -344,16 +344,16 @@ struct BurstBar: View {
                 .padding(.trailing, -trail)
             if mark.frame == 1 {
                 Text("\(mark.count)")
-                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .font(.system(size: 11, weight: .bold).monospacedDigit())
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 4)
-                    .frame(minWidth: 14, minHeight: 11)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 18, minHeight: 15)
                     .background(Capsule().fill(Color.accentColor))
                     .padding(.leading, Self.inset)
             }
         }
         .shadow(color: .black.opacity(0.35), radius: 1)
-        .frame(height: 11, alignment: .top)
+        .frame(height: 15, alignment: .top)
         .contentShape(.rect.inset(by: -3))
         .onTapGesture { onTap?() }
         .allowsHitTesting(onTap != nil)
@@ -416,7 +416,7 @@ struct Tile: View {
                     // Below a burst's count, which hangs over this corner.
                     Text("RAW").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
                         .background(.black.opacity(0.6), in: .rect(cornerRadius: 3)).foregroundStyle(.white).padding(4)
-                        .padding(.top, burst?.frame == 1 ? 11 : 0)
+                        .padding(.top, burst?.frame == 1 ? 15 : 0)
                 }
             }
             .clipShape(.rect(cornerRadius: 4))
