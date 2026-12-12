@@ -76,6 +76,8 @@ final class ExportModel {
     private(set) var target: URL?
     private(set) var targetLocation: FolderLocation?
     private(set) var targetFree: Int64?
+    /// The target's path inside its card, share or this device (read with the folder).
+    private(set) var targetDetails: FolderDetails?
     /// What's in the target; nil while it's read (or before a target).
     private(set) var listing: Exporter.Listing?
     private(set) var scanning = false
@@ -220,6 +222,7 @@ final class ExportModel {
         if url.startAccessingSecurityScopedResource() { accessed = url }
         target = url
         targetLocation = FolderLocation.of(url)
+        targetDetails = nil
         rescan()
     }
 
@@ -227,6 +230,12 @@ final class ExportModel {
         guard let target else { return }
         generation += 1
         let mine = generation
+        // Where it is: read only, so even a target refused below shows it,
+        // read beside the listing rather than before it.
+        Task {
+            let details = await FolderDetailsReader.read(target, lane: .target)
+            if mine == generation { targetDetails = details }
+        }
         listing = nil
         check = nil
         targetProblem = nil

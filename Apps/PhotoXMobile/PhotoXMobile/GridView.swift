@@ -26,6 +26,7 @@ struct GridView: View {
     /// The photo a finished pinch keeps at the top once tiles settle.
     @State private var pinchAnchor: String?
     @State private var showingSettings = false
+    @State private var showingFolderInfo = false
     /// The filter bar's date list (here, so it survives header relayouts).
     @State private var showingDays = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -129,6 +130,7 @@ struct GridView: View {
                 .scrollIndicators(.visible)
                 .modifier(ScoringErrorAlert())
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
+                .sheet(isPresented: $showingFolderInfo) { FolderInfoView(shoot: shoot).appTextSize() }
                 .fullScreenCover(isPresented: Binding { model.export != nil } set: { if !$0 { model.closeExport() } }) {
                     if let export = model.export { ExportView(model: export).appTextSize() }
                 }
@@ -170,7 +172,7 @@ struct GridView: View {
     }
 
     @ViewBuilder private var header: some View {
-        let chip = LocationChip(folderName: shoot.folderName, location: shoot.location)
+        let chip = LocationChip(folderName: shoot.folderName, location: shoot.location) { showingFolderInfo = true }
         let burstButton = Group {
             if !shoot.bursts.isEmpty {
                 // The Mac's burst button: one tile per burst, or every frame.

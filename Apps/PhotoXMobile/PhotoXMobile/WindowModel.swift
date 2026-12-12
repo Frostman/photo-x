@@ -599,13 +599,21 @@ final class WindowModel {
 
     // MARK: Scoring
 
+    /// Why nothing can be saved in `shoot`'s folder, or nil (the same
+    /// checks the write path makes).
+    func savingBlocked(_ shoot: Shoot) -> String? {
+        if let scoringUnavailable { return scoringUnavailable }
+        if readOnlyFolders.contains(shoot.folder.standardizedFileURL.path) { return "This folder is read-only." }
+        if shoot.volume == nil { return "This location can’t be written to." }
+        return nil
+    }
+
     /// Why `id` can't be scored now, or nil.
     /// `forCardTest`: the card test's own change, which may change its photos.
     func scoringBlocked(_ id: String, forCardTest: Bool = false) -> String? {
-        if let scoringUnavailable { return scoringUnavailable }
-        guard case .shoot(let shoot) = screen else { return "No shoot open." }
-        guard !readOnlyFolders.contains(shoot.folder.standardizedFileURL.path) else { return "This folder is read-only." }
-        guard shoot.volume != nil else { return "This location can’t be written to." }
+        guard case .shoot(let shoot) = screen else { return scoringUnavailable ?? "No shoot open." }
+        // The folder-wide checks, shared with the folder info's Ratings row.
+        if let reason = savingBlocked(shoot) { return reason }
         guard let photo = shoot.photo(id) else { return "Unknown photo." }
         if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
         if !forCardTest, let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),

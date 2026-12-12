@@ -18,6 +18,8 @@ struct ExportView: View {
     @State private var unsavedOpen = false
     @State private var targetOpen = false
     @State private var photosOpen = false
+    /// The open folder's path inside its card, share or this device.
+    @State private var source: FolderDetails?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,6 +60,10 @@ struct ExportView: View {
             Text(confirmMessage)
         }
         .interactiveDismissDisabled(model.isRunning)
+        .task {
+            let folder = model.folder
+            source = await FolderDetailsReader.read(folder)
+        }
         #if DEBUG
         .task { TestLaunch.applyExportTarget(to: model) }
         // A full-screen cover hides the app's own snapshot element.
@@ -89,17 +95,34 @@ struct ExportView: View {
         let sections = Group {
             if widthClass == .regular {
                 HStack(alignment: .top, spacing: 20) {
-                    what.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 18) { what; from }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 18) { files; destination }
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 18) { what; files; destination }
+                VStack(alignment: .leading, spacing: 18) { what; from; files; destination }
             }
         }
         sections
             .disabled(locked)
             .opacity(locked ? 0.45 : 1)
+    }
+
+    // MARK: From
+
+    /// The open folder's card, short: its path and, for a share, the server.
+    private var from: some View {
+        Section("From") {
+            FolderCard(name: model.folder.lastPathComponent, kind: source?.kind ?? openKind,
+                       details: source, short: true, id: "export.source")
+        }
+    }
+
+    /// The open shoot's kind, known since it opened (no volume read here).
+    private var openKind: FolderLocation.Kind {
+        if case .shoot(let shoot) = app.screen { return shoot.location.kind }
+        return .onDevice
     }
 
     // MARK: What
@@ -324,23 +347,11 @@ struct ExportView: View {
             .font(.caption).foregroundStyle(.secondary)
     }
 
+    /// The target's folder card: path, server, space and format, each on
+    /// its own row; Change on the right.
     private func targetRow(_ target: URL) -> some View {
-        let kind = model.targetLocation?.kind ?? .onDevice
-        var detail = LocationChip.label(kind).prefix(1).uppercased() + LocationChip.label(kind).dropFirst()
-        if model.scanning {
-            detail = "Reading the folder…"
-        } else if let free = model.targetFree {
-            detail += " · \(ExportModel.size(free)) free"
-        }
-        return HStack(spacing: 10) {
-            Image(systemName: LocationChip.symbol(kind))
-                .frame(width: 32, height: 32)
-                .background(.fill.secondary, in: .rect(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(target.lastPathComponent).fontWeight(.semibold).lineLimit(1)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 8)
+        FolderCard(name: target.lastPathComponent, kind: model.targetDetails?.kind ?? model.targetLocation?.kind ?? .onDevice,
+                   details: model.targetDetails, status: model.scanning ? "Reading the folder…" : nil, id: "export.target") {
             if model.scanning {
                 ProgressView()
             } else {
@@ -348,11 +359,7 @@ struct ExportView: View {
                     .accessibilityIdentifier("export.change")
             }
         }
-        .padding(10)
-        .background(.fill.tertiary, in: .rect(cornerRadius: 14))
         .overlay { if model.sameFolder { RoundedRectangle(cornerRadius: 14).stroke(.red, lineWidth: 1.5) } }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("export.target")
     }
 
     @ViewBuilder private func targetSummary(_ check: TargetCheck, leftovers: Int) -> some View {

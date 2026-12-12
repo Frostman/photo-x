@@ -94,9 +94,32 @@ struct StartView: View {
 struct LocationChip: View {
     var folderName: String
     var location: FolderLocation
+    /// In the grid: a tap shows where the folder is and what's in it.
+    var onTap: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        if let onTap {
+            // A real button: pressed state, keyboard focus, the iPad pointer's hover.
+            Button(action: onTap) {
+                chip.glassEffect(.regular.interactive())
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .hoverEffect()
+            .accessibilityLabel("\(folderName), \(Self.label(location.kind))")
+            .accessibilityHint("Shows where the folder is and what's in it")
+            .accessibilityIdentifier("location.chip")
+        } else {
+            chip.glassEffect()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(folderName), \(Self.label(location.kind))")
+                .accessibilityIdentifier("location.chip")
+        }
+    }
+
+    private var chip: some View {
         HStack(spacing: 6) {
             Image(systemName: Self.symbol(location.kind))
             // One line beside the header's buttons (a long name shortens in
@@ -108,10 +131,6 @@ struct LocationChip: View {
         .font(.subheadline)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .glassEffect()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(folderName), \(Self.label(location.kind))")
-        .accessibilityIdentifier("location.chip")
     }
 
     static func symbol(_ kind: FolderLocation.Kind) -> String {
