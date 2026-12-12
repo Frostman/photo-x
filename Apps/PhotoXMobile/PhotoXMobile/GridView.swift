@@ -306,8 +306,8 @@ struct ShootStats: View {
 }
 
 /// A burst's bar, over the top edge of its frames (owner, 2026-12-11: in the
-/// gap it could belong to the row above or below), with a dark edge so it
-/// shows on bright skies too: it runs
+/// gap it could belong to the row above or below), in the system accent
+/// blue as on the Mac's filmstrip, with a faint dark edge: it runs
 /// on under neighbouring frames of the same burst, rounded only at the
 /// burst's first and last shown frame, and pulled in there so two bursts in
 /// a row don't touch. The burst's first frame carries the frame count.
@@ -338,21 +338,21 @@ struct BurstBar: View {
         // On the photos' top pixels; the count hangs from the bar over the
         // first frame's top-left corner.
         ZStack(alignment: .topLeading) {
-            shape.fill(Color(white: 0.92))
+            shape.fill(Color.accentColor)
                 .frame(height: Self.height)
                 .padding(.leading, -lead)
                 .padding(.trailing, -trail)
             if mark.frame == 1 {
                 Text("\(mark.count)")
                     .font(.system(size: 9, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.black)
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 4)
                     .frame(minWidth: 14, minHeight: 11)
-                    .background(Capsule().fill(Color(white: 0.92)))
+                    .background(Capsule().fill(Color.accentColor))
                     .padding(.leading, Self.inset)
             }
         }
-        .shadow(color: .black.opacity(0.55), radius: 1)
+        .shadow(color: .black.opacity(0.35), radius: 1)
         .frame(height: 11, alignment: .top)
         .contentShape(.rect.inset(by: -3))
         .onTapGesture { onTap?() }
