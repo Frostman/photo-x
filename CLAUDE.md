@@ -96,6 +96,9 @@ If a design needs to break one of these, raise it with the user before building 
   - The bar is 4 pt with 2 pt caps, drawn as an `.overlay(alignment: .top)` on the outer
     container.
   - It bleeds 3 pt past each edge so it spans the 6 pt spacing between thumbnails.
+  - Exception: on the mobile grid, the burst bar is drawn over the top 4 pt of its photos
+    (system accent blue), so it clearly belongs to them, with the frame count at each
+    burst's start.
 
 ## Logging
 
