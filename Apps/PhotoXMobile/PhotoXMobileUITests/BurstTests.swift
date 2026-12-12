@@ -27,7 +27,7 @@ final class BurstTests: XCTestCase {
         let app = launch()
         let stats = app.descendants(matching: .any)["shoot.stats"]
         XCTAssertTrue(stats.waitForExistence(timeout: 20), "shoot never opened")
-        XCTAssertTrue(stats.label.contains("6 bursts"), stats.label)
+        XCTAssertFalse(stats.label.contains("burst"), "the summary doesn't count bursts: \(stats.label)")
         XCTAssertTrue(app.descendants(matching: .any)["grid.tile.DSC00002"].label.contains("burst frame 1 of 4"))
         XCTAssertTrue(app.descendants(matching: .any)["grid.tile.DSC00010"].label.contains("burst frame 1 of 2"),
                       "the second of two bursts in a row starts its own count")
@@ -148,7 +148,8 @@ final class BurstTests: XCTestCase {
         app.launch()
         let stats = app.descendants(matching: .any)["shoot.stats"]
         XCTAssertTrue(stats.waitForExistence(timeout: 60), "shoot never opened")
-        XCTAssertTrue(stats.label.contains("13 bursts"), stats.label)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'burst frame 1 of'")).firstMatch
+            .waitForExistence(timeout: 10), "the sample's bursts are marked")
         // Let the thumbnails come in before the picture.
         _ = XCTWaiter.wait(for: [XCTestExpectation(description: "thumbnails")], timeout: 3)
         shot(app, "bursts-sample")

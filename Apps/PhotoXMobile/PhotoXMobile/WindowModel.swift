@@ -49,8 +49,6 @@ final class WindowModel {
         /// How each shown burst frame sits among the shown photos, by
         /// position (the grid's bar and count).
         private(set) var burstMarks: [Int: BurstMark] = [:]
-        /// Bursts with a shown frame.
-        var shownBursts: Int { burstMarks.values.count { $0.frame == 1 } }
         /// Write status of photos with unsaved changes.
         var statuses: [String: SidecarWriteQueue.Status] = [:]
         /// Each unsettled photo's changes not yet on disk.

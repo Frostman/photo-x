@@ -208,15 +208,14 @@ struct GridView: View {
         let close = HStack(spacing: 8) { viewButtons; shootButtons }
         // Counted once per render; the layouts below may try several.
         let counts = shoot.stats
-        let bursts = shoot.bursts.isEmpty ? nil : shoot.shownBursts
         // The shown count goes under the stats when a row is too narrow.
         let stats = ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                ShootStats(photos: shoot.index.photos.count, stats: counts, bursts: bursts)
+                ShootStats(photos: shoot.index.photos.count, stats: counts)
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
             VStack(alignment: .leading, spacing: 4) {
-                ShootStats(photos: shoot.index.photos.count, stats: counts, bursts: bursts)
+                ShootStats(photos: shoot.index.photos.count, stats: counts)
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
         }
@@ -272,8 +271,6 @@ struct NothingMatches: View {
 struct ShootStats: View {
     var photos: Int
     var stats: WindowModel.Shoot.Stats
-    /// Bursts with a shown frame; nil when the shoot has none.
-    var bursts: Int? = nil
 
     var body: some View {
         let c = stats
@@ -282,7 +279,6 @@ struct ShootStats: View {
             Label(c.rated.formatted(), systemImage: "star.fill").labelStyle(StatLabel(tint: .yellow))
             Label(c.rejected.formatted(), systemImage: "xmark").labelStyle(StatLabel(tint: .red))
             Label(c.unrated.formatted(), systemImage: "circle").labelStyle(StatLabel(tint: .secondary))
-            if let bursts { Text("· \(bursts.formatted()) burst\(bursts == 1 ? "" : "s")").foregroundStyle(.secondary) }
         }
         // One line, or two when even that doesn't fit (large text).
         ViewThatFits(in: .horizontal) {
@@ -292,8 +288,7 @@ struct ShootStats: View {
         .lineLimit(1)
         .font(.footnote.monospacedDigit())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(photos == 1 ? "1 photo" : "\(photos) photos"), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated"
-                            + (bursts.map { ", \($0) burst\($0 == 1 ? "" : "s")" } ?? ""))
+        .accessibilityLabel("\(photos == 1 ? "1 photo" : "\(photos) photos"), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated")
         .accessibilityIdentifier("shoot.stats")
     }
 
