@@ -43,8 +43,27 @@ struct SettingsTests {
         settings.ratingButtons = [.star]
         settings.textSize = .xxLarge
         settings.gRejectsAll = true
+        settings.showFilmstrip = false
+        settings.filmstripAbove = true
+        settings.filmstripBursts = false
+        settings.filmstripMarks = false
         let saved = Set(defaults.persistentDomain(forName: name)?.keys.map { $0 } ?? [])
         #expect(saved == Set(AppSettings.keys))
+    }
+
+    @Test func filmstripSettingsDefaultsAndSaving() {
+        let (defaults, name) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.showFilmstrip, "on by default")
+        #expect(!settings.filmstripAbove, "between the buttons by default")
+        #expect(settings.filmstripBursts && settings.filmstripMarks)
+        settings.showFilmstrip = false
+        settings.filmstripAbove = true
+        settings.filmstripBursts = false
+        settings.filmstripMarks = false
+        let again = AppSettings(defaults: defaults)
+        #expect(!again.showFilmstrip && again.filmstripAbove && !again.filmstripBursts && !again.filmstripMarks)
     }
 
     @Test func textSizeChoiceIsSavedAndSystemClearsIt() {

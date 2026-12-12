@@ -37,6 +37,7 @@ struct TestSnapshot: Codable, Equatable {
     /// Viewer settings the details panel's quick toggles change.
     var showAFOverlay: Bool?
     var showExposurePill: Bool?
+    var showFilmstrip: Bool?
     var detailsOpen: Bool?
     /// The last key press the viewer's key responder saw.
     var lastPress: String?
@@ -184,6 +185,7 @@ struct TestSnapshot: Codable, Equatable {
                 viewerAFPoints = af?.points.count ?? 0
                 viewerAFFrame = af?.focusFrame != nil
                 showAFOverlay = model.settings.showAFOverlay
+                showFilmstrip = model.settings.showFilmstrip
                 showExposurePill = model.settings.showExposurePill
                 detailsOpen = model.detailsOpen
                 lastPress = KeyResponderView.lastPress

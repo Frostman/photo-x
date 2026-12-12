@@ -483,6 +483,17 @@ struct ViewerView: View {
     @State private var queuedKey: (id: String, action: ScoreAction)?
     @State private var panelHeight: CGFloat = 0
     @State private var viewSize: CGSize = .zero
+    /// The photo area's width and the bottom row's pieces, measured: the
+    /// filmstrip goes between the buttons and the score pill when it fits.
+    @State private var areaWidth: CGFloat = 0
+    @State private var bottomRow: CGSize = .zero
+    @State private var buttonsHeight: CGFloat = 0
+    @State private var scoreSize: CGSize = .zero
+    /// The widest the bottom row and score pill have been at this width:
+    /// the strip's place and padding come from these, so a wider position
+    /// pill (a burst, more digits) or score pill doesn't move it per photo.
+    @State private var rowWidest: CGFloat = 0
+    @State private var scoreWidest: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Details dock under the photo, as in Photos; a phone held sideways is
@@ -618,7 +629,7 @@ struct ViewerView: View {
     /// The keyboard and the menu bar's viewer items.
     private var keys: some View {
         let presented = showingSettings || showingHelp || jumping || sharing || app.lastError != nil
-        return ViewerKeys(token: "\(model.current.id) \(presented) \(app.detailsOpen)",
+        return ViewerKeys(token: "\(model.current.id) \(presented) \(app.detailsOpen) \(app.settings.showFilmstrip)",
                           perform: perform, isEnabled: isEnabled, isOn: isOn, onMake: { app.viewerKeys = $0 })
             .accessibilityHidden(true)
     }
@@ -642,6 +653,7 @@ struct ViewerView: View {
         case .grid: app.closeViewer(at: model.current.id)
         case .toggleDetails: setDetails(!app.detailsOpen)
         case .toggleAFOverlay: app.settings.showAFOverlay.toggle()
+        case .toggleFilmstrip: app.settings.showFilmstrip.toggle()
         case .toggleZoom: model.toggleZoom()
         case .help: showingHelp = true
         }
@@ -666,6 +678,7 @@ struct ViewerView: View {
         switch command {
         case .toggleDetails: app.detailsOpen
         case .toggleAFOverlay: app.settings.showAFOverlay
+        case .toggleFilmstrip: app.settings.showFilmstrip
         default: nil
         }
     }
@@ -691,9 +704,27 @@ struct ViewerView: View {
                     .accessibilityIdentifier("viewer.image")
             } else if let problem = model.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.white).padding()
+            } else if let thumbnail = app.thumbnails.image(for: model.current) {
+                // Its thumbnail until the photo is read (scrubbing passes
+                // most photos before then).
+                Image(uiImage: thumbnail).resizable().scaledToFit()
+                    .ignoresSafeArea()
+                    .overlay { ProgressView().tint(.white) }
+                    .accessibilityHidden(true)
+                    .accessibilityIdentifier("viewer.thumbnail")
             } else {
                 ProgressView().tint(.white)
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+            areaWidth = $0
+            // A new width (rotation, a resized window): measure afresh.
+            rowWidest = bottomRow.width
+            scoreWidest = scoreSize.width
+        }
+        .onChange(of: typeSize) {
+            rowWidest = bottomRow.width
+            scoreWidest = scoreSize.width
         }
         .overlay(alignment: .top) {
             // Info top left, exposure top right; stacked when large text
@@ -720,7 +751,7 @@ struct ViewerView: View {
                     .font(.footnote)
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .glassEffect()
-                    .padding(.bottom, 84)
+                    .padding(.bottom, stripPlace == .above ? max(84, 12 + bottomRow.height + 8 + Filmstrip.height + 12) : 84)
                     .transition(.opacity)
                     .accessibilityIdentifier("viewer.rejectedNote")
             }
@@ -745,21 +776,28 @@ struct ViewerView: View {
                 ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
                             isCurrent: { [model] id in model.current.id == id })
             }
+            let measuredButtons = buttons.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
             Group {
                 if stacked {
                     VStack(alignment: app.settings.leftHanded ? .trailing : .leading, spacing: 10) {
                         positionPill
-                        buttons
+                        measuredButtons
                     }
                 } else {
                     HStack(spacing: 10) {
                         positionPill
-                        buttons
+                        measuredButtons
                     }
                 }
             }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                bottomRow = $0
+                rowWidest = max(rowWidest, $0.width)
+            }
             .padding(12)
         }
+        .overlay(alignment: .bottom) { filmstrip }
+        .animation(.snappy(duration: 0.25), value: stripPlace)
         .overlay(alignment: app.settings.leftHanded ? .bottomLeading : .bottomTrailing) {
             VStack(alignment: app.settings.leftHanded ? .leading : .trailing, spacing: 10) {
                 if let reason = app.scoringBlocked(model.current.id) {
@@ -771,9 +809,56 @@ struct ViewerView: View {
                         .accessibilityIdentifier("rating.blockedReason")
                 }
                 RatingButtons(photoID: model.current.id, rejectRest: rejectRest) { action, id in scored(action, id) }
+                if stripPlace == .above {
+                    // The filmstrip's row runs under the rating buttons.
+                    Color.clear.frame(width: 1, height: max(0, bottomRow.height + Filmstrip.height + 6 - scoreSize.height))
+                }
                 ScorePill(photoID: model.current.id)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                        scoreSize = $0
+                        scoreWidest = max(scoreWidest, $0.width)
+                    }
             }
             .padding(12)
+        }
+    }
+
+    enum StripPlace { case off, between, above }
+
+    /// Where the filmstrip goes: between the bottom row's buttons and the
+    /// score pill when there's room for a useful strip, else (or when
+    /// Settings says so) in its own row above them.
+    private var stripPlace: StripPlace {
+        // Hidden until the row is measured, so it doesn't start in the wrong place.
+        guard app.settings.showFilmstrip, areaWidth > 0, rowWidest > 0 else { return .off }
+        return Self.stripPlace(above: app.settings.filmstripAbove, width: areaWidth, row: rowWidest, score: scoreWidest)
+    }
+
+    /// The narrowest strip that goes between the buttons: about 6 tiles.
+    nonisolated static let minStripBetween: CGFloat = 160
+
+    /// The room either side of a strip between the buttons: the same both
+    /// ways, so the photo on screen sits in the middle of the screen; at
+    /// least a rating button's width on the score side (the buttons are
+    /// above the pill).
+    nonisolated static func stripSide(row: CGFloat, score: CGFloat) -> CGFloat {
+        12 + max(row, score, 50) + 8
+    }
+
+    nonisolated static func stripPlace(above: Bool, width: CGFloat, row: CGFloat, score: CGFloat) -> StripPlace {
+        if above { return .above }
+        return width - 2 * stripSide(row: row, score: score) >= minStripBetween ? .between : .above
+    }
+
+    @ViewBuilder private var filmstrip: some View {
+        let place = stripPlace
+        if place != .off {
+            let side = place == .above ? 12 : Self.stripSide(row: rowWidest, score: scoreWidest)
+            Filmstrip(model: model)
+                .padding(.horizontal, side)
+                // Between: level with the buttons. Above: over the whole row.
+                .padding(.bottom, place == .above ? 12 + bottomRow.height + 8 : 12 + max(0, (buttonsHeight - Filmstrip.height) / 2))
+                .transition(.opacity)
         }
     }
 

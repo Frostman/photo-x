@@ -24,6 +24,15 @@ final class AppSettings {
     /// G rejects every other frame of the burst, not just the unrated ones
     /// (stars protect a frame by default; a colour label alone doesn't).
     var gRejectsAll: Bool { didSet { defaults.set(gRejectsAll, forKey: "gRejectsAll") } }
+    /// The viewer's filmstrip (on by default, as in Photos and on the Mac).
+    var showFilmstrip: Bool { didSet { defaults.set(showFilmstrip, forKey: "showFilmstrip") } }
+    /// The filmstrip in its own full-width row above the bottom buttons
+    /// instead of between them (off by default).
+    var filmstripAbove: Bool { didSet { defaults.set(filmstripAbove, forKey: "filmstripAbove") } }
+    /// Bursts on the filmstrip, drawn as in the grid.
+    var filmstripBursts: Bool { didSet { defaults.set(filmstripBursts, forKey: "filmstripBursts") } }
+    /// Stars, labels and dimmed rejects on the filmstrip.
+    var filmstripMarks: Bool { didSet { defaults.set(filmstripMarks, forKey: "filmstripMarks") } }
     /// The viewer's rating buttons, top to bottom; the ones left out are hidden.
     var ratingButtons: [RatingButton] {
         didSet { defaults.set(RatingButton.stored(ratingButtons), forKey: "ratingButtons") }
@@ -40,7 +49,14 @@ final class AppSettings {
 
     /// Every key the settings are saved under.
     static let keys = ["leftHanded", "showExposurePill", "showAFOverlay", "nextPhotoAfterRating", "defaultRating",
-                       "defaultLabel", "switchToRAWAbove100", "hundredPercentPerPoint", "ratingButtons", "textSize", "gRejectsAll"]
+                       "defaultLabel", "switchToRAWAbove100", "hundredPercentPerPoint", "ratingButtons", "textSize", "gRejectsAll",
+                       "showFilmstrip", "filmstripAbove", "filmstripBursts", "filmstripMarks"]
+
+    /// A saved switch, or `fallback` when there's none. Read with `bool`,
+    /// which also takes a launch argument's "NO" (a test's), unlike `as? Bool`.
+    private static func bool(_ defaults: UserDefaults, _ key: String, else fallback: Bool) -> Bool {
+        defaults.object(forKey: key) == nil ? fallback : defaults.bool(forKey: key)
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -53,6 +69,10 @@ final class AppSettings {
         switchToRAWAbove100 = defaults.bool(forKey: "switchToRAWAbove100")
         hundredPercentPerPoint = defaults.bool(forKey: "hundredPercentPerPoint")
         gRejectsAll = defaults.bool(forKey: "gRejectsAll")
+        showFilmstrip = Self.bool(defaults, "showFilmstrip", else: true)
+        filmstripAbove = defaults.bool(forKey: "filmstripAbove")
+        filmstripBursts = Self.bool(defaults, "filmstripBursts", else: true)
+        filmstripMarks = Self.bool(defaults, "filmstripMarks", else: true)
         ratingButtons = defaults.string(forKey: "ratingButtons").map(RatingButton.parse) ?? RatingButton.standard
         textSize = defaults.string(forKey: "textSize").flatMap(TextSize.size(named:))
     }
@@ -209,6 +229,19 @@ struct SettingsView: View {
                     Text("Bursts")
                 } footer: {
                     Text("G, or holding Reject on a burst frame, keeps the photo on screen and rejects the burst's other shown frames. Stars protect a frame unless All is chosen; a colour label alone doesn't.")
+                }
+                Section {
+                    Toggle("Show filmstrip", isOn: $settings.showFilmstrip).accessibilityIdentifier("settings.filmstrip")
+                    Group {
+                        Toggle("Above the buttons", isOn: $settings.filmstripAbove).accessibilityIdentifier("settings.filmstripAbove")
+                        Toggle("Bursts", isOn: $settings.filmstripBursts).accessibilityIdentifier("settings.filmstripBursts")
+                        Toggle("Marks", isOn: $settings.filmstripMarks).accessibilityIdentifier("settings.filmstripMarks")
+                    }
+                    .disabled(!settings.showFilmstrip)
+                } header: {
+                    Text("Filmstrip")
+                } footer: {
+                    Text("Thumbnails along the bottom of the viewer: tap one to go there, drag to scrub. Above the buttons gives it its own full-width row. Bursts shows the bar and count as in the grid; Marks shows stars, labels and rejects.")
                 }
                 Section {
                     NavigationLink {
@@ -467,6 +500,7 @@ struct DetailsPanel: View {
             if let raw { rawButton(raw) }
             quickToggle("AF overlay", "viewfinder", isOn: $settings.showAFOverlay, id: "details.afToggle")
             quickToggle("Exposure pill", "camera.aperture", isOn: $settings.showExposurePill, id: "details.exposureToggle")
+            quickToggle("Filmstrip", "rectangle.split.3x1", isOn: $settings.showFilmstrip, id: "details.filmstripToggle")
             Button("Settings", systemImage: "gearshape") { openSettings() }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)

@@ -19,6 +19,7 @@ enum ViewerCommand: Equatable {
     case grid
     case toggleDetails
     case toggleAFOverlay
+    case toggleFilmstrip
     case toggleZoom
     case help
 
@@ -39,7 +40,7 @@ enum ViewerCommand: Equatable {
     static let all: [ViewerCommand] = ratingCommands + labelCommands
         + [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .burst(1), .burst(-1),
            .nextUnrated, .previousUnrated, .jump, .grid]
-        + [.toggleDetails, .toggleAFOverlay, .toggleZoom, .help]
+        + [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .help]
 
     /// Stable name, carried by the menu-bar item.
     var id: String {
@@ -60,6 +61,7 @@ enum ViewerCommand: Equatable {
         case .grid: "grid"
         case .toggleDetails: "details"
         case .toggleAFOverlay: "afOverlay"
+        case .toggleFilmstrip: "filmstrip"
         case .toggleZoom: "zoom"
         case .help: "help"
         }
@@ -90,6 +92,7 @@ enum ViewerCommand: Equatable {
         case .grid: "Back to Grid"
         case .toggleDetails: "Details"
         case .toggleAFOverlay: "AF Overlay"
+        case .toggleFilmstrip: "Filmstrip"
         case .toggleZoom: "Fit / 100%"
         case .help: "Keyboard Shortcuts"
         }
@@ -116,6 +119,7 @@ enum ViewerCommand: Equatable {
         case .grid: "Esc"
         case .toggleDetails: "I"
         case .toggleAFOverlay: "A"
+        case .toggleFilmstrip: "T"
         case .toggleZoom: "Space"
         case .help: "?"
         }
@@ -167,7 +171,7 @@ struct KeyPress: Equatable {
 /// Latin letter (a Russian layout's R key types "к").
 enum KeyMap {
     enum HID {
-        static let a = 0x04, g = 0x0A, i = 0x0C, j = 0x0D, r = 0x15
+        static let a = 0x04, g = 0x0A, i = 0x0C, j = 0x0D, r = 0x15, t = 0x17
         /// 1…9 are 0x1E…0x26; 0 is 0x27.
         static let one = 0x1E, zero = 0x27
         static let escape = 0x29, space = 0x2C
@@ -208,6 +212,7 @@ enum KeyMap {
         case "g": return .rejectRest
         case "i": return .toggleDetails
         case "a": return .toggleAFOverlay
+        case "t": return .toggleFilmstrip
         case "j": return .jump
         case "[" where m == []: return .previousUnrated
         case "]" where m == []: return .nextUnrated
@@ -233,7 +238,7 @@ enum KeyMap {
     private static func character(_ key: KeyPress) -> String? {
         let typed = key.base.lowercased()
         if typed.count == 1, typed.unicodeScalars.allSatisfy(\.isASCII) { return typed }
-        return [HID.r: "r", HID.g: "g", HID.i: "i", HID.a: "a", HID.j: "j",
+        return [HID.r: "r", HID.g: "g", HID.i: "i", HID.a: "a", HID.t: "t", HID.j: "j",
                 HID.openBracket: "[", HID.closeBracket: "]"][key.code]
     }
 }
@@ -295,6 +300,7 @@ enum ViewerKeyCommands {
         case .grid: (UIKeyCommand.inputEscape, [])
         case .toggleDetails: ("i", [])
         case .toggleAFOverlay: ("a", [])
+        case .toggleFilmstrip: ("t", [])
         case .toggleZoom: (" ", [])
         // "?" is ⇧/ on some layouts and its own key on others: KeyMap.
         case .help: nil
