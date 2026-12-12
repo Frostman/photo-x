@@ -24,16 +24,16 @@ public struct FolderLocation: Sendable, Equatable {
     /// Classifies the folder's volume (card, SSD, network share), as measured
     /// on device with cards, SSDs and Files-app SMB shares.
     public static func of(_ folder: URL) -> FolderLocation {
-        let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeIsRemovableKey, .volumeIsInternalKey, .volumeNameKey]
         let values = try? URL(fileURLWithPath: folder.path, isDirectory: true).resourceValues(forKeys: keys)
-        let kind: Kind
-        if values?.volumeIsLocal == false {
-            kind = .networkShare
-        } else if values?.volumeIsRemovable == true || values?.volumeIsInternal == false {
-            kind = .card
-        } else {
-            kind = .onDevice
-        }
-        return FolderLocation(kind: kind, volumeName: values?.volumeName)
+        return FolderLocation(kind: kind(values), volumeName: values?.volumeName)
+    }
+
+    /// What `kind` reads.
+    static let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeIsRemovableKey, .volumeIsInternalKey, .volumeNameKey]
+
+    static func kind(_ values: URLResourceValues?) -> Kind {
+        if values?.volumeIsLocal == false { return .networkShare }
+        if values?.volumeIsRemovable == true || values?.volumeIsInternal == false { return .card }
+        return .onDevice
     }
 }
