@@ -314,6 +314,11 @@ struct BurstBar: View {
     var expanded = true
     /// While bursts are collapsed: opens or closes this burst in place.
     var onTap: (() -> Void)? = nil
+    /// How far the bar runs past the tile's edges toward a neighbouring
+    /// frame (half the gap to it); nil: the grid's column spacing.
+    var bleed: (leading: CGFloat, trailing: CGFloat)? = nil
+    /// The viewer's filmstrip: a thinner bar and a smaller count.
+    var small = false
 
     static let height: CGFloat = 4
     /// Half the column spacing: bars of neighbouring frames meet.
@@ -323,9 +328,11 @@ struct BurstBar: View {
     var body: some View {
         // Where a burst wraps to the next row, the bar runs off the row's end
         // and starts again flush, without a rounded end.
-        let lead = mark.joinsPrevious ? Self.bleed : -Self.inset
-        let trail = mark.joinsNext ? Self.bleed : -Self.inset
-        let round = Self.height / 2
+        let height = small ? 3 : Self.height
+        let chip: CGFloat = small ? 8 : 11
+        let lead = mark.joinsPrevious ? bleed?.leading ?? Self.bleed : -Self.inset
+        let trail = mark.joinsNext ? bleed?.trailing ?? Self.bleed : -Self.inset
+        let round = height / 2
         let shape = UnevenRoundedRectangle(topLeadingRadius: mark.joinsPrevious ? 0 : round,
                                            bottomLeadingRadius: mark.joinsPrevious ? 0 : round,
                                            bottomTrailingRadius: mark.joinsNext ? 0 : round,
@@ -334,21 +341,21 @@ struct BurstBar: View {
         // first frame's top-left corner.
         ZStack(alignment: .topLeading) {
             shape.fill(Color.accentColor)
-                .frame(height: Self.height)
+                .frame(height: height)
                 .padding(.leading, -lead)
                 .padding(.trailing, -trail)
             if mark.frame == 1 {
                 Text("\(mark.count)")
-                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                    .font(.system(size: chip, weight: .bold).monospacedDigit())
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .frame(minWidth: 18, minHeight: 15)
+                    .padding(.horizontal, small ? 3 : 5)
+                    .frame(minWidth: small ? 12 : 18, minHeight: small ? 11 : 15)
                     .background(Capsule().fill(Color.accentColor))
                     .padding(.leading, Self.inset)
             }
         }
         .shadow(color: .black.opacity(0.35), radius: 1)
-        .frame(height: 15, alignment: .top)
+        .frame(height: small ? 11 : 15, alignment: .top)
         .contentShape(.rect.inset(by: -3))
         .onTapGesture { onTap?() }
         .allowsHitTesting(onTap != nil)
