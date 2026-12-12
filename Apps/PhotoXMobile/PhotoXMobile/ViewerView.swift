@@ -195,7 +195,8 @@ final class ViewerModel {
 
     nonisolated static func burstPlace(of index: Int, shown: [Int], bursts: Bursts) -> (frame: Int, count: Int)? {
         guard let range = bursts.range(at: index) else { return nil }
-        let list = shown.filter { range.contains($0) }
+        let from = WindowModel.Shoot.insertionPoint(of: range.lowerBound, in: shown)
+        let list = Array(shown[from...].prefix { range.contains($0) })
         let i = WindowModel.Shoot.insertionPoint(of: index, in: list)
         let isShown = i < list.count && list[i] == index
         return (i + (isShown ? 1 : 0), list.count)
@@ -468,8 +469,9 @@ struct ViewerView: View {
     @State private var showingSettings = false
     @State private var showingHelp = false
     @State private var jumping = false
-    /// "3 frames rejected" after G, for a moment.
+    /// "3 frames rejected" after G, for a moment (the number tells notes apart).
     @State private var rejectedNote: String?
+    @State private var noteNumber = 0
     /// Share is copying or its sheet is up: the viewer's keys are off.
     @State private var sharing = false
     @State private var jumpText = ""
@@ -591,15 +593,21 @@ struct ViewerView: View {
     /// on, with a short note of what changed.
     private func rejectRest() {
         let id = model.current.id
+        guard !app.rejectingRest else { return }
         Task {
             let n = await app.rejectRest(of: id)
             guard n > 0 else { return }
-            rejectedNote = n == 1 ? "1 frame rejected" : "\(n) frames rejected"
+            let note = n == 1 ? "1 frame rejected" : "\(n) frames rejected"
+            noteNumber += 1
+            let mine = noteNumber
+            rejectedNote = note
+            UIAccessibility.post(notification: .announcement, argument: note)
             if app.nextPhotoAfterRating, model.current.id == id, let next = model.burstTarget(forward: true) {
                 model.go(to: next)
             }
             try? await Task.sleep(for: .seconds(2.5))
-            rejectedNote = nil
+            // A later G's note stays its full time.
+            if noteNumber == mine { rejectedNote = nil }
         }
     }
 
@@ -648,7 +656,8 @@ struct ViewerView: View {
         case .first: model.canGoFirst
         case .last: model.canGoLast
         case .burst(let n): model.burstTarget(forward: n > 0) != nil
-        case .rejectRest: app.scoringBlocked(model.current.id) == nil && !app.rejectRestTargets(of: model.current.id).isEmpty
+        case .rejectRest: !app.rejectingRest && app.scoringBlocked(model.current.id) == nil
+            && !app.rejectRestTargets(of: model.current.id).isEmpty
         default: true
         }
     }
@@ -703,13 +712,15 @@ struct ViewerView: View {
             .padding(12)
         }
         .overlay(alignment: .top) { UnsavedBanner().padding(.top, 56) }
-        .overlay(alignment: .top) {
+        // Low in the middle, clear of the unsaved banner at the top (a write
+        // that fails must stay visible).
+        .overlay(alignment: .bottom) {
             if let rejectedNote {
                 Text(rejectedNote)
                     .font(.footnote)
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .glassEffect()
-                    .padding(.top, 56)
+                    .padding(.bottom, 84)
                     .transition(.opacity)
                     .accessibilityIdentifier("viewer.rejectedNote")
             }

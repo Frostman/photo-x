@@ -35,10 +35,14 @@ struct GridView: View {
             let place = model.gridPlace
             let saved = place.map(model.gridColumns(for:)) ?? GridColumns.defaultCount(width: geo.size.width)
             let columns = pinch?.columns ?? saved
-            let photos = shoot.shownPhotos
-            // Bursts get a wider gap between rows: their bar and count sit in
-            // it, never on a photo.
-            let rowGap: CGFloat = shoot.bursts.isEmpty ? 6 : BurstBar.rowGap
+            // Collapsed: one tile per burst (view only; the shown photos are
+            // still every frame).
+            let photos = model.burstsCollapsed
+                ? shoot.collapsedPositions(expanded: model.expandedBursts).map { shoot.index.photos[$0] }
+                : shoot.shownPhotos
+            // The tile outlined: the last viewed photo's, or its collapsed burst's.
+            let lastViewedTile = model.lastViewed.flatMap(model.gridTile(for:))
+            let rowGap: CGFloat = 6
             VStack(spacing: 0) {
                 header
                 if model.filterBarOpen {
@@ -55,9 +59,14 @@ struct GridView: View {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: rowGap) {
                         ForEach(photos) { photo in
-                            let mark = shoot.positions[photo.id].flatMap { shoot.burstMarks[$0] }
+                            let position = shoot.positions[photo.id]
+                            let burst = position.flatMap { shoot.bursts.burst(at: $0) }
+                            let stacked = model.burstsCollapsed && burst.map { !model.expandedBursts.contains($0) } == true
+                            let full = position.flatMap { shoot.burstMarks[$0] }
+                            // A collapsed burst's tile: its own bar with the burst's shown count.
+                            let mark = stacked ? full.map { WindowModel.Shoot.BurstMark(joinsPrevious: false, joinsNext: false, frame: 1, count: $0.count) } : full
                             Tile(photo: photo, score: shoot.scores[photo.id] ?? photo.score, image: model.thumbnails.image(for: photo),
-                                 isLastViewed: photo.id == model.lastViewed, burst: mark.map { ($0.frame, $0.count) })
+                                 isLastViewed: photo.id == lastViewedTile, burst: mark.map { ($0.frame, $0.count) }, stacked: stacked)
                                 .onTapGesture {
                                     let longSide = Int(max(geo.size.width, geo.size.height) * displayScale)
                                     model.openViewer(at: photo.id, screenPixels: longSide)
@@ -65,13 +74,20 @@ struct GridView: View {
                                 .accessibilityIdentifier("grid.tile.\(photo.photo.stem)")
                                 // After the ID: the bar is decoration, not part of the tile's element.
                                 .overlay(alignment: .top) {
-                                    if let mark { BurstBar(mark: mark) }
+                                    if let mark {
+                                        // While collapsed, a burst's bar opens it in place (and closes it again).
+                                        BurstBar(mark: mark, stem: photo.photo.stem, expanded: !stacked,
+                                                 onTap: model.burstsCollapsed && mark.frame == 1 ? burst.map { b in {
+                                            withAnimation(.snappy(duration: 0.25)) {
+                                                if model.expandedBursts.contains(b) { model.expandedBursts.remove(b) } else { model.expandedBursts.insert(b) }
+                                            }
+                                        } } : nil)
+                                    }
                                 }
                         }
                     }
                     .scrollTargetLayout()
                     .padding(.horizontal, 8)
-                    .padding(.top, shoot.bursts.isEmpty ? 0 : rowGap)
                     .padding(.bottom, 16)
                 }
                 .scrollPosition(id: $topID, anchor: .top)
@@ -79,7 +95,8 @@ struct GridView: View {
                     // Back from the viewer (the grid is built anew): the photo
                     // it showed last is in the middle, outlined.
                     // If a rating took it out of the filter: the nearest shown one.
-                    guard topID == nil, let last = model.lastViewed, let id = shoot.nearestShown(to: last) else { return }
+                    guard topID == nil, let last = model.lastViewed, let near = shoot.nearestShown(to: last),
+                          let id = model.gridTile(for: near) else { return }
                     proxy.scrollTo(id, anchor: .center)
                     // Again once the lazy grid has laid out the rows around it.
                     DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
@@ -93,9 +110,15 @@ struct GridView: View {
                     guard let top = topID ?? model.lastViewed else { return }
                     let before = shoot.photos(matching: old)
                     let rowStart = before.firstIndex { $0.id == top }.map { before[$0 - $0 % columns].id } ?? top
-                    guard let keep = shoot.nearestShown(to: rowStart) else { return }
+                    guard let near = shoot.nearestShown(to: rowStart), let keep = model.gridTile(for: near) else { return }
                     // Through the grid's own position (exact after a big
                     // change in the list, where scrollTo lands on estimates).
+                    topID = keep
+                    DispatchQueue.main.async { proxy.scrollTo(keep, anchor: .top) }
+                }
+                .onChange(of: model.burstsCollapsed) {
+                    // The same photos stay at the top as bursts fold or unfold.
+                    guard let top = topID ?? model.lastViewed, let keep = model.gridTile(for: top) else { return }
                     topID = keep
                     DispatchQueue.main.async { proxy.scrollTo(keep, anchor: .top) }
                 }
@@ -139,20 +162,40 @@ struct GridView: View {
     /// photo of its top row; with fewer columns the row's start is what
     /// keeps all of it in view).
     private func rowStart(of id: String?, columns: Int) -> String? {
-        let photos = shoot.shownPhotos
+        let photos = model.burstsCollapsed
+            ? shoot.collapsedPositions(expanded: model.expandedBursts).map { shoot.index.photos[$0] }
+            : shoot.shownPhotos
         guard let id, columns > 0, let i = photos.firstIndex(where: { $0.id == id }) else { return id }
         return photos[i - i % columns].id
     }
 
     @ViewBuilder private var header: some View {
         let chip = LocationChip(folderName: shoot.folderName, location: shoot.location)
-        let close = HStack(spacing: 8) {
+        let burstButton = Group {
+            if !shoot.bursts.isEmpty {
+                // The Mac's burst button: one tile per burst, or every frame.
+                Button(model.burstsCollapsed ? "Expand bursts" : "Collapse bursts",
+                       systemImage: model.burstsCollapsed ? "rectangle.stack.fill" : "rectangle.stack") {
+                    withAnimation(.snappy(duration: 0.25)) { model.burstsCollapsed.toggle() }
+                }
+                .labelStyle(.iconButton)
+                .buttonStyle(.glass)
+                .tint(model.burstsCollapsed ? .accentColor : nil)
+                .foregroundStyle(model.burstsCollapsed ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                .accessibilityValue(model.burstsCollapsed ? "collapsed" : "expanded")
+                .accessibilityIdentifier("grid.bursts")
+            }
+        }
+        let viewButtons = HStack(spacing: 8) {
+            burstButton
             FilterButton(shoot: shoot)
             Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .disabled(shoot.shown.isEmpty)
                 .accessibilityIdentifier("grid.export")
+        }
+        let shootButtons = HStack(spacing: 8) {
             Button("Settings", systemImage: "gearshape") { showingSettings = true }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
@@ -162,6 +205,7 @@ struct GridView: View {
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("shoot.close")
         }
+        let close = HStack(spacing: 8) { viewButtons; shootButtons }
         // Counted once per render; the layouts below may try several.
         let counts = shoot.stats
         let bursts = shoot.bursts.isEmpty ? nil : shoot.shownBursts
@@ -180,7 +224,14 @@ struct GridView: View {
             if typeSize.isAccessibilitySize {
                 // Large text: the buttons get their own row.
                 chip
-                HStack { Spacer(); close }
+                // Two rows when five buttons don't fit across.
+                ViewThatFits(in: .horizontal) {
+                    HStack { Spacer(); close }
+                    VStack(alignment: .trailing, spacing: 8) {
+                        HStack { Spacer(); viewButtons }
+                        HStack { Spacer(); shootButtons }
+                    }
+                }
                 stats
             } else {
                 // One row when it fits, else the stats under the chip.
@@ -254,15 +305,21 @@ struct ShootStats: View {
     }
 }
 
-/// A burst's bar, in the gap above its frames (never on a photo): it runs
+/// A burst's bar, over the top edge of its frames (owner, 2026-12-11: in the
+/// gap it could belong to the row above or below), with a dark edge so it
+/// shows on bright skies too: it runs
 /// on under neighbouring frames of the same burst, rounded only at the
 /// burst's first and last shown frame, and pulled in there so two bursts in
 /// a row don't touch. The burst's first frame carries the frame count.
 struct BurstBar: View {
     var mark: WindowModel.Shoot.BurstMark
+    /// The tile's stem (the bar's accessibility ID) and whether its burst is
+    /// open while the others are collapsed.
+    var stem = ""
+    var expanded = true
+    /// While bursts are collapsed: opens or closes this burst in place.
+    var onTap: (() -> Void)? = nil
 
-    /// The gap between rows when the shoot has bursts.
-    static let rowGap: CGFloat = 12
     static let height: CGFloat = 4
     /// Half the column spacing: bars of neighbouring frames meet.
     static let bleed: CGFloat = 3
@@ -278,8 +335,10 @@ struct BurstBar: View {
                                            bottomLeadingRadius: mark.joinsPrevious ? 0 : round,
                                            bottomTrailingRadius: mark.joinsNext ? 0 : round,
                                            topTrailingRadius: mark.joinsNext ? 0 : round)
-        ZStack(alignment: .leading) {
-            shape.fill(Color(white: 0.9))
+        // On the photos' top pixels; the count hangs from the bar over the
+        // first frame's top-left corner.
+        ZStack(alignment: .topLeading) {
+            shape.fill(Color(white: 0.92))
                 .frame(height: Self.height)
                 .padding(.leading, -lead)
                 .padding(.trailing, -trail)
@@ -289,14 +348,21 @@ struct BurstBar: View {
                     .foregroundStyle(.black)
                     .padding(.horizontal, 4)
                     .frame(minWidth: 14, minHeight: 11)
-                    .background(Capsule().fill(Color(white: 0.9)))
+                    .background(Capsule().fill(Color(white: 0.92)))
                     .padding(.leading, Self.inset)
             }
         }
-        .frame(height: 11)
-        .offset(y: -(Self.rowGap / 2) - 5.5)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .shadow(color: .black.opacity(0.55), radius: 1)
+        .frame(height: 11, alignment: .top)
+        .contentShape(.rect.inset(by: -3))
+        .onTapGesture { onTap?() }
+        .allowsHitTesting(onTap != nil)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(expanded ? "Collapse this burst of \(mark.count)" : "Expand this burst of \(mark.count)")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("grid.burstBar.\(stem)")
+        // Decoration, except while collapsed: then a button.
+        .accessibilityHidden(onTap == nil)
     }
 }
 
@@ -308,6 +374,8 @@ struct Tile: View {
     var isLastViewed: Bool
     /// Its place among its burst's shown frames, for VoiceOver.
     var burst: (frame: Int, count: Int)? = nil
+    /// A collapsed burst's tile: card edges peek out behind it.
+    var stacked = false
 
     var body: some View {
         Color(white: 0.12)
@@ -345,18 +413,30 @@ struct Tile: View {
             }
             .overlay(alignment: .topLeading) {
                 if photo.photo.compressed == nil {
+                    // Below a burst's count, which hangs over this corner.
                     Text("RAW").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
                         .background(.black.opacity(0.6), in: .rect(cornerRadius: 3)).foregroundStyle(.white).padding(4)
+                        .padding(.top, burst?.frame == 1 ? 11 : 0)
                 }
             }
             .clipShape(.rect(cornerRadius: 4))
+            // Outside the clip: two card edges, right and bottom, in the gaps.
+            .background {
+                if stacked {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.28)).offset(x: 4, y: 4)
+                        RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.45)).offset(x: 2, y: 2)
+                    }
+                }
+            }
             .overlay {
                 if isLastViewed { RoundedRectangle(cornerRadius: 4).stroke(.tint, lineWidth: 3) }
             }
             .contentShape(.rect)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.accessibilityText(photo, score: score)
-                                + (burst.map { ", burst frame \($0.frame) of \($0.count)" } ?? ""))
+                                + (stacked ? burst.map { ", burst of \($0.count), collapsed" } ?? ""
+                                           : burst.map { ", burst frame \($0.frame) of \($0.count)" } ?? ""))
             .accessibilityValue(isLastViewed ? "last viewed" : "")
     }
 

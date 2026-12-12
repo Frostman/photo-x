@@ -130,6 +130,22 @@ struct RejectRestTests {
         #expect(model.rejectRestTargets(of: "dsc00001").isEmpty, "a single shot has no rest")
     }
 
+    /// A frame starred while G is still writing keeps its stars (each frame
+    /// is checked again in its turn), and a second G waits for none.
+    @Test func aFrameStarredDuringGIsLeftAlone() async throws {
+        let (model, dir, journal) = try await open()
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: journal) }
+        async let g = model.rejectRest(of: "dsc00002")
+        // Queued behind G's first write, before its last.
+        async let star = model.score(.setRating(Rating(5)!), photo: "dsc00005")
+        async let second = model.rejectRest(of: "dsc00003")
+        let (rejected, starred, other) = await (g, star, second)
+        #expect(starred && rejected == 2 && other == 0)
+        await model.queue.idle()
+        let r = try await ratings(dir)
+        #expect(r["DSC00003"] == "-1" && r["DSC00004"] == "-1" && r["DSC00005"] == "5" && r["DSC00002"] == nil)
+    }
+
     @Test func allOtherFramesWhenTheSettingSaysSoButNeverHiddenOnes() async throws {
         let (model, dir, journal) = try await open { $0.gRejectsAll = true }
         defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: journal) }

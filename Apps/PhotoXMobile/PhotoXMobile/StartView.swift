@@ -94,11 +94,16 @@ struct StartView: View {
 struct LocationChip: View {
     var folderName: String
     var location: FolderLocation
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: Self.symbol(location.kind))
+            // One line beside the header's buttons (a long name shortens in
+            // the middle; VoiceOver reads it whole).
             Text(folderName).fontWeight(.semibold)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                .truncationMode(.middle)
         }
         .font(.subheadline)
         .padding(.horizontal, 12)

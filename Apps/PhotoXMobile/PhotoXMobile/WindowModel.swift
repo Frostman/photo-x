@@ -166,6 +166,38 @@ final class WindowModel {
             var count: Int
         }
 
+        /// The grid's tiles with bursts collapsed: one per burst, its pick,
+        /// except the bursts in `expanded` (by index), which show every
+        /// shown frame. Single shots as always.
+        func collapsedPositions(expanded: Set<Int>) -> [Int] {
+            var out: [Int] = []
+            var i = 0
+            while i < shown.count {
+                guard let b = bursts.burst(at: shown[i]), !expanded.contains(b) else {
+                    out.append(shown[i])
+                    i += 1
+                    continue
+                }
+                var end = i + 1
+                while end < shown.count, bursts.burst(at: shown[end]) == b { end += 1 }
+                out.append(Self.pick(shown[i ..< end], score: score(at:)))
+                i = end
+            }
+            return out
+        }
+
+        /// A collapsed burst's tile: its best-rated frame (not rejected),
+        /// else the first.
+        static func pick(_ frames: ArraySlice<Int>, score: (Int) -> Score) -> Int {
+            var best: Int?, stars = -1
+            for p in frames {
+                let s = score(p)
+                if !s.isRejected, s.rating.stars > stars { best = p; stars = s.rating.stars }
+            }
+            // Best-rated, else the first not rejected, else the first.
+            return best ?? frames.first!
+        }
+
         static func marks(shown: [Int], bursts: Bursts) -> [Int: BurstMark] {
             guard !bursts.isEmpty else { return [:] }
             var marks: [Int: BurstMark] = [:]
@@ -278,6 +310,7 @@ final class WindowModel {
         viewer?.close()
         viewer = nil
         filterBarOpen = false
+        burstsCollapsed = false
         generation += 1
         let mine = generation
         let name = url.lastPathComponent
@@ -411,6 +444,27 @@ final class WindowModel {
 
     /// The grid's filter bar is showing (closed again with each new shoot).
     var filterBarOpen = false
+
+    /// The grid shows one tile per burst (the stack button). View only:
+    /// filters, stats and Export still cover every frame. Expanded again
+    /// with each new shoot.
+    var burstsCollapsed = false {
+        didSet { if burstsCollapsed != oldValue { expandedBursts = [] } }
+    }
+    /// Bursts opened in place while collapsed (by index into the bursts).
+    var expandedBursts: Set<Int> = []
+
+    /// The tile that stands for `id` in the grid now: itself, or its
+    /// collapsed burst's tile.
+    func gridTile(for id: String) -> String? {
+        guard case .shoot(let shoot) = screen else { return nil }
+        guard burstsCollapsed, let position = shoot.positions[id], let b = shoot.bursts.burst(at: position),
+              !expandedBursts.contains(b), let range = shoot.bursts.range(at: position) else { return id }
+        let from = Shoot.insertionPoint(of: range.lowerBound, in: shoot.shown)
+        let frames = shoot.shown[from...].prefix { range.contains($0) }
+        guard !frames.isEmpty else { return id }
+        return shoot.index.photos[Shoot.pick(ArraySlice(frames), score: shoot.score(at:))].id
+    }
 
     /// The open shoot's filter.
     var filter: PhotoFilter {
@@ -660,9 +714,14 @@ final class WindowModel {
 
     /// The frames G would reject for the photo `id`: the other frames of
     /// its burst the grid shows (hidden frames are never touched), not
-    /// rejected already, and, unless "G rejects" is All, without stars (a
-    /// colour label alone doesn't protect a frame). Empty off a burst.
+    /// rejected already, scorable now, and, unless "G rejects" is All,
+    /// without stars (a colour label alone doesn't protect a frame). Empty
+    /// off a burst.
     func rejectRestTargets(of id: String) -> [String] {
+        eligibleRest(of: id).filter { scoringBlocked($0) == nil }
+    }
+
+    private func eligibleRest(of id: String) -> [String] {
         guard case .shoot(let shoot) = screen, let position = shoot.positions[id],
               let range = shoot.bursts.range(at: position) else { return [] }
         let all = settings.gRejectsAll
@@ -676,14 +735,43 @@ final class WindowModel {
         }
     }
 
+    /// A G is under way: another is ignored until it's done.
+    private(set) var rejectingRest = false
+
     /// "Keep this, reject the rest": rejects `rejectRestTargets(of:)`, one
-    /// at a time through the write queue like any change. Returns how many
-    /// were rejected.
+    /// at a time through the write queue like any change. Each frame is
+    /// checked again in its turn, from its score then: one starred (or
+    /// rejected) since G was pressed is left alone, and nothing more
+    /// happens once the shoot is closed or another opened. Returns how many
+    /// were rejected (changes, not frames already rejected).
     @discardableResult
     func rejectRest(of id: String) async -> Int {
+        guard !rejectingRest, case .shoot(let shoot) = screen else { return 0 }
+        rejectingRest = true
+        defer { rejectingRest = false }
+        let folder = shoot.folder, mine = generation
         var done = 0
-        for target in rejectRestTargets(of: id) where scoringBlocked(target) == nil {
-            if await score(.rejectTap, photo: target) { done += 1 }
+        for target in rejectRestTargets(of: id) {
+            let previous = scoringTail
+            let task = Task { @MainActor () -> Bool in
+                _ = await previous?.value
+                guard self.generation == mine, case .shoot(let now) = self.screen, now.folder == folder,
+                      self.rejectRestTargets(of: id).contains(target) else { return false }
+                var changed = false
+                let ok = await self.change(photo: target, pin: nil) { before in
+                    guard !before.isRejected else { return nil }
+                    changed = true
+                    var intent = SidecarIntent()
+                    let after = before.applying(.rejectTap)
+                    let (b, a) = (SidecarFields(before), SidecarFields(after))
+                    if a.rating != b.rating { intent.rating = .some(a.rating) }
+                    if a.label != b.label { intent.label = .some(a.label) }
+                    return (intent, after)
+                }
+                return ok && changed
+            }
+            scoringTail = task
+            if await task.value { done += 1 }
         }
         return done
     }

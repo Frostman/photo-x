@@ -314,8 +314,6 @@ enum TestLaunch {
         }
     }
 
-    /// A 48×32 grey JPG whose EXIF says it was taken at `dateTime`
-    /// (`yyyy:MM:dd HH:mm:ss`).
     /// Bursts for `-PhotoXFixtureBursts`, repeating every 12 photos: a single
     /// shot, a burst of 4, a single, then bursts of 3 and 2 back to back,
     /// and a single. Returns the frame's sequence number (0: single) and
@@ -429,6 +427,8 @@ enum TestLaunch {
         private func u32(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 24)] }
     }
 
+    /// A 48×32 grey JPG whose EXIF says it was taken at `dateTime`
+    /// (`yyyy:MM:dd HH:mm:ss`).
     static func datedJPEG(_ dateTime: String) -> Data {
         let width = 48, height = 32
         let pixels = [UInt8](repeating: 128, count: width * height)

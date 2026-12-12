@@ -99,7 +99,12 @@ final class GridAndRawTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["settings.gridDefault"].label.contains("\(defaultCount)"))
         screenshot(app, "grid-settings")
         let reset = app.buttons["settings.gridReset"]
-        for _ in 0 ..< 6 where !(reset.exists && reset.isHittable) { app.collectionViews.firstMatch.swipeUp() }
+        // Short drags: a fling can carry the button past the top of a long list.
+        let list = app.collectionViews.firstMatch
+        for _ in 0 ..< 12 where !(reset.exists && reset.isHittable) {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+        }
         reset.tap()
         _ = try waitFor(app, "reset to default") { $0.gridColumns == defaultCount }
         XCTAssertFalse(app.buttons["settings.gridReset"].isEnabled)

@@ -97,4 +97,60 @@ final class BurstTests: XCTestCase {
         XCTAssertTrue(third.label.contains("rejected"), third.label)
         XCTAssertFalse(app.descendants(matching: .any)["grid.tile.DSC00002"].label.contains("rejected"))
     }
+
+    /// The stack button collapses each burst to one tile (its best-rated
+    /// frame, else the first); tapping its bar opens just that burst.
+    @MainActor
+    func testCollapsingBurstsShowsOneTileEach() throws {
+        let app = launch()
+        let button = app.descendants(matching: .any)["grid.bursts"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        XCTAssertEqual(button.value as? String, "expanded")
+        button.tap()
+        XCTAssertEqual(button.value as? String, "collapsed")
+        let first = app.descendants(matching: .any)["grid.tile.DSC00002"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("burst of 4, collapsed"), first.label)
+        XCTAssertFalse(app.descendants(matching: .any)["grid.tile.DSC00003"].exists, "the burst's other frames are folded away")
+        // Each burst's other frames are folded away; its first and the
+        // single shots stay (the grid builds only the rows on screen, so
+        // check by name, not by count).
+        for gone in ["DSC00004", "DSC00005", "DSC00008", "DSC00009", "DSC00011"] {
+            XCTAssertFalse(app.descendants(matching: .any)["grid.tile.\(gone)"].exists, gone)
+        }
+        for shown in ["DSC00001", "DSC00006", "DSC00007", "DSC00010"] {
+            XCTAssertTrue(app.descendants(matching: .any)["grid.tile.\(shown)"].exists, shown)
+        }
+        // The stats still count every frame.
+        XCTAssertTrue(app.descendants(matching: .any)["shoot.stats"].label.contains("24 photos"))
+
+        // Its bar opens just that burst.
+        app.descendants(matching: .any)["grid.burstBar.DSC00002"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["grid.tile.DSC00003"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["grid.tile.DSC00008"].exists, "the next burst stays collapsed")
+
+        // The viewer still goes through every frame.
+        app.descendants(matching: .any)["grid.tile.DSC00007"].tap()
+        let position = app.descendants(matching: .any)["viewer.position"]
+        XCTAssertTrue(position.waitForExistence(timeout: 10))
+        XCTAssertTrue(position.label.hasPrefix("7 / 24"), position.label)
+    }
+
+    /// The sample shoot (read-only, when present): its 13 bursts, marked
+    /// over real photos.
+    @MainActor
+    func testTheSampleShootsBursts() throws {
+        let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "sample")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot")
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", sample.path]
+        app.launch()
+        let stats = app.descendants(matching: .any)["shoot.stats"]
+        XCTAssertTrue(stats.waitForExistence(timeout: 60), "shoot never opened")
+        XCTAssertTrue(stats.label.contains("13 bursts"), stats.label)
+        // Let the thumbnails come in before the picture.
+        _ = XCTWaiter.wait(for: [XCTestExpectation(description: "thumbnails")], timeout: 3)
+        shot(app, "bursts-sample")
+    }
 }
