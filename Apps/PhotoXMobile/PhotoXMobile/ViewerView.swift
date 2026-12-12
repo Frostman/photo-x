@@ -487,7 +487,6 @@ struct ViewerView: View {
     /// filmstrip goes between the buttons and the score pill when it fits.
     @State private var areaWidth: CGFloat = 0
     @State private var bottomRow: CGSize = .zero
-    @State private var buttonsHeight: CGFloat = 0
     @State private var scoreSize: CGSize = .zero
     /// The widest the bottom row and score pill have been at this width:
     /// the strip's place and padding come from these, so a wider position
@@ -776,17 +775,17 @@ struct ViewerView: View {
                 ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
                             isCurrent: { [model] id in model.current.id == id })
             }
-            let measuredButtons = buttons.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
             Group {
                 if stacked {
                     VStack(alignment: app.settings.leftHanded ? .trailing : .leading, spacing: 10) {
                         positionPill
-                        measuredButtons
+                        buttons
                     }
                 } else {
-                    HStack(spacing: 10) {
+                    // Bottoms in line with the filmstrip and the score pill.
+                    HStack(alignment: .bottom, spacing: 10) {
                         positionPill
-                        measuredButtons
+                        buttons
                     }
                 }
             }
@@ -856,8 +855,8 @@ struct ViewerView: View {
             let side = place == .above ? 12 : Self.stripSide(row: rowWidest, score: scoreWidest)
             Filmstrip(model: model)
                 .padding(.horizontal, side)
-                // Between: level with the buttons. Above: over the whole row.
-                .padding(.bottom, place == .above ? 12 + bottomRow.height + 8 : 12 + max(0, (buttonsHeight - Filmstrip.height) / 2))
+                // Between: its bottom in line with the buttons' and pills'. Above: over the whole row.
+                .padding(.bottom, place == .above ? 12 + bottomRow.height + 8 : 12)
                 .transition(.opacity)
         }
     }
