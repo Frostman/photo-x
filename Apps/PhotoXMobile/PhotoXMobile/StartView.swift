@@ -126,6 +126,14 @@ struct LocationChip: View {
     }
 
     private var chip: some View {
+        // The note goes first when the header is short of room.
+        ViewThatFits(in: .horizontal) {
+            chipRow(note: note)
+            if note != nil { chipRow(note: nil) }
+        }
+    }
+
+    private func chipRow(note: String?) -> some View {
         HStack(spacing: 6) {
             Image(systemName: symbol ?? Self.symbol(location.kind))
             // One line beside the header's buttons (a long name shortens in
