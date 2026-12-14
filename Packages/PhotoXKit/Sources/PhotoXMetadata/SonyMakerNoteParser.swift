@@ -102,8 +102,9 @@ enum SonyMakerNoteParser {
 
 /// Sony's byte substitution for its enciphered maker-note blocks: a stored
 /// byte is b³ mod 249 for b < 249; 249…255 are stored unchanged. The table
-/// is built from that rule.
-enum SonyCipher {
+/// is built from that rule. Package-wide: the demo shoot enciphers its
+/// maker notes with it.
+package enum SonyCipher {
     static let decipherTable: [UInt8] = {
         var table = (0 ... 255).map { UInt8($0) }
         for b in 0 ..< 249 {
@@ -112,7 +113,7 @@ enum SonyCipher {
         return table
     }()
 
-    static func encipher(_ byte: UInt8) -> UInt8 {
+    package static func encipher(_ byte: UInt8) -> UInt8 {
         let b = Int(byte)
         return b < 249 ? UInt8((b * b * b) % 249) : byte
     }
