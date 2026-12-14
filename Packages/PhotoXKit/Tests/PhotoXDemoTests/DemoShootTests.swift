@@ -68,11 +68,18 @@ struct DemoShootTests {
         }
     }
 
-    @Test func theBirdTakingOffIsTheOnlyBurst() throws {
+    @Test func theBurstsAreFoundAsPlanned() throws {
         try Self.withShoot { folder in
             let frames = try DemoShoot.frames.map { BurstDetector.Frame(try Self.header($0, in: folder).metadata) }
-            let expected = try #require(DemoShoot.frames.firstIndex { $0.burstIndex == 0 })
-            #expect(BurstDetector.bursts(frames) == [expected ..< expected + 4])
+            var planned: [Range<Int>] = []
+            for (i, frame) in DemoShoot.frames.enumerated() where frame.burstIndex != nil {
+                if frame.burstIndex == 0 { planned.append(i ..< i + 1) } else { planned[planned.count - 1] = planned[planned.count - 1].lowerBound ..< i + 1 }
+            }
+            #expect(BurstDetector.bursts(frames) == planned)
+            #expect(planned.map(\.count) == [3, 4, 6, 5])
+            // The tour's "Reject 3 other frames": the bird's burst of four, all with RAW.
+            let bird = try #require(planned.first { $0.count == 4 })
+            #expect(DemoShoot.frames[bird].allSatisfy { if case .bird = $0.scene { $0.hasRAW } else { false } })
         }
     }
 
@@ -164,6 +171,13 @@ struct DemoShootTests {
                 i += 2 + (Int(jpg[i + 2]) << 8 | Int(jpg[i + 3]))
             }
             #expect(exifSegments == 1)
+        }
+    }
+
+    @Test func noTwoPhotosAreTheSame() {
+        let scenes = DemoShoot.frames.map(\.scene)
+        for (i, a) in scenes.enumerated() {
+            #expect(!scenes[(i + 1)...].contains(a), "\(DemoShoot.frames[i].stem) is drawn twice")
         }
     }
 

@@ -24,8 +24,12 @@ struct DemoFrame: Sendable, Equatable {
 public enum DemoShoot {
     public struct Failure: Error, CustomStringConvertible, Equatable, Sendable {
         public let description: String
-        init(_ description: String) { self.description = description }
+        public init(_ description: String) { self.description = description }
     }
+
+    /// Changes whenever the photos come out different, so an app that keeps
+    /// a generated shoot makes it again.
+    public static let version = 2
 
     /// Pixel size of every photo (3:2, like the camera): larger than any
     /// screen, so a photo fits below 100% and zooming to 100% enlarges it.
@@ -98,11 +102,14 @@ public enum DemoShoot {
 
     // MARK: The plan
 
-    /// A morning by the coast: singles, a bird taking off in a burst of
-    /// four (all with RAW), a sunset whose RAW keeps the sun.
+    /// A day out, 42 photos: a lake at dawn, a heron, sheep, flowers, a
+    /// bird taking off (the burst of four the tour uses), a fox running in
+    /// the snow, boats at sunset (the RAW that keeps the sun). Bursts: the
+    /// sheep (3), the bird (4), the fox (6), the boat (5). Ten photos have a
+    /// RAW, the bird's burst among them.
     static func plan() -> [DemoFrame] {
         var frames: [DemoFrame] = []
-        var clock = 7 * 3600.0 + 42 * 60 + 10   // 07:42:10
+        var clock = 6 * 3600.0 + 52 * 60 + 10   // 06:52:10
         func add(_ scene: DemoScene, raw: Bool = false, after gap: Double = 23, burstIndex: Int? = nil) {
             clock += gap
             let whole = Int(clock), hundredths = min(99, Int(((clock - Double(whole)) * 100).rounded()))
@@ -110,17 +117,37 @@ public enum DemoShoot {
             frames.append(DemoFrame(stem: String(format: "DSC%05d", 101 + frames.count), scene: scene, dateTime: time,
                                     hundredths: hundredths, burstIndex: burstIndex, hasRAW: raw))
         }
-        add(.lake(variant: 0))
-        add(.meadow(x: 80))
-        add(.meadow(x: 150), after: 41)
-        add(.bird(phase: 0), raw: true, after: 95)
-        for (k, phase) in [0.15, 0.45, 0.75, 1.0].enumerated() {
-            add(.bird(phase: phase), raw: true, after: k == 0 ? 12 : 0.1, burstIndex: k)
+        func burst(_ scenes: [DemoScene], raw: Bool = false, after gap: Double, interval: Double = 0.1) {
+            for (k, scene) in scenes.enumerated() { add(scene, raw: raw, after: k == 0 ? gap : interval, burstIndex: k) }
         }
-        add(.boat(x: 118), raw: true, after: 610)
-        add(.boat(x: 160), after: 37)
-        add(.lake(variant: 1), after: 140)
-        add(.bird(phase: 0), raw: true, after: 300)
+        add(.lake(variant: 1), after: 0)
+        add(.lake(variant: 0), after: 64)
+        add(.heron(variant: 1), raw: true, after: 310)
+        add(.heron(variant: 0), after: 41)
+        add(.meadow(x: 60), after: 1260)
+        burst([.meadow(x: 118), .meadow(x: 128), .meadow(x: 139)], after: 37, interval: 0.25)
+        add(.flower(variant: 0), after: 420)
+        add(.flower(variant: 1), raw: true, after: 18)
+        add(.flower(variant: 2), after: 26)
+        add(.bird(phase: 0), raw: true, after: 900)
+        burst([.bird(phase: 0.15), .bird(phase: 0.45), .bird(phase: 0.75), .bird(phase: 1)], raw: true, after: 12)
+        add(.heron(variant: 4), after: 140)
+        add(.fox(x: 70, phase: 0), after: 2700)
+        burst([0, 1, 2, 3, 4, 5].map { .fox(x: 96 + Double($0) * 14, phase: Double($0) / 3) }, after: 9, interval: 0.1)
+        add(.fox(x: 190, phase: 0.25), raw: true, after: 6)
+        add(.lake(variant: 2), after: 3300)
+        add(.meadow(x: 210), after: 95)
+        add(.heron(variant: 2), after: 500)
+        add(.flower(variant: 3), after: 210)
+        add(.boat(x: 60), after: 4600)
+        burst([70.0, 86, 102, 118, 134].map { .boat(x: $0) }, after: 30, interval: 0.2)
+        add(.boat(x: 124), raw: true, after: 240)
+        add(.boat(x: 160), raw: true, after: 37)
+        add(.lake(variant: 3), after: 600)
+        add(.heron(variant: 3), after: 120)
+        add(.lake(variant: 4), after: 300)
+        add(.flower(variant: 4), after: 60)
+        add(.meadow(x: 250), after: 75)
         return frames
     }
 }

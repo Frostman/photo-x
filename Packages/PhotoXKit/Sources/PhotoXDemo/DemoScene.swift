@@ -13,6 +13,12 @@ enum DemoScene: Sendable, Equatable {
     case meadow(x: Double)
     /// Pines by a mountain lake; `variant` moves the light and the ridge.
     case lake(variant: Int)
+    /// A heron standing in the shallows; `variant` moves it and the light.
+    case heron(variant: Int)
+    /// A fox in the snow at `x`; `phase` (0…1) is its stride.
+    case fox(x: Double, phase: Double)
+    /// A flower close up; `variant` picks its colour and place.
+    case flower(variant: Int)
 
     struct Exposure: Sendable, Equatable {
         var shutterDenominator: Int
@@ -29,6 +35,9 @@ enum DemoScene: Sendable, Equatable {
         case .boat: Exposure(shutterDenominator: 2000, aperture: 8, iso: 100, focalLength: 85, lens: "Demo 24-105mm F4")
         case .meadow: Exposure(shutterDenominator: 1000, aperture: 5.6, iso: 200, focalLength: 135, lens: "Demo 70-200mm F2.8")
         case .lake: Exposure(shutterDenominator: 250, aperture: 11, iso: 100, focalLength: 35, lens: "Demo 24-105mm F4")
+        case .heron: Exposure(shutterDenominator: 1600, aperture: 6.3, iso: 400, focalLength: 400, lens: "Demo 200-600mm F5.6-6.3")
+        case .fox: Exposure(shutterDenominator: 2500, aperture: 5.6, iso: 800, focalLength: 300, lens: "Demo 200-600mm F5.6-6.3")
+        case .flower: Exposure(shutterDenominator: 500, aperture: 4, iso: 200, focalLength: 90, lens: "Demo 90mm F2.8 Macro")
         }
     }
 
@@ -53,6 +62,13 @@ enum DemoScene: Sendable, Equatable {
         case .boat(let x): return Focus(x: (x + 20) / 300, y: 112 / 200, points: Array(cluster.prefix(3)))
         case .meadow(let x): return Focus(x: (x + 4) / 300, y: 150 / 200, points: Array(cluster.prefix(4)))
         case .lake: return Focus(x: 228 / 300, y: 118 / 200, points: [(0, 0)])
+        case .heron(let v):
+            let x = Self.heronX(v)
+            return Focus(x: (x + 15) / 300, y: 82 / 200, points: Array(cluster.prefix(3)))
+        case .fox(let x, _): return Focus(x: (x + 24) / 300, y: 128 / 200, points: cluster)
+        case .flower(let v):
+            let (cx, cy) = Self.flowerCentre(v)
+            return Focus(x: cx / 300, y: cy / 200, points: Array(cluster.prefix(4)))
         }
     }
 
@@ -68,6 +84,9 @@ enum DemoScene: Sendable, Equatable {
         case .boat(let x): Self.drawBoat(g, x: x)
         case .meadow(let x): Self.drawMeadow(g, x: x)
         case .lake(let v): Self.drawLake(g, variant: v)
+        case .heron(let v): Self.drawHeron(g, variant: v)
+        case .fox(let x, let p): Self.drawFox(g, x: x, phase: p)
+        case .flower(let v): Self.drawFlower(g, variant: v)
         }
     }
 
