@@ -20,6 +20,7 @@ struct FilterButton: View {
         }
         .accessibilityIdentifier("grid.filter")
         .accessibilityValue("\(active ? "on" : "off"), bar \(model.filterBarOpen ? "open" : "closed")")
+        .tourTarget(.filterButton)
     }
 
     private var button: some View {
@@ -143,6 +144,7 @@ struct FilterBar: View {
             .accessibilityValue(Self.photosText(counts.kinds[kind] ?? 0))
             .accessibilityAddTraits(on ? .isSelected : [])
             .accessibilityIdentifier("filter.kind.\(kind)")
+            .tourTarget(kind == .stars(5) ? .fiveStars : nil)
     }
 
     static func photosText(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n) photos" }

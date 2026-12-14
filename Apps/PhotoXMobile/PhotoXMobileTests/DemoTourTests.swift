@@ -1,3 +1,4 @@
+import PhotoXModel
 import Testing
 @testable import PhotoXMobile
 
@@ -53,7 +54,202 @@ struct DemoTourTests {
         #expect(tour.hint?.gesture == .swipeDown)
         tour.observe(Self.viewer(1, details: false, af: true))
         #expect(tour.stateID == "done:2")
-        #expect(!tour.hasNextChapter)
+        #expect(tour.hasNextChapter)
+    }
+
+    /// A tour at the start of chapter 3, its state then `at`.
+    static func atChapterThree(_ at: O) -> DemoTour {
+        let tour = atChapterTwo()
+        tour.observe(viewer(1))
+        tour.observe(viewer(1, details: true))
+        tour.observe(viewer(1, details: true, af: true))
+        tour.observe(viewer(1, af: true))
+        #expect(tour.stateID == "done:2")
+        tour.observe(at)
+        tour.nextChapter()
+        return tour
+    }
+
+    /// Chapters 3 and 4 done the plain way; returns the state at the end.
+    static func throughChapterFour(_ tour: DemoTour) -> O {
+        var o = O(inViewer: true, photo: 1)
+        tour.observe(o)
+        for k in [DemoTour.Scored.Kind.star, .rating(5), .reject, .label] {
+            o.scored.record(k)
+            tour.observe(o)
+        }
+        tour.nextChapter()
+        o.inBurst = true; o.burstRest = 2; o.photo = 12
+        tour.observe(o)
+        o.scored.record(.rejectRest); o.burstRest = 0
+        tour.observe(o)
+        o = O(scored: o.scored)
+        tour.observe(o)
+        #expect(tour.stateID == "done:4")
+        tour.nextChapter()
+        return o
+    }
+
+    /// The viewer after `kinds` score changes.
+    static func scored(_ photo: Int, _ kinds: [DemoTour.Scored.Kind], burst: Bool = false, rest: Int = 0) -> O {
+        var o = viewer(photo, af: true)
+        for k in kinds { o.scored.record(k) }
+        o.inBurst = burst
+        o.burstRest = rest
+        return o
+    }
+
+    @Test func chapterThreeRatesRejectsAndLabels() {
+        let tour = Self.atChapterThree(Self.scored(1, []))
+        #expect(tour.stateID == "3.1" && tour.hint?.target == .starButton)
+        tour.observe(Self.scored(2, [.star]))
+        #expect(tour.stateID == "3.2" && tour.hint?.gesture == .hold)
+        tour.observe(Self.scored(3, [.star, .rating(4)]))
+        #expect(tour.stateID == "3.2", "four stars isn't the step")
+        tour.observe(Self.scored(4, [.star, .rating(4), .rating(5)]))
+        #expect(tour.stateID == "3.3" && tour.hint?.target == .rejectButton)
+        tour.observe(Self.scored(5, [.star, .rating(4), .rating(5), .reject]))
+        #expect(tour.stateID == "3.4" && tour.hint?.target == .labelButton)
+        tour.observe(Self.scored(5, [.star, .rating(4), .rating(5), .reject, .label]))
+        #expect(tour.stateID == "done:3" && tour.hasNextChapter)
+    }
+
+    /// On a photo that already has what the step asks for, the hint says
+    /// to go to another.
+    @Test func chapterThreeOnAPhotoThatHasItAlready() {
+        var five = Self.scored(2, [.star])
+        five.score = Score(rating: Rating(5)!)
+        let tour = Self.atChapterThree(Self.scored(1, []))
+        var three = Self.scored(1, [])
+        three.score = Score(rating: Rating(3)!)
+        tour.observe(three)
+        #expect(tour.stateID == "3.1" && tour.hint?.text == "This one has 3★ already" && tour.hint?.detour == true)
+        tour.observe(five)
+        #expect(tour.stateID == "3.2" && tour.hint?.text == "This one has 5★ already")
+        var rejected = Self.scored(3, [.star])
+        rejected.score = Score(isRejected: true)
+        tour.observe(rejected)
+        tour.observe(Self.scored(3, [.star, .rating(5)]))
+        #expect(tour.stateID == "3.3")
+        tour.observe(rejected)
+        #expect(tour.hint?.text == "This one is rejected already")
+    }
+
+    /// A score change made before the step began doesn't count for it.
+    @Test func aScoreFromBeforeTheStepDoesntCount() {
+        let tour = Self.atChapterThree(Self.scored(1, [.star]))
+        #expect(tour.stateID == "3.1")
+        tour.observe(Self.scored(2, [.star]))
+        #expect(tour.stateID == "3.1", "the tap before the chapter began")
+        tour.observe(Self.scored(2, [.star, .rating(2)]))
+        #expect(tour.stateID == "3.2", "a key's rating counts as well")
+    }
+
+    @Test func chapterFourFindsABurstWithFramesToReject() {
+        let tour = Self.atChapterThree(Self.scored(4, []))
+        tour.observe(Self.scored(4, [.star]))
+        tour.observe(Self.scored(4, [.star, .rating(5)]))
+        tour.observe(Self.scored(4, [.star, .rating(5), .reject]))
+        tour.observe(Self.scored(4, [.star, .rating(5), .reject, .label]))
+        #expect(tour.stateID == "done:3")
+        tour.nextChapter()
+        let base: [DemoTour.Scored.Kind] = [.star, .rating(5), .reject, .label]
+        #expect(tour.stateID == "4.1" && tour.hint?.target == .filmstrip)
+        // A burst with nothing left to reject: on to another.
+        tour.observe(Self.scored(5, base, burst: true, rest: 0))
+        #expect(tour.stateID == "4.1" && tour.hint?.text == "This burst is culled already")
+        tour.observe(Self.scored(12, base, burst: true, rest: 3))
+        #expect(tour.stateID == "4.2" && tour.hint?.target == .rejectButton)
+        // Moved off the burst: back to it first.
+        tour.observe(Self.scored(16, base))
+        #expect(tour.hint?.text == "Drag the filmstrip to a burst" && tour.hint?.detour == true)
+        tour.observe(Self.scored(12, base, burst: true, rest: 3))
+        tour.observe(Self.scored(12, base + [.rejectRest], burst: true, rest: 0))
+        #expect(tour.stateID == "4.3" && tour.hint?.gesture == .swipeDown)
+        var grid = O()
+        for k in base + [.rejectRest] { grid.scored.record(k) }
+        tour.observe(grid)
+        #expect(tour.stateID == "done:4" && tour.hasNextChapter)
+    }
+
+    /// Already on a burst with frames to reject when chapter 4 begins:
+    /// 4.1 is done; mid-way through rejecting there's no "culled" hint.
+    @Test func chapterFourFromABurstAndWhileRejecting() {
+        let tour = Self.atChapterThree(O())
+        var o = O(inViewer: true, photo: 1)
+        tour.observe(o)
+        for k in [DemoTour.Scored.Kind.star, .rating(5), .reject, .label] {
+            o.scored.record(k)
+            tour.observe(o)
+        }
+        o.photo = 12; o.inBurst = true; o.burstRest = 3
+        tour.observe(o)
+        tour.nextChapter()
+        #expect(tour.stateID == "4.2", "already on the bird's burst")
+        o.rejectingRest = true; o.burstRest = 0
+        tour.observe(o)
+        #expect(tour.stateID == "4.2" && tour.hint?.detour == false, "no culled hint mid-way")
+        o.rejectingRest = false; o.scored.record(.rejectRest)
+        tour.observe(o)
+        #expect(tour.stateID == "4.3")
+    }
+
+    @Test func exportWithNothingShownSaysSo() {
+        let tour = Self.atChapterThree(O())
+        var o = Self.throughChapterFour(tour)
+        o.shown = 42
+        o.filterBarOpen = true; tour.observe(o)
+        o.fiveStars = true; o.shown = 0; tour.observe(o)
+        #expect(tour.stateID == "5.3" && tour.hint?.text == "Nothing shows with this filter")
+        o.shown = 2; tour.observe(o)
+        #expect(tour.hint?.target == .exportButton && tour.hint?.detour == false)
+    }
+
+    @Test func chapterFiveFiltersAndExportsThenFinishes() {
+        let tour = Self.atChapterThree(O())
+        var o = Self.throughChapterFour(tour)
+        o.shown = 2
+
+        #expect(tour.stateID == "5.1" && tour.hint?.target == .filterButton)
+        o.filterBarOpen = true
+        tour.observe(o)
+        #expect(tour.stateID == "5.2" && tour.hint?.target == .fiveStars)
+        // The bar closed again: back to Filter.
+        o.filterBarOpen = false
+        tour.observe(o)
+        #expect(tour.hint?.text == "Tap Filter" && tour.hint?.detour == true)
+        o.filterBarOpen = true
+        tour.observe(o)
+        o.fiveStars = true
+        tour.observe(o)
+        #expect(tour.stateID == "5.3" && tour.hint?.target == .exportButton)
+        o.exportOpen = true
+        tour.observe(o)
+        #expect(tour.stateID == "done:5" && tour.finished && !tour.hasNextChapter && tour.canTryKeys)
+        #expect(tour.covered, "under the Export screen")
+        o.exportOpen = false
+        tour.observe(o)
+        #expect(!tour.covered)
+    }
+
+    @Test func theKeysChapterAfterTheEnd() {
+        let tour = Self.atChapterThree(O())
+        var o = Self.throughChapterFour(tour)
+        o.filterBarOpen = true; tour.observe(o)
+        o.fiveStars = true; tour.observe(o)
+        o.exportOpen = true; tour.observe(o)
+        o.exportOpen = false; tour.observe(o)
+        #expect(tour.canTryKeys)
+        tour.nextChapter()
+        #expect(tour.stateID == "6.1" && tour.hint?.text == "Tap a photo", "the keys work in the viewer")
+        o.inViewer = true; o.photo = 3; tour.observe(o)
+        o.photo = 4; tour.observe(o)
+        #expect(tour.stateID == "6.2" && tour.hint?.gesture == .key)
+        o.scored.record(.rating(3)); tour.observe(o)
+        o.scored.record(.reject); tour.observe(o)
+        #expect(tour.stateID == "6.4")
+        o.detailsOpen = true; tour.observe(o)
+        #expect(tour.stateID == "done:6" && tour.finished && !tour.canTryKeys)
     }
 
     @Test func chapterTwoPointsBackToTheDetailsAndThePhoto() {
@@ -107,6 +303,7 @@ struct DemoTourTests {
         #expect(settings.showAFOverlay)
         DemoTour.prepare(settings)
         #expect(!settings.showAFOverlay)
+        #expect(!settings.nextPhotoAfterRating, "chapter 3 stays on one photo")
     }
 
     @Test func offItsScreenAStepPointsTheWayBackAndStartsAgain() {

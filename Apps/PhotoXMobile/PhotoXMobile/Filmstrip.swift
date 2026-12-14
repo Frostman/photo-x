@@ -90,6 +90,7 @@ struct Filmstrip: View {
             }
         }
         .accessibilityIdentifier("viewer.filmstrip")
+        .tourTarget(.filmstrip)
     }
 
     /// Dragging moves the strip under the finger and the photo with it;

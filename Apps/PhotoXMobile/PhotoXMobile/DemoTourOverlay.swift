@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 
 /// Where each tour target is on screen, from the views that mark themselves.
@@ -9,9 +10,9 @@ struct TourTargetsKey: PreferenceKey {
 }
 
 extension View {
-    /// Marks this view as `target` for the tour's hints.
-    func tourTarget(_ target: DemoTour.Target) -> some View {
-        anchorPreference(key: TourTargetsKey.self, value: .bounds) { [target: $0] }
+    /// Marks this view as `target` for the tour's hints (nil: not one).
+    func tourTarget(_ target: DemoTour.Target?) -> some View {
+        anchorPreference(key: TourTargetsKey.self, value: .bounds) { anchor in target.map { [$0: anchor] } ?? [:] }
     }
 
     /// The tour's layer over the grid or viewer, when the window runs one.
@@ -32,7 +33,13 @@ private struct DemoTourLayer: ViewModifier {
         content
             .overlayPreferenceValue(TourTargetsKey.self) { targets in
                 if let tour {
-                    DemoTourOverlay(tour: tour, targets: targets, barAtTop: inViewer, stop: { model.stopTour() })
+                    DemoTourOverlay(tour: tour, targets: targets, barAtTop: inViewer, stop: { model.stopTour() },
+                                    tryKeys: {
+                                        // Every photo again: the keys go through what's shown.
+                                        model.filter = .none
+                                        model.filterBarOpen = false
+                                        tour.nextChapter()
+                                    })
                 }
             }
             // Without a tour nothing is watched (a pinch writes zoom often).
@@ -47,7 +54,11 @@ struct DemoTourOverlay: View {
     let targets: [DemoTour.Target: Anchor<CGRect>]
     let barAtTop: Bool
     let stop: () -> Void
+    let tryKeys: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// A keyboard is connected: the finish card offers the keys chapter
+    /// (read on appear, then kept by the connect notifications).
+    @State private var keyboard = false
 
     /// Hints hold still (Reduce Motion, and UI tests: a looping animation
     /// would keep XCUITest from ever seeing the app idle).
@@ -70,12 +81,17 @@ struct DemoTourOverlay: View {
 
     private var keysShown: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
-    /// What VoiceOver hears when the tour moves on.
+    /// What VoiceOver hears when the tour moves on (nothing while the
+    /// Export screen covers it: its end is heard once that closes).
     private var announcement: String? {
+        if tour.covered { return nil }
         if let hint = tour.hint {
             return [hint.text, hint.why].compactMap { $0 }.joined(separator: ". ")
         }
         if case .chapterDone(let c) = tour.phase {
+            if tour.finished {
+                return (["That’s the tour.", DemoTour.chapters[c].summary] + DemoTour.finishLines).joined(separator: " ")
+            }
             return "\(tour.chapterTitle): done. \(DemoTour.chapters[c].summary)"
         }
         return nil
@@ -83,6 +99,30 @@ struct DemoTourOverlay: View {
 
     var body: some View {
         GeometryReader { proxy in
+            if !tour.covered {
+                layers(in: proxy)
+            }
+        }
+        .onAppear { keyboard = GCKeyboard.coalesced != nil }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in keyboard = true }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
+            keyboard = GCKeyboard.coalesced != nil
+        }
+        .onChange(of: announcement, initial: true) { _, text in
+            guard let text else { return }
+            // After the screen change a step often brings (grid to viewer),
+            // which would otherwise cut it off.
+            var spoken = AttributedString(text)
+            spoken.accessibilitySpeechAnnouncementPriority = .high
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                // Only if it's still what's shown (a passing state isn't).
+                guard announcement == text else { return }
+                AccessibilityNotification.Announcement(spoken).post()
+            }
+        }
+    }
+
+    private func layers(in proxy: GeometryProxy) -> some View {
             ZStack(alignment: .topLeading) {
                 if let hint = tour.hint {
                     // A target scrolled out of view: the hint goes mid-screen.
@@ -99,17 +139,6 @@ struct DemoTourOverlay: View {
                 }
                 bar(in: proxy.size)
             }
-        }
-        .onChange(of: announcement, initial: true) { _, text in
-            guard let text else { return }
-            // After the screen change a step often brings (grid to viewer),
-            // which would otherwise cut it off.
-            var spoken = AttributedString(text)
-            spoken.accessibilitySpeechAnnouncementPriority = .high
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                AccessibilityNotification.Announcement(spoken).post()
-            }
-        }
     }
 
     // MARK: Hint
@@ -135,11 +164,31 @@ struct DemoTourOverlay: View {
             .accessibilityIdentifier("demo.hand")
             .accessibilityHidden(!handIsElement)
             .position(point)
-        label(hint)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: min(size.width - 32, 420))
-            .position(x: min(max(point.x, min(180, size.width / 2)), max(size.width - 180, size.width / 2)),
-                      y: labelY(point: point, rect: wide ? nil : rect, in: size))
+        if let rect, hint.target.onEdge, let side = besideRoom(rect, in: size) {
+            // Beside a button on the screen's edge, toward the middle.
+            let leading = side == .leading
+            label(hint)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: min(leading ? rect.minX - 28 : size.width - rect.maxX - 28, 360),
+                       alignment: leading ? .trailing : .leading)
+                .frame(width: leading ? rect.minX - 12 : size.width - rect.maxX - 12,
+                       alignment: leading ? .trailing : .leading)
+                .position(x: leading ? (rect.minX - 12) / 2 : rect.maxX + 12 + (size.width - rect.maxX - 12) / 2,
+                          y: rect.midY)
+        } else {
+            label(hint)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: min(size.width - 32, 420))
+                .position(x: min(max(point.x, min(180, size.width / 2)), max(size.width - 180, size.width / 2)),
+                          y: labelY(point: point, rect: wide ? nil : rect, in: size))
+        }
+    }
+
+    /// The side of `rect` with room for a label (nil: neither).
+    private func besideRoom(_ rect: CGRect, in size: CGSize) -> HorizontalEdge? {
+        if rect.minX >= 200, rect.midX > size.width / 2 { return .leading }
+        if size.width - rect.maxX >= 200, rect.midX < size.width / 2 { return .trailing }
+        return nil
     }
 
     private func labelY(point: CGPoint, rect: CGRect?, in size: CGSize) -> CGFloat {
@@ -158,7 +207,7 @@ struct DemoTourOverlay: View {
             HStack(spacing: 8) {
                 Image(systemName: hint.gesture.symbol)
                 Text(hint.text).fontWeight(.semibold)
-                if let key = hint.key, keysShown {
+                if let key = hint.key, keysShown, hint.gesture != .key {
                     Text(key).font(.caption.monospaced().weight(.semibold))
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(.white.opacity(0.18), in: .rect(cornerRadius: 5))
@@ -215,20 +264,34 @@ struct DemoTourOverlay: View {
     private var chapterCard: some View {
         VStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill").font(.title).foregroundStyle(.green)
-            Text("\(tour.chapterTitle): done").font(.headline)
+            Text(tour.finished ? "That’s the tour" : "\(tour.chapterTitle): done").font(.headline)
             if case .chapterDone(let c) = tour.phase {
                 Text(DemoTour.chapters[c].summary).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             if tour.hasNextChapter {
-                Button("Next chapter") { tour.nextChapter() }
-                    .buttonStyle(.glassProminent)
-                    .accessibilityIdentifier("demo.nextChapter")
+                HStack(spacing: 10) {
+                    Button("Done", action: stop)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("demo.done")
+                    Button("Next chapter") { tour.nextChapter() }
+                        .buttonStyle(.glassProminent)
+                        .accessibilityIdentifier("demo.nextChapter")
+                }
             } else {
-                Text("More chapters are on the way. Keep trying things on the demo shoot.")
-                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button("Done", action: stop)
-                    .buttonStyle(.glassProminent)
-                    .accessibilityIdentifier("demo.done")
+                // The end: how to go on from here.
+                ForEach(DemoTour.finishLines, id: \.self) { line in
+                    Text(line).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                HStack(spacing: 10) {
+                    if tour.canTryKeys && keyboard {
+                        Button("Try the keys", action: tryKeys)
+                            .buttonStyle(.glass)
+                            .accessibilityIdentifier("demo.tryKeys")
+                    }
+                    Button("Done", action: stop)
+                        .buttonStyle(.glassProminent)
+                        .accessibilityIdentifier("demo.done")
+                }
             }
         }
         .padding(20)
@@ -250,7 +313,7 @@ private struct HintHand: View {
             frame(progress: 0.5)
         } else {
             TimelineView(.animation) { context in
-                let period = gesture == .doubleTap ? 1.4 : 1.6
+                let period = gesture == .doubleTap ? 1.4 : gesture == .hold ? 2 : 1.6
                 let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
                 frame(progress: t)
             }
@@ -260,9 +323,10 @@ private struct HintHand: View {
     private var travel: CGSize {
         switch gesture {
         case .swipeLeft: CGSize(width: -110, height: 0)
+        case .drag: CGSize(width: -90, height: 0)
         case .swipeUp: CGSize(width: 0, height: -90)
         case .swipeDown: CGSize(width: 0, height: 90)
-        case .tap, .doubleTap: .zero
+        case .tap, .doubleTap, .hold, .key: .zero
         }
     }
 
@@ -280,7 +344,16 @@ private struct HintHand: View {
                     .foregroundStyle(.white.opacity(0.85))
                     .shadow(radius: 4)
                     .offset(x: travel.width * 0.55, y: travel.height * 0.55)
-            } else {
+            } else if gesture == .hold {
+                // A hold: a ring that fills in slowly and stays a moment.
+                let fill = still ? 1 : min(t / 0.7, 1)
+                Circle()
+                    .trim(from: 0, to: fill)
+                    .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 58, height: 58)
+                    .opacity(still || t < 0.9 ? 1 : (1 - t) / 0.1)
+            } else if gesture != .key {
                 // Taps: a ring that pulses out (twice for a double tap).
                 let pulse = gesture == .doubleTap ? (t < 0.5 ? t * 2 : (t - 0.5) * 2) : t
                 Circle()
@@ -288,7 +361,7 @@ private struct HintHand: View {
                     .frame(width: 30 + 50 * pulse, height: 30 + 50 * pulse)
                     .opacity(still ? 0.8 : 1 - pulse)
             }
-            Image(systemName: "hand.point.up.left.fill")
+            Image(systemName: gesture == .key ? "keyboard" : "hand.point.up.left.fill")
                 .font(.system(size: 44))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
@@ -299,7 +372,7 @@ private struct HintHand: View {
 
     private var arrowSymbol: String {
         switch gesture {
-        case .swipeLeft: "arrow.left"
+        case .swipeLeft, .drag: "arrow.left"
         case .swipeUp: "arrow.up"
         default: "arrow.down"
         }

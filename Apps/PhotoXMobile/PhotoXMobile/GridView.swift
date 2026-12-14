@@ -200,6 +200,7 @@ struct GridView: View {
                 .buttonStyle(.glass)
                 .disabled(shoot.shown.isEmpty)
                 .accessibilityIdentifier("grid.export")
+                .tourTarget(.exportButton)
         }
         let shootButtons = HStack(spacing: 8) {
             Button("Settings", systemImage: "gearshape") { showingSettings = true }

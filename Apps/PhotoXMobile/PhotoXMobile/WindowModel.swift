@@ -424,7 +424,20 @@ final class WindowModel {
         DemoTour.Observed(inViewer: viewer != nil, photo: viewer?.index,
                           zoomPercent: viewer.map { $0.zoom > 0 ? Int(($0.zoom * 100).rounded()) : 0 },
                           zoomedIn: viewer?.zoomedIn ?? false,
-                          detailsOpen: detailsOpen, afOverlay: settings.showAFOverlay)
+                          detailsOpen: detailsOpen, afOverlay: settings.showAFOverlay,
+                          inBurst: viewer.map { $0.bursts.range(at: $0.index) != nil } ?? false,
+                          burstRest: viewer.map { rejectRestTargets(of: $0.current.id).count } ?? 0,
+                          filterBarOpen: filterBarOpen, fiveStars: filter.kinds.contains(.stars(5)),
+                          exportOpen: export != nil, scored: tourScored,
+                          score: viewer.map { currentScore($0.current.id) }, tapStars: settings.defaultRating.stars,
+                          rejectingRest: rejectingRest, shown: shownPositions?.count ?? 0)
+    }
+
+    /// Score changes made while the tour runs (its steps watch them).
+    private var tourScored = DemoTour.Scored()
+
+    private func tourRecord(_ kind: DemoTour.Scored.Kind) {
+        if tour != nil { tourScored.record(kind) }
     }
 
     /// The tour's settings while it runs (nil: the app's): every step works
@@ -436,6 +449,7 @@ final class WindowModel {
     func stopTour() {
         tour = nil
         tourSettings = nil
+        tourScored = DemoTour.Scored()
     }
 
     /// Opens a fresh run of the demo shoot, generating it first if this
@@ -750,13 +764,22 @@ final class WindowModel {
         // One at a time, each from the score the previous one left, so
         // quick presses never compute from a stale score.
         let previous = scoringTail
+        let changed = ChangedFlag()
         let task = Task { @MainActor in
             _ = await previous?.value
-            return await self.scoreNow(action, photo: id, pin: pin)
+            let result = await self.scoreNow(action, photo: id, pin: pin)
+            changed.value = result.changed
+            return result.ok
         }
         scoringTail = task
-        return await task.value
+        let ok = await task.value
+        // The tour counts only a real change (★★★★★ on a 5★ photo isn't one).
+        if changed.value, pin == nil { tourRecord(DemoTour.Scored.kind(action)) }
+        return ok
     }
+
+    /// Whether a queued score action changed the score (set when it ran).
+    @MainActor private final class ChangedFlag { var value = false }
 
     /// Sets the photo's `xmp:Rating` to exactly `rating` (nil: none), the
     /// same way a tap changes it. Labs' card test restores ratings with it.
@@ -777,16 +800,20 @@ final class WindowModel {
 
     private var scoringTail: Task<Bool, Never>?
 
-    private func scoreNow(_ action: ScoreAction, photo id: String, pin: CardTestPin?) async -> Bool {
-        await change(photo: id, pin: pin) { before in
+    /// `ok`: as `change`; `changed`: saved, and the score was different after.
+    private func scoreNow(_ action: ScoreAction, photo id: String, pin: CardTestPin?) async -> (ok: Bool, changed: Bool) {
+        var changed = false
+        let ok = await change(photo: id, pin: pin) { before in
             let after = before.applying(action)
             guard after != before else { return nil }
+            changed = true
             var intent = SidecarIntent()
             let (b, a) = (SidecarFields(before), SidecarFields(after))
             if a.rating != b.rating { intent.rating = .some(a.rating) }
             if a.label != b.label { intent.label = .some(a.label) }
             return (intent, after)
         }
+        return (ok, ok && changed)
     }
 
     /// Journals and queues the change `make` derives from the photo's shown
@@ -886,6 +913,7 @@ final class WindowModel {
             scoringTail = task
             if await task.value { done += 1 }
         }
+        if done > 0 { tourRecord(.rejectRest) }
         return done
     }
 

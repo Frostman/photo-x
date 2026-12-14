@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PhotoXModel
 
 /// The guided tour over the demo shoot (style B: hints, nothing dims). A
 /// step is done when the app's own state changes the way the step asks,
@@ -21,19 +22,82 @@ final class DemoTour {
         var detailsOpen = false
         /// The AF overlay setting (the tour's own).
         var afOverlay = false
+        /// The viewer's photo is a burst frame.
+        var inBurst = false
+        /// Frames "Reject N other frames" would reject from the viewer's photo.
+        var burstRest = 0
+        var filterBarOpen = false
+        /// The filter shows 5★ photos.
+        var fiveStars = false
+        var exportOpen = false
+        /// Score changes made in this window during the tour.
+        var scored = Scored()
+        /// The viewer's photo's score, and the stars a tap on ★ sets.
+        var score: Score?
+        var tapStars = 3
+        /// "Reject N other frames" is under way (frame by frame).
+        var rejectingRest = false
+        /// Photos the grid shows (Export needs one).
+        var shown = 0
+    }
+
+    /// The tour's record of score changes: how many, and the last one.
+    struct Scored: Equatable {
+        enum Kind: Equatable {
+            /// A tap on ★ (the default rating).
+            case star
+            /// A value from ★'s list, or keys 1–5.
+            case rating(Int)
+            case reject, unreject, clear
+            /// A colour, by tap, list or key.
+            case label
+            /// "Reject N other frames" (G).
+            case rejectRest
+        }
+
+        private(set) var count = 0
+        private(set) var last: Kind?
+
+        mutating func record(_ kind: Kind) {
+            count += 1
+            last = kind
+        }
+
+        /// A change since `start` whose kind `matches`.
+        func since(_ start: Scored, _ matches: (Kind) -> Bool) -> Bool {
+            count > start.count && last.map(matches) == true
+        }
+
+        static func kind(_ action: ScoreAction) -> Kind {
+            switch action {
+            case .starTap: .star
+            case .setRating(let r): .rating(r.stars)
+            case .rejectTap: .reject
+            case .unreject: .unreject
+            case .clearRating: .clear
+            case .labelTap, .setLabel: .label
+            }
+        }
     }
 
     enum Gesture: Equatable {
         case tap, doubleTap, swipeLeft, swipeUp, swipeDown
+        /// A long press (a button's list of values).
+        case hold
+        /// Along the filmstrip.
+        case drag
+        /// A key on a keyboard.
+        case key
 
         /// The SF Symbol the hint's label leads with.
         var symbol: String {
             switch self {
-            case .tap: "hand.tap"
-            case .doubleTap: "hand.tap"
-            case .swipeLeft: "hand.draw"
+            case .tap, .doubleTap: "hand.tap"
+            case .hold: "hand.tap.fill"
+            case .swipeLeft, .drag: "hand.draw"
             case .swipeUp: "arrow.up"
             case .swipeDown: "arrow.down"
+            case .key: "keyboard"
             }
         }
     }
@@ -46,6 +110,14 @@ final class DemoTour {
         case photo
         /// The details panel's AF overlay button.
         case afToggle
+        /// The viewer's rating buttons, on the screen's edge.
+        case starButton, labelButton, rejectButton
+        case filmstrip
+        /// The grid header's buttons and the filter bar's 5★.
+        case filterButton, fiveStars, exportButton
+
+        /// A button on the screen's side: the label goes beside it.
+        var onEdge: Bool { self == .starButton || self == .labelButton || self == .rejectButton }
     }
 
     /// Where a step happens.
@@ -53,12 +125,15 @@ final class DemoTour {
         case grid, viewer
         /// The viewer with its details panel open.
         case details
+        /// The grid with its filter bar open.
+        case filterBar
 
         func holds(_ o: Observed) -> Bool {
             switch self {
             case .grid: !o.inViewer
             case .viewer: o.inViewer
             case .details: o.inViewer && o.detailsOpen
+            case .filterBar: !o.inViewer && o.filterBarOpen
             }
         }
     }
@@ -78,11 +153,14 @@ final class DemoTour {
         var needsFit = false
         /// Done: `now` differs from `start` the way the step asks.
         let done: @MainActor (_ start: Observed, _ now: Observed) -> Bool
-        /// Its end state already true (nothing to do yet): the way to undo it first.
+        /// Nothing to do yet (its end state already true, or the wrong
+        /// photo): the way to get there first.
         var undo: (@MainActor (Observed) -> Hint?)? = nil
         /// A state that counts as a fresh start (e.g. zoomed back out), or
         /// that isn't a start at all yet (nil: any state is).
         var restartsAt: (@MainActor (Observed) -> Bool?)? = nil
+        /// Already where the step leads (a place to get to): it's done.
+        var doneIfThere: (@MainActor (Observed) -> Bool)? = nil
 
         static func == (a: Step, b: Step) -> Bool { a.id == b.id }
     }
@@ -92,6 +170,8 @@ final class DemoTour {
         let steps: [Step]
         /// The chapter-end card's line.
         let summary: String
+        /// Offered at the end, not part of the run (the keys, with a keyboard).
+        var extra = false
     }
 
     /// What's on screen: a step's hint, or the one that gets back to its place.
@@ -109,6 +189,16 @@ final class DemoTour {
         case step(chapter: Int, step: Int)
         case chapterDone(Int)
     }
+
+    /// A score step on a photo that already has what it asks for.
+    private static func another(_ text: String) -> Hint {
+        Hint(text: text, why: "Swipe left for another photo.", key: "→", gesture: .swipeLeft, target: .photo, detour: true)
+    }
+
+    private static let toBurst = Hint(text: "Drag the filmstrip to a burst", why: "Blue bars mark bursts.", key: "⌘→",
+                                      gesture: .drag, target: .filmstrip, detour: true)
+    private static let burstCulled = Hint(text: "This burst is culled already", why: "Drag on to another burst.", key: "⌘→",
+                                          gesture: .drag, target: .filmstrip, detour: true)
 
     static let chapters: [Chapter] = [
         Chapter(title: "Look around", steps: [
@@ -142,12 +232,96 @@ final class DemoTour {
                  key: "I", gesture: .swipeDown, target: .photo, place: .details, needsFit: true,
                  done: { start, now in start.detailsOpen && !now.detailsOpen }),
         ], summary: "You can read a photo’s details and see where the camera focused."),
+        Chapter(title: "Rate and reject", steps: [
+            Step(id: "3.1", hint: "Tap ★ to rate", why: "Saved at once in the photo’s .xmp sidecar, which Lightroom reads too.",
+                 key: "1–5", gesture: .tap, target: .starButton, place: .viewer,
+                 done: { start, now in now.scored.since(start.scored) { $0 == .star || isRating($0) } },
+                 undo: { now in now.score?.rating.stars == now.tapStars ? another("This one has \(now.tapStars)★ already") : nil }),
+            Step(id: "3.2", hint: "Hold ★ and pick ★★★★★", why: "Holding a button lists every value.",
+                 key: "5", gesture: .hold, target: .starButton, place: .viewer,
+                 done: { start, now in now.scored.since(start.scored) { $0 == .rating(5) } },
+                 undo: { now in now.score?.rating.stars == 5 ? another("This one has 5★ already") : nil }),
+            Step(id: "3.3", hint: "Tap ✕ to reject", why: "On a rejected photo it turns into Unreject.",
+                 key: "R", gesture: .tap, target: .rejectButton, place: .viewer,
+                 done: { start, now in now.scored.since(start.scored) { $0 == .reject } },
+                 undo: { now in now.score?.isRejected == true ? another("This one is rejected already") : nil }),
+            Step(id: "3.4", hint: "Hold the dot for a colour", why: "A tap sets the colour it shows; the list has them all.",
+                 key: "⇧1–5", gesture: .hold, target: .labelButton, place: .viewer,
+                 done: { start, now in now.scored.since(start.scored) { $0 == .label } }),
+        ], summary: "You can rate, reject and label; each change goes straight into the photo’s sidecar. In your own shoots the next photo comes up after a rating (Settings: Next photo after rating)."),
+        Chapter(title: "Bursts", steps: [
+            Step(id: "4.1", hint: "Drag the filmstrip to a burst", why: "Blue bars mark bursts, like the bird taking off.",
+                 key: "⌘→", gesture: .drag, target: .filmstrip, place: .viewer,
+                 done: { start, now in now.burstRest > 0 && now.photo != start.photo },
+                 undo: { now in now.inBurst && now.burstRest == 0 ? burstCulled : nil },
+                 doneIfThere: { now in now.burstRest > 0 }),
+            Step(id: "4.2", hint: "Hold ✕ and reject the other frames", why: "This frame stays; starred frames are kept too.",
+                 key: "G", gesture: .hold, target: .rejectButton, place: .viewer,
+                 done: { start, now in now.scored.since(start.scored) { $0 == .rejectRest } },
+                 // Mid-way through rejecting, the count runs down: no hint about it.
+                 undo: { now in now.burstRest > 0 || now.rejectingRest ? nil : now.inBurst ? burstCulled : toBurst }),
+            Step(id: "4.3", hint: "Swipe down for the grid", why: "The blue bar marks the burst there too.",
+                 key: nil, gesture: .swipeDown, target: .photo, place: .viewer, needsFit: true,
+                 done: { start, now in start.inViewer && !now.inViewer }),
+        ], summary: "You can find a burst, keep its best frame and reject the rest in one go."),
+        Chapter(title: "Find and finish", steps: [
+            Step(id: "5.1", hint: "Tap Filter", why: nil, key: nil, gesture: .tap, target: .filterButton, place: .grid,
+                 done: { start, now in !start.filterBarOpen && now.filterBarOpen },
+                 undo: { now in now.filterBarOpen ? Hint(text: "Tap Filter to hide the bar", why: "Then tap it again.", key: nil, gesture: .tap, target: .filterButton, detour: true) : nil },
+                 restartsAt: { now in !now.filterBarOpen }),
+            Step(id: "5.2", hint: "Tap 5★ for your best", why: "Only those show now; tap more to add them.",
+                 key: nil, gesture: .tap, target: .fiveStars, place: .filterBar,
+                 done: { start, now in !start.fiveStars && now.fiveStars },
+                 undo: { now in now.fiveStars ? Hint(text: "Tap 5★ to turn it off", why: "Then tap it again.", key: nil, gesture: .tap, target: .fiveStars, detour: true) : nil },
+                 restartsAt: { now in !now.fiveStars }),
+            Step(id: "5.3", hint: "Tap Export", why: "It copies what the grid shows. The demo stops at its screen.",
+                 key: nil, gesture: .tap, target: .exportButton, place: .grid,
+                 done: { start, now in !start.exportOpen && now.exportOpen },
+                 undo: { now in
+                     guard now.shown == 0 else { return nil }
+                     return Hint(text: "Nothing shows with this filter", why: "Tap Filter, then turn some off.", key: nil,
+                                 gesture: .tap, target: now.filterBarOpen ? .fiveStars : .filterButton, detour: true)
+                 }),
+        ], summary: "You can find your picks and export them with their sidecars."),
+        Chapter(title: "Keys", steps: [
+            Step(id: "6.1", hint: "Press → for the next photo", why: "← goes back; ⌘→ jumps to the next burst.",
+                 key: "→", gesture: .key, target: .photo, place: .viewer,
+                 done: { start, now in now.photo != nil && now.photo != start.photo }),
+            Step(id: "6.2", hint: "Press 1–5 to rate", why: "0 clears; ⇧1–5 sets a colour.",
+                 key: "1–5", gesture: .key, target: .photo, place: .viewer,
+                 done: { start, now in now.scored.since(start.scored) { isRating($0) } }),
+            Step(id: "6.3", hint: "Press R to reject", why: "G rejects the rest of a burst.",
+                 key: "R", gesture: .key, target: .photo, place: .viewer,
+                 done: { start, now in now.scored.since(start.scored) { $0 == .reject } }),
+            Step(id: "6.4", hint: "Press I for details", why: "A shows the focus points; Space zooms to 100%.",
+                 key: "I", gesture: .key, target: .photo, place: .viewer,
+                 done: { start, now in !start.detailsOpen && now.detailsOpen },
+                 undo: { now in now.detailsOpen ? Hint(text: "Press I to close details", why: "Then press it again.", key: "I", gesture: .key, target: .photo, detour: true) : nil },
+                 restartsAt: { now in !now.detailsOpen }),
+        ], summary: "Press ? any time for every key.", extra: true),
+    ]
+
+    private static func isRating(_ kind: Scored.Kind) -> Bool {
+        if case .rating = kind { return true }
+        return false
+    }
+
+    /// The chapters every tour runs (the keys come after, when offered).
+    static let mainChapters = chapters.prefix { !$0.extra }.count
+
+    /// The finish card's lines: how to go on.
+    static let finishLines = [
+        "To cull your own shoot, close the demo with ✕ and open a folder, card or share.",
+        "Run the tour again from Settings → Labs.",
     ]
 
     /// The tour's settings as it begins: the focus points start hidden, so
-    /// turning them on in chapter 2 shows something.
+    /// turning them on in chapter 2 shows something; the viewer stays on
+    /// the photo after a rating, so chapter 3's steps follow on one photo
+    /// (the next one may already have what a step asks for).
     static func prepare(_ settings: AppSettings) {
         settings.showAFOverlay = false
+        settings.nextPhotoAfterRating = false
     }
 
     private(set) var phase: Phase = .step(chapter: 0, step: 0)
@@ -172,6 +346,9 @@ final class DemoTour {
         return "\(s + 1)/\(Self.chapters[c].steps.count)"
     }
 
+    /// The Export screen is over the grid: nothing of the tour shows.
+    var covered: Bool { last.exportOpen }
+
     /// The hint to show now (nil between steps).
     var hint: Hint? {
         guard let step else { return nil }
@@ -182,15 +359,22 @@ final class DemoTour {
             return Hint(text: step.hint, why: step.why, key: step.key, gesture: step.gesture, target: step.target, detour: false)
         }
         // Off the step's screen: point the way back, don't stall.
-        if step.place != .grid, !o.inViewer {
-            return Hint(text: "Tap a photo", why: nil, key: nil, gesture: .tap, target: .firstTile, detour: true)
+        switch step.place {
+        case .viewer, .details:
+            if !o.inViewer { return Self.tapAPhoto }
+            // Every way from the viewer's photo is a swipe.
+            if o.zoomedIn { return Self.toFit }
+            return Hint(text: "Swipe up for details", why: nil, key: "I", gesture: .swipeUp, target: .photo, detour: true)
+        case .grid, .filterBar:
+            if o.inViewer {
+                if o.zoomedIn { return Self.toFit }
+                return Hint(text: "Swipe down for the grid", why: nil, key: nil, gesture: .swipeDown, target: .photo, detour: true)
+            }
+            return Hint(text: "Tap Filter", why: nil, key: nil, gesture: .tap, target: .filterButton, detour: true)
         }
-        // Every way back from the viewer is a swipe.
-        if o.zoomedIn { return Self.toFit }
-        return step.place == .grid
-            ? Hint(text: "Swipe down for the grid", why: nil, key: nil, gesture: .swipeDown, target: .photo, detour: true)
-            : Hint(text: "Swipe up for details", why: nil, key: "I", gesture: .swipeUp, target: .photo, detour: true)
     }
+
+    private static let tapAPhoto = Hint(text: "Tap a photo", why: nil, key: nil, gesture: .tap, target: .firstTile, detour: true)
 
     /// Zoomed in, swipes wait: back to fit first.
     private static let toFit = Hint(text: "Double-tap to fit", why: "Swipes wait while it’s zoomed.", key: "Space",
@@ -227,6 +411,7 @@ final class DemoTour {
         } else if start == nil {
             start = now
         }
+        if start != nil, step.doneIfThere?(now) == true { advance() }
     }
 
     private func advance() {
@@ -240,13 +425,25 @@ final class DemoTour {
         }
     }
 
-    /// Whether a chapter follows the one just done.
+    /// Whether a chapter of the run follows the one just done.
     var hasNextChapter: Bool {
         guard case .chapterDone(let c) = phase else { return false }
-        return c + 1 < Self.chapters.count
+        return c + 1 < Self.mainChapters
     }
 
-    /// From a chapter's end card to the next chapter.
+    /// The run is over: the finish card (after the last chapter, or the keys).
+    var finished: Bool {
+        guard case .chapterDone(let c) = phase else { return false }
+        return c + 1 >= Self.mainChapters
+    }
+
+    /// The keys chapter can follow (the card offers it with a keyboard).
+    var canTryKeys: Bool {
+        guard case .chapterDone(let c) = phase else { return false }
+        return c + 1 == Self.mainChapters && c + 1 < Self.chapters.count
+    }
+
+    /// From a chapter's end card to the next chapter (or the keys).
     func nextChapter() {
         guard case .chapterDone(let c) = phase, c + 1 < Self.chapters.count else { return }
         phase = .step(chapter: c + 1, step: 0)

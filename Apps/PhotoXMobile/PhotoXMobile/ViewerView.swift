@@ -1318,6 +1318,7 @@ struct RatingButtons: View {
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel("Label \(SidecarFields.labelName(app.defaultLabel))")
         .accessibilityIdentifier("rating.label")
+        .tourTarget(.labelButton)
     }
 
     private var starButton: some View {
@@ -1348,6 +1349,7 @@ struct RatingButtons: View {
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel("Star, \(app.defaultRating.stars)")
         .accessibilityIdentifier("rating.star")
+        .tourTarget(.starButton)
     }
 
     // The same slot either way, so the bar doesn't move. Like the other
@@ -1385,6 +1387,7 @@ struct RatingButtons: View {
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel(rejected ? "Unreject" : "Reject")
         .accessibilityIdentifier("rating.reject")
+        .tourTarget(.rejectButton)
     }
 
     private func act(_ action: ScoreAction) {
