@@ -5,37 +5,39 @@ import PhotoXModel
 import PhotoXSidecar
 import SwiftUI
 
-/// Settings kept on this device.
+/// Settings kept on this device, or the guided tour's own (`forTour`),
+/// which are never saved.
 @MainActor @Observable
 final class AppSettings {
-    private let defaults: UserDefaults
+    /// nil: not saved anywhere (the tour's).
+    private let defaults: UserDefaults?
 
-    var leftHanded: Bool { didSet { defaults.set(leftHanded, forKey: "leftHanded") } }
-    var showExposurePill: Bool { didSet { defaults.set(showExposurePill, forKey: "showExposurePill") } }
-    var showAFOverlay: Bool { didSet { defaults.set(showAFOverlay, forKey: "showAFOverlay") } }
-    var nextPhotoAfterRating: Bool { didSet { defaults.set(nextPhotoAfterRating, forKey: "nextPhotoAfterRating") } }
-    var defaultRating: Rating { didSet { defaults.set(defaultRating.stars, forKey: "defaultRating") } }
-    var defaultLabel: ColorLabel { didSet { defaults.set(defaultLabel.rawValue, forKey: "defaultLabel") } }
+    var leftHanded: Bool { didSet { defaults?.set(leftHanded, forKey: "leftHanded") } }
+    var showExposurePill: Bool { didSet { defaults?.set(showExposurePill, forKey: "showExposurePill") } }
+    var showAFOverlay: Bool { didSet { defaults?.set(showAFOverlay, forKey: "showAFOverlay") } }
+    var nextPhotoAfterRating: Bool { didSet { defaults?.set(nextPhotoAfterRating, forKey: "nextPhotoAfterRating") } }
+    var defaultRating: Rating { didSet { defaults?.set(defaultRating.stars, forKey: "defaultRating") } }
+    var defaultLabel: ColorLabel { didSet { defaults?.set(defaultLabel.rawValue, forKey: "defaultLabel") } }
     /// Zooming up to 100% switches the HIF/JPG to the RAW (off by default).
-    var switchToRAWAbove100: Bool { didSet { defaults.set(switchToRAWAbove100, forKey: "switchToRAWAbove100") } }
+    var switchToRAWAbove100: Bool { didSet { defaults?.set(switchToRAWAbove100, forKey: "switchToRAWAbove100") } }
     /// 100% is one photo pixel per point instead of per screen pixel (off:
     /// per screen pixel, as on the Mac).
-    var hundredPercentPerPoint: Bool { didSet { defaults.set(hundredPercentPerPoint, forKey: "hundredPercentPerPoint") } }
+    var hundredPercentPerPoint: Bool { didSet { defaults?.set(hundredPercentPerPoint, forKey: "hundredPercentPerPoint") } }
     /// G rejects every other frame of the burst, not just the unrated ones
     /// (stars protect a frame by default; a colour label alone doesn't).
-    var gRejectsAll: Bool { didSet { defaults.set(gRejectsAll, forKey: "gRejectsAll") } }
+    var gRejectsAll: Bool { didSet { defaults?.set(gRejectsAll, forKey: "gRejectsAll") } }
     /// The viewer's filmstrip (on by default, as in Photos and on the Mac).
-    var showFilmstrip: Bool { didSet { defaults.set(showFilmstrip, forKey: "showFilmstrip") } }
+    var showFilmstrip: Bool { didSet { defaults?.set(showFilmstrip, forKey: "showFilmstrip") } }
     /// The filmstrip in its own full-width row above the bottom buttons
     /// instead of between them (off by default).
-    var filmstripAbove: Bool { didSet { defaults.set(filmstripAbove, forKey: "filmstripAbove") } }
+    var filmstripAbove: Bool { didSet { defaults?.set(filmstripAbove, forKey: "filmstripAbove") } }
     /// Bursts on the filmstrip, drawn as in the grid.
-    var filmstripBursts: Bool { didSet { defaults.set(filmstripBursts, forKey: "filmstripBursts") } }
+    var filmstripBursts: Bool { didSet { defaults?.set(filmstripBursts, forKey: "filmstripBursts") } }
     /// Stars, labels and dimmed rejects on the filmstrip.
-    var filmstripMarks: Bool { didSet { defaults.set(filmstripMarks, forKey: "filmstripMarks") } }
+    var filmstripMarks: Bool { didSet { defaults?.set(filmstripMarks, forKey: "filmstripMarks") } }
     /// The viewer's rating buttons, top to bottom; the ones left out are hidden.
     var ratingButtons: [RatingButton] {
-        didSet { defaults.set(RatingButton.stored(ratingButtons), forKey: "ratingButtons") }
+        didSet { defaults?.set(RatingButton.stored(ratingButtons), forKey: "ratingButtons") }
     }
     /// nil: the system's text size.
     var textSize: DynamicTypeSize? {
@@ -43,7 +45,7 @@ final class AppSettings {
             // Optionals start as nil, so loading it in init lands here too:
             // save only a real change (a test's launch-only value never).
             let name = textSize.map(TextSize.name)
-            if defaults.string(forKey: "textSize") != name { defaults.set(name, forKey: "textSize") }
+            if defaults?.string(forKey: "textSize") != name { defaults?.set(name, forKey: "textSize") }
         }
     }
 
@@ -54,27 +56,38 @@ final class AppSettings {
 
     /// A saved switch, or `fallback` when there's none. Read with `bool`,
     /// which also takes a launch argument's "NO" (a test's), unlike `as? Bool`.
-    private static func bool(_ defaults: UserDefaults, _ key: String, else fallback: Bool) -> Bool {
-        defaults.object(forKey: key) == nil ? fallback : defaults.bool(forKey: key)
+    private static func bool(_ defaults: UserDefaults?, _ key: String, else fallback: Bool) -> Bool {
+        guard let defaults, defaults.object(forKey: key) != nil else { return fallback }
+        return defaults.bool(forKey: key)
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
-        leftHanded = defaults.bool(forKey: "leftHanded")
-        showExposurePill = defaults.object(forKey: "showExposurePill") as? Bool ?? true
-        showAFOverlay = defaults.object(forKey: "showAFOverlay") as? Bool ?? true
-        nextPhotoAfterRating = defaults.object(forKey: "nextPhotoAfterRating") as? Bool ?? true
-        defaultRating = Rating(defaults.object(forKey: "defaultRating") as? Int ?? 3) ?? Rating(3)!
-        defaultLabel = ColorLabel(rawValue: defaults.string(forKey: "defaultLabel") ?? "") ?? .green
-        switchToRAWAbove100 = defaults.bool(forKey: "switchToRAWAbove100")
-        hundredPercentPerPoint = defaults.bool(forKey: "hundredPercentPerPoint")
-        gRejectsAll = defaults.bool(forKey: "gRejectsAll")
+        leftHanded = Self.bool(defaults, "leftHanded", else: false)
+        showExposurePill = defaults?.object(forKey: "showExposurePill") as? Bool ?? true
+        showAFOverlay = defaults?.object(forKey: "showAFOverlay") as? Bool ?? true
+        nextPhotoAfterRating = defaults?.object(forKey: "nextPhotoAfterRating") as? Bool ?? true
+        defaultRating = Rating(defaults?.object(forKey: "defaultRating") as? Int ?? 3) ?? Rating(3)!
+        defaultLabel = ColorLabel(rawValue: defaults?.string(forKey: "defaultLabel") ?? "") ?? .green
+        switchToRAWAbove100 = Self.bool(defaults, "switchToRAWAbove100", else: false)
+        hundredPercentPerPoint = Self.bool(defaults, "hundredPercentPerPoint", else: false)
+        gRejectsAll = Self.bool(defaults, "gRejectsAll", else: false)
         showFilmstrip = Self.bool(defaults, "showFilmstrip", else: true)
-        filmstripAbove = defaults.bool(forKey: "filmstripAbove")
+        filmstripAbove = Self.bool(defaults, "filmstripAbove", else: false)
         filmstripBursts = Self.bool(defaults, "filmstripBursts", else: true)
         filmstripMarks = Self.bool(defaults, "filmstripMarks", else: true)
-        ratingButtons = defaults.string(forKey: "ratingButtons").map(RatingButton.parse) ?? RatingButton.standard
-        textSize = defaults.string(forKey: "textSize").flatMap(TextSize.size(named:))
+        ratingButtons = defaults?.string(forKey: "ratingButtons").map(RatingButton.parse) ?? RatingButton.standard
+        textSize = defaults?.string(forKey: "textSize").flatMap(TextSize.size(named:))
+    }
+
+    /// The guided tour's settings: the app's own defaults, so every step
+    /// works as its hint says, but your hand and text size. Never saved;
+    /// they go with the tour.
+    static func forTour(from yours: AppSettings) -> AppSettings {
+        let tour = AppSettings(defaults: nil)
+        tour.leftHanded = yours.leftHanded
+        tour.textSize = yours.textSize
+        return tour
     }
 }
 
@@ -179,6 +192,14 @@ struct SettingsView: View {
         @Bindable var settings = app.settings
         NavigationStack {
             Form {
+                if app.tourSettings != nil {
+                    Section {
+                        Label("These are the tour’s own settings. Changes here last until the tour ends; yours come back then.",
+                              systemImage: "play.circle")
+                            .font(.footnote)
+                            .accessibilityIdentifier("settings.tourNote")
+                    }
+                }
                 Section("Viewer") {
                     Toggle("Left-handed", isOn: $settings.leftHanded).accessibilityIdentifier("settings.leftHanded")
                     Toggle("Exposure pill", isOn: $settings.showExposurePill)

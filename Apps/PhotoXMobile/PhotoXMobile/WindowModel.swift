@@ -244,7 +244,8 @@ final class WindowModel {
     private var exportFS: any ExportFileSystem { app.exportFS }
     var queue: SidecarWriteQueue { app.queue }
     var scoringUnavailable: String? { app.scoringUnavailable }
-    var settings: AppSettings { app.settings }
+    /// The app's settings, or the tour's own while it runs.
+    var settings: AppSettings { tourSettings ?? app.settings }
     var labs: LabsModel { app.labs }
     var cardTest: CardTestModel { app.cardTest }
     var photosLibrary: any PhotosLibrary { app.photosLibrary }
@@ -425,8 +426,16 @@ final class WindowModel {
                           detailsOpen: detailsOpen)
     }
 
-    /// Ends the tour; the demo shoot stays open to try things.
-    func stopTour() { tour = nil }
+    /// The tour's settings while it runs (nil: the app's): every step works
+    /// as its hint says, and nothing the tour changes reaches yours.
+    private(set) var tourSettings: AppSettings?
+
+    /// Ends the tour; the demo shoot stays open to try things, with your
+    /// settings back.
+    func stopTour() {
+        tour = nil
+        tourSettings = nil
+    }
 
     /// Opens a fresh run of the demo shoot, generating it first if this
     /// device doesn't have it yet (shown as preparing, photo by photo).
@@ -457,6 +466,7 @@ final class WindowModel {
             await open(session, dngIsRAW: true, displayName: Self.demoName)
             if withTour, isDemo, demoSession == session {
                 // Its starting point now: it hears only changes from here on.
+                tourSettings = AppSettings.forTour(from: app.settings)
                 let tour = DemoTour()
                 tour.observe(tourObserved)
                 self.tour = tour
@@ -479,7 +489,7 @@ final class WindowModel {
     private func endDemo(keeping url: URL? = nil) {
         guard let session = demoSession, session != url else { return }
         demoSession = nil
-        tour = nil
+        stopTour()
         let app = self.app
         Task { await app.endDemo(session) }
     }

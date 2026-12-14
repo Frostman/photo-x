@@ -51,6 +51,31 @@ struct SettingsTests {
         #expect(saved == Set(AppSettings.keys))
     }
 
+    /// The tour's settings: the app's defaults but your hand and text
+    /// size, and nothing the tour changes is saved or reaches yours.
+    @Test func tourSettingsStartAtDefaultsAndSaveNothing() {
+        let (defaults, name) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let yours = AppSettings(defaults: defaults)
+        yours.leftHanded = true
+        yours.textSize = .xxLarge
+        yours.showAFOverlay = false
+        yours.nextPhotoAfterRating = false
+        yours.ratingButtons = [.reject]
+        let savedBefore = defaults.persistentDomain(forName: name) as NSDictionary?
+
+        let tour = AppSettings.forTour(from: yours)
+        #expect(tour.leftHanded && tour.textSize == .xxLarge, "your hand and text size")
+        #expect(tour.showAFOverlay && tour.nextPhotoAfterRating && tour.ratingButtons == RatingButton.standard,
+                "the rest at the app's defaults")
+        tour.showAFOverlay.toggle()
+        tour.leftHanded = false
+        tour.textSize = nil
+        tour.ratingButtons = []
+        #expect(!yours.showAFOverlay && yours.leftHanded && yours.textSize == .xxLarge && yours.ratingButtons == [.reject])
+        #expect(defaults.persistentDomain(forName: name) as NSDictionary? == savedBefore, "nothing saved")
+    }
+
     @Test func filmstripSettingsDefaultsAndSaving() {
         let (defaults, name) = freshDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
