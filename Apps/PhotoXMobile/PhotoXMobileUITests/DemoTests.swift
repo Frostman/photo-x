@@ -82,6 +82,17 @@ final class DemoTests: XCTestCase {
         XCTAssertTrue(star.waitForExistence(timeout: 10))
         star.tap()
         _ = try waitFor(app, timeout: 10, "the rating wasn't saved") { $0.rated == 8 && $0.unsaved == 0 }
+
+        // Share only says what it does: no menu, no share sheet.
+        let share = app.buttons["viewer.share"]
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        share.tap()
+        let note = app.alerts["This is where the demo stops"]
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "Share stops in the demo")
+        XCTAssertFalse(app.otherElements["ActivityListView"].exists)
+        XCTAssertFalse(app.buttons["HIF + RAW"].exists)
+        note.buttons["OK"].tap()
+        XCTAssertTrue(note.waitForNonExistence(timeout: 5))
         element(app, "viewer.close").tap()
 
         // Export shows its screen and stops there.

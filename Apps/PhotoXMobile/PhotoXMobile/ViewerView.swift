@@ -778,7 +778,7 @@ struct ViewerView: View {
                 .accessibilityIdentifier("viewer.details")
                 .accessibilityValue(app.detailsOpen ? "open" : "closed")
                 ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
-                            isCurrent: { [model] id in model.current.id == id })
+                            isCurrent: { [model] id in model.current.id == id }, demo: app.isDemo)
             }
             Group {
                 if stacked {

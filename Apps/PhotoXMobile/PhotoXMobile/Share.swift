@@ -116,7 +116,8 @@ enum ShareCopies {
 
 /// The viewer's Share button. A photo with HIF/JPG and RAW asks which to
 /// share first; then the system share sheet opens with copies of those
-/// files (Save to Photos, AirDrop, Files, editors…).
+/// files (Save to Photos, AirDrop, Files, editors…). In the demo it only
+/// says what Share does: the demo's made-up photos never leave the app.
 struct ShareButton: View {
     let photo: Photo
     let folder: URL
@@ -125,14 +126,19 @@ struct ShareButton: View {
     @Binding var sharing: Bool
     /// Whether photo `id` is still the one on screen.
     let isCurrent: @MainActor (String) -> Bool
+    /// The demo shoot is open: required, so no Share button shares demo files by default.
+    let demo: Bool
     @State private var preparing = false
+    @State private var demoNote = false
     @State private var problem: String?
     @State private var anchor = Anchor()
 
     var body: some View {
         let choices = ShareCopies.choices(for: photo)
         Group {
-            if choices.count > 1 {
+            if demo {
+                Button { demoNote = true } label: { label }
+            } else if choices.count > 1 {
                 Menu {
                     ForEach(choices, id: \.self) { choice in
                         Button(ShareCopies.title(choice, for: photo)) { share(choice) }
@@ -157,6 +163,11 @@ struct ShareButton: View {
             Button("OK") { problem = nil }
         } message: {
             Text(problem ?? "")
+        }
+        .alert("This is where the demo stops", isPresented: $demoNote) {
+            Button("OK") { demoNote = false }
+        } message: {
+            Text("With your own photos, Share sends a copy to Photos, AirDrop, Files or another app.")
         }
     }
 
