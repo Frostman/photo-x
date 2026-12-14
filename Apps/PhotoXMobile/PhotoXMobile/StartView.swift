@@ -64,7 +64,8 @@ struct StartView: View {
                 Button("Labs", systemImage: "flask") { showingLabs = true }
                     .font(.footnote)
                     .accessibilityIdentifier("start.labs")
-                Text(BuildInfo.label)
+                // Just the git version (v0.547.0-f2a5ebc43); Settings has the build number too.
+                Text(BuildInfo.gitDescribe)
                     .font(.caption2.monospaced())
                     .foregroundStyle(.tertiary)
                     .accessibilityIdentifier("start.version")
