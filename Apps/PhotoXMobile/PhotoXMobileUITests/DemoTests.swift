@@ -12,6 +12,7 @@ final class DemoTests: XCTestCase {
         var folderName: String?
         var photoCount: Int?
         var rated: Int?
+        var rejected: Int?
         var unsaved: Int?
         var demo: Bool?
         var unsavedElsewhere: Int?
@@ -69,16 +70,18 @@ final class DemoTests: XCTestCase {
         XCTAssertEqual(opened.demo, true)
         XCTAssertEqual(opened.folderName, "Demo shoot")
         XCTAssertEqual(opened.photoCount, 42)
-        XCTAssertEqual(opened.rated, 0)
+        // It starts half culled (the generator's plan): 7 rated, 5 rejected.
+        XCTAssertEqual(opened.rated, 7)
+        XCTAssertEqual(opened.rejected, 5)
         let chip = element(app, "location.chip")
         XCTAssertTrue(chip.label.contains("Demo shoot") && chip.label.contains("not saved"), chip.label)
 
-        // Rating works (written to the run's own copy).
-        element(app, "grid.tile.DSC00110").tap()
+        // Rating works (written to the run's own copy) on a photo that starts unrated.
+        element(app, "grid.tile.DSC00118").tap()
         let star = element(app, "rating.star")
         XCTAssertTrue(star.waitForExistence(timeout: 10))
         star.tap()
-        _ = try waitFor(app, timeout: 10, "the rating wasn't saved") { $0.rated == 1 && $0.unsaved == 0 }
+        _ = try waitFor(app, timeout: 10, "the rating wasn't saved") { $0.rated == 8 && $0.unsaved == 0 }
         element(app, "viewer.close").tap()
 
         // Export shows its screen and stops there.
@@ -97,6 +100,6 @@ final class DemoTests: XCTestCase {
         // The next run starts fresh.
         let again = try openDemoFromLabs(app)
         XCTAssertEqual(again.demo, true)
-        XCTAssertEqual(again.rated, 0, "a new run keeps no rating from the last")
+        XCTAssertEqual(again.rated, 7, "a new run starts from the plan, not the last run's ratings")
     }
 }

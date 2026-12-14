@@ -64,15 +64,19 @@ enum DemoStore {
         }
     }
 
-    /// Every photo is there (the system may purge part of Caches).
+    /// Every file is there: photos, RAWs and starting sidecars (the system
+    /// may purge part of Caches).
     private static func isComplete(_ shoot: URL) -> Bool {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: shoot.path)) ?? []
-        return names.count { $0.hasSuffix(".JPG") } == DemoShoot.photoCount
+        return names.count == DemoShoot.fileCount
     }
 
     /// Whether `url` is one run's copy of the demo shoot.
     static func isSession(_ url: URL) -> Bool {
-        url.standardizedFileURL.deletingLastPathComponent().path == sessions.standardizedFileURL.path
+        // The whole path first (so `runs/.` or `runs/x/..` aren't runs), then its parent.
+        let path = DemoShoot.canonicalPath(url)
+        return (path as NSString).deletingLastPathComponent == DemoShoot.canonicalPath(sessions)
+            && !(path as NSString).lastPathComponent.hasPrefix(".")
     }
 
     /// Runs' copies on disk.

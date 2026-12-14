@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PhotoXDemo
 import PhotoXExport
 import PhotoXFiles
 import PhotoXSidecar
@@ -144,8 +145,9 @@ final class AppModel {
         let onDisk = await BlockingIO.run { DemoStore.sessionsOnDisk() }
         let journaled = await queue.journaledFolders
         var seen: Set<String> = []
-        for url in Array(journaled) + onDisk where DemoStore.isSession(url) && seen.insert(url.standardizedFileURL.path).inserted {
-            guard !liveDemos.contains(where: { $0.standardizedFileURL == url.standardizedFileURL }) else { continue }
+        let live = Set(liveDemos.map(DemoShoot.canonicalPath))
+        for url in Array(journaled) + onDisk where DemoStore.isSession(url) && seen.insert(DemoShoot.canonicalPath(url)).inserted {
+            guard !live.contains(DemoShoot.canonicalPath(url)) else { continue }
             await endDemo(url)
         }
     }
