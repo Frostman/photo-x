@@ -307,6 +307,9 @@ final class WindowModel {
     /// `displayName`: shown instead of the folder's name (the demo's).
     func open(_ url: URL, dngIsRAW: Bool = false, displayName: String? = nil) async {
         if export?.isRunning == true { return }
+        // Opening a folder (or the demo) retires the start screen's demo card.
+        app.demoCardDone = true
+        pickFolderOnStart = false
         export?.close()
         export = nil
         stop()
@@ -419,6 +422,10 @@ final class WindowModel {
     /// The guided tour over the demo, when this run has one.
     private(set) var tour: DemoTour?
 
+    /// The tour's finish card asked for the folder picker: the start
+    /// screen opens it once it shows.
+    var pickFolderOnStart = false
+
     /// What the tour's steps watch.
     var tourObserved: DemoTour.Observed {
         DemoTour.Observed(inViewer: viewer != nil, photo: viewer?.index,
@@ -437,7 +444,12 @@ final class WindowModel {
     private var tourScored = DemoTour.Scored()
 
     private func tourRecord(_ kind: DemoTour.Scored.Kind) {
-        if tour != nil { tourScored.record(kind) }
+        guard let tour else { return }
+        tourScored.record(kind)
+        // Straight to the tour, not only through the overlay's onChange: a
+        // change made as a menu closes (Reject the other frames) could
+        // otherwise go unseen until the next one.
+        tour.observe(tourObserved)
     }
 
     /// The tour's settings while it runs (nil: the app's): every step works

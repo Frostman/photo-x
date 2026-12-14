@@ -44,6 +44,25 @@ struct WindowsTests {
         #expect(app.window(for: "window-2") !== first)
     }
 
+    /// The start screen's demo card: shown the first time (the key is new,
+    /// so existing users see it too), retired by opening a folder, and it
+    /// stays retired after a relaunch; every window shares it.
+    @Test func theDemoCardShowsOnceForEveryone() async throws {
+        let f = try folders()
+        defer { f.remove() }
+        let name = "PhotoXDemoCard-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let app = AppModel(journalURL: f.journal, labsURL: nil, cardTestURL: nil, defaults: defaults)
+        #expect(!app.demoCardDone)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        await one.open(f.a)
+        #expect(app.demoCardDone, "opening a folder retires it, in every window")
+        _ = two
+        let relaunched = AppModel(journalURL: f.journal, labsURL: nil, cardTestURL: nil, defaults: defaults)
+        #expect(relaunched.demoCardDone, "still retired after a relaunch")
+    }
+
     /// Two windows, two folders with the same photo names: a score in one
     /// is written there and shown only there.
     @Test func twoWindowsScoreTheirOwnFolders() async throws {

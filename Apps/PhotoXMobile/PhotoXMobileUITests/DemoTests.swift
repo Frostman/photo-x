@@ -1,9 +1,9 @@
 import XCTest
 
-/// The demo while it's being built: Labs (TestFlight and Debug) opens a
-/// fresh run of the generated demo shoot; ratings work; Export stops at its
-/// screen; closing ends the run and keeps nothing. Checks the model (test
-/// snapshot) and the screen.
+/// The demo: the start screen's Demo opens a fresh run of the generated
+/// demo shoot (with the tour, stopped here); ratings work; Export stops at
+/// its screen; closing ends the run and keeps nothing. Checks the model
+/// (test snapshot) and the screen.
 final class DemoTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -44,29 +44,29 @@ final class DemoTests: XCTestCase {
         return s
     }
 
-    /// Labs → Open the demo shoot (scrolling the form until the row shows).
+    /// The start screen's Demo, then Stop on the tour (the shoot stays open).
     @MainActor
-    private func openDemoFromLabs(_ app: XCUIApplication) throws -> Snapshot {
-        element(app, "start.labs").tap()
-        let row = element(app, "labs.demo")
-        let form = app.collectionViews.firstMatch
-        for _ in 0 ..< 6 where !(row.exists && row.isHittable) { form.swipeUp() }
-        XCTAssertTrue(row.waitForExistence(timeout: 5), "Labs shows the demo in Debug builds")
-        row.tap()
+    private func openDemo(_ app: XCUIApplication) throws -> Snapshot {
+        let link = element(app, "start.demo")
+        XCTAssertTrue(link.waitForExistence(timeout: 10), "the start screen's footer offers the demo")
+        link.tap()
         // The first run generates the shoot: a few seconds.
-        return try waitFor(app, timeout: 90, "the demo didn't open") { $0.screen == "shoot" && $0.photoCount != nil }
+        _ = try waitFor(app, timeout: 90, "the demo didn't open") { $0.screen == "shoot" && $0.photoCount != nil }
+        let stop = element(app, "demo.stop")
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "the tour runs over it")
+        stop.tap()
+        return try snapshot(app)
     }
 
     @MainActor
-    func testLabsOpensTheDemoAndClosingItKeepsNothing() throws {
+    func testTheDemoOpensAndClosingItKeepsNothing() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-PhotoXUITest", "YES"]
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXStillHints", "YES"]
         app.launch()
         XCTAssertTrue(element(app, "start.labs").waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'demo'")).firstMatch.exists,
-                       "nothing on the start screen offers the demo yet")
+        XCTAssertFalse(element(app, "start.demoCard").exists, "the first-launch card is done with in UI tests")
 
-        let opened = try openDemoFromLabs(app)
+        let opened = try openDemo(app)
         XCTAssertEqual(opened.demo, true)
         XCTAssertEqual(opened.folderName, "Demo shoot")
         XCTAssertEqual(opened.photoCount, 42)
@@ -98,7 +98,7 @@ final class DemoTests: XCTestCase {
         XCTAssertEqual(closed.unsavedElsewhere, 0)
 
         // The next run starts fresh.
-        let again = try openDemoFromLabs(app)
+        let again = try openDemo(app)
         XCTAssertEqual(again.demo, true)
         XCTAssertEqual(again.rated, 7, "a new run starts from the plan, not the last run's ratings")
     }

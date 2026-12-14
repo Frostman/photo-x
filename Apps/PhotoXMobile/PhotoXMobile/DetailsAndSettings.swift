@@ -188,6 +188,12 @@ struct SettingsView: View {
     @Environment(WindowModel.self) private var app
     @Environment(\.dismiss) private var dismiss
 
+    private func startDemo(tour: Bool) {
+        dismiss()
+        let app = app
+        Task { await app.openDemo(tour: tour) }
+    }
+
     var body: some View {
         @Bindable var settings = app.settings
         NavigationStack {
@@ -263,6 +269,29 @@ struct SettingsView: View {
                     Text("Filmstrip")
                 } footer: {
                     Text("Thumbnails along the bottom of the viewer: tap one to go there, drag to scrub. Above the buttons gives it its own full-width row. Bursts shows the bar and count as in the grid; Marks shows stars, labels and rejects.")
+                }
+                Section {
+                    Button("Start the guided tour", systemImage: "play.circle") { startDemo(tour: true) }
+                        .accessibilityIdentifier("settings.demo.tour")
+                    Button("Open the demo shoot", systemImage: "photo.on.rectangle") { startDemo(tour: false) }
+                        .accessibilityIdentifier("settings.demo.shoot")
+                    // Everything that shows once (today the start screen's
+                    // card; dismissed tips belong here too when they come).
+                    Button(app.app.demoCardDone ? "Show tips again" : "Tips will show again",
+                           systemImage: app.app.demoCardDone ? "arrow.counterclockwise" : "checkmark") {
+                        app.app.demoCardDone = false
+                    }
+                    .disabled(!app.app.demoCardDone)
+                    .accessibilityIdentifier("settings.demo.resetTips")
+                } header: {
+                    Text("Demo and tips")
+                } footer: {
+                    Text("""
+                        The demo is a made-up shoot, generated on this device, with a short tour where you do each \
+                        step yourself. Ratings work and are thrown away when you close it; Export stops at its \
+                        screen. It closes the folder that's open. Show tips again brings back the start screen's \
+                        “New to PhotoX?” card.
+                        """)
                 }
                 Section {
                     NavigationLink {

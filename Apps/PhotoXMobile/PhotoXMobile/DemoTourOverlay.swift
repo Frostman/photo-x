@@ -39,6 +39,11 @@ private struct DemoTourLayer: ViewModifier {
                                         model.filter = .none
                                         model.filterBarOpen = false
                                         tour.nextChapter()
+                                    },
+                                    openFolder: {
+                                        // Closing ends the demo; the start screen opens the picker.
+                                        model.close()
+                                        if case .start = model.screen { model.pickFolderOnStart = true }
                                     })
                 }
             }
@@ -55,6 +60,7 @@ struct DemoTourOverlay: View {
     let barAtTop: Bool
     let stop: () -> Void
     let tryKeys: () -> Void
+    let openFolder: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A keyboard is connected: the finish card offers the keys chapter
     /// (read on appear, then kept by the connect notifications).
@@ -81,6 +87,12 @@ struct DemoTourOverlay: View {
 
     private var keysShown: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
+    private var finishLines: [String] {
+        DemoTour.finishLines(device: keysShown ? "iPad" : "iPhone", keys: keysShown)
+    }
+
+    private static let nothingSaved = "Nothing you did here was saved anywhere."
+
     /// What VoiceOver hears when the tour moves on (nothing while the
     /// Export screen covers it: its end is heard once that closes).
     private var announcement: String? {
@@ -90,9 +102,10 @@ struct DemoTourOverlay: View {
         }
         if case .chapterDone(let c) = tour.phase {
             if tour.finished {
-                return (["That’s the tour.", DemoTour.chapters[c].summary] + DemoTour.finishLines).joined(separator: " ")
+                return (["That’s PhotoX.", Self.nothingSaved] + finishLines).joined(separator: " ")
             }
-            return "\(tour.chapterTitle): done. \(DemoTour.chapters[c].summary)"
+            let next = DemoTour.chapters[min(c + 1, DemoTour.chapters.count - 1)]
+            return "Next: \(next.title). \(next.intro)"
         }
         return nil
     }
@@ -263,34 +276,41 @@ struct DemoTourOverlay: View {
 
     private var chapterCard: some View {
         VStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill").font(.title).foregroundStyle(.green)
-            Text(tour.finished ? "That’s the tour" : "\(tour.chapterTitle): done").font(.headline)
-            if case .chapterDone(let c) = tour.phase {
-                Text(DemoTour.chapters[c].summary).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-            if tour.hasNextChapter {
+            if let n = tour.nextChapterIndex {
+                // Between chapters: just what comes next, in a few words.
+                let next = DemoTour.chapters[n]
+                Text("Next · \(n + 1) of \(DemoTour.mainChapters)")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(next.title).font(.headline)
+                Text(next.intro).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 HStack(spacing: 10) {
                     Button("Done", action: stop)
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("demo.done")
-                    Button("Next chapter") { tour.nextChapter() }
+                    Button("Start") { tour.nextChapter() }
                         .buttonStyle(.glassProminent)
                         .accessibilityIdentifier("demo.nextChapter")
                 }
             } else {
+                Image(systemName: "checkmark.circle.fill").font(.title).foregroundStyle(.green)
+                Text("That’s PhotoX").font(.headline)
+                Text(Self.nothingSaved).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 // The end: how to go on from here.
-                ForEach(DemoTour.finishLines, id: \.self) { line in
+                ForEach(finishLines, id: \.self) { line in
                     Text(line).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
+                Button("Open folder", systemImage: "plus", action: openFolder)
+                    .buttonStyle(.glassProminent)
+                    .accessibilityIdentifier("demo.openFolder")
                 HStack(spacing: 10) {
+                    Button("Done", action: stop)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("demo.done")
                     if tour.canTryKeys && keyboard {
                         Button("Try the keys", action: tryKeys)
                             .buttonStyle(.glass)
                             .accessibilityIdentifier("demo.tryKeys")
                     }
-                    Button("Done", action: stop)
-                        .buttonStyle(.glassProminent)
-                        .accessibilityIdentifier("demo.done")
                 }
             }
         }

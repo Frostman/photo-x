@@ -34,6 +34,18 @@ struct StartView: View {
     @State private var showingLabs = false
 
     var body: some View {
+        // Scrolls only when it doesn't fit (iPhone landscape, large text).
+        GeometryReader { proxy in
+            ScrollView {
+                content
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 18) {
             Spacer()
             Text("PhotoX").font(.largeTitle.bold())
@@ -49,6 +61,10 @@ struct StartView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            if !model.app.demoCardDone {
+                DemoCard(start: startDemo, dismiss: { model.app.demoCardDone = true })
+                    .padding(.top, 6)
+            }
             if let message {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.callout)
@@ -67,6 +83,9 @@ struct StartView: View {
                 Button("Labs", systemImage: "flask") { showingLabs = true }
                     .font(.footnote)
                     .accessibilityIdentifier("start.labs")
+                Button("Demo", systemImage: "play.circle", action: startDemo)
+                    .font(.footnote)
+                    .accessibilityIdentifier("start.demo")
                 // Just the git version (v0.547.0-f2a5ebc43); Settings has the build number too.
                 Text(BuildInfo.gitDescribe)
                     .font(.caption2.monospaced())
@@ -90,6 +109,60 @@ struct StartView: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { Task { await model.open(url) } }
         }
+        .onAppear {
+            // From the tour's finish card: on to the user's own folder.
+            if model.pickFolderOnStart {
+                model.pickFolderOnStart = false
+                picking = true
+            }
+        }
+    }
+
+    /// The demo shoot with the guided tour over it.
+    private func startDemo() {
+        Task { await model.openDemo(tour: true) }
+    }
+}
+
+/// E3: shown on the start screen until dismissed, the demo started or a
+/// folder opened (once, existing users too).
+private struct DemoCard: View {
+    var start: () -> Void
+    var dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "play.rectangle.on.rectangle.fill")
+                .font(.title)
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("New to PhotoX?").font(.headline)
+                Text("Try it on a made-up shoot: a short tour where you do each step yourself.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Start the demo · 2 min", action: start)
+                    .buttonStyle(.glass)
+                    .padding(.top, 4)
+                    .accessibilityLabel("Start the demo, about 2 minutes")
+                    .accessibilityIdentifier("start.demoCard.start")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Dismiss", systemImage: "xmark", action: dismiss)
+                .labelStyle(.iconOnly)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+                .padding(-12)
+                .accessibilityLabel("Dismiss the demo card")
+                .accessibilityIdentifier("start.demoCard.dismiss")
+        }
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("start.demoCard")
     }
 }
 

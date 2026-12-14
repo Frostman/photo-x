@@ -168,8 +168,8 @@ final class DemoTour {
     struct Chapter {
         let title: String
         let steps: [Step]
-        /// The chapter-end card's line.
-        let summary: String
+        /// A few words on what it's about, on the card before it.
+        let intro: String
         /// Offered at the end, not part of the run (the keys, with a keyboard).
         var extra = false
     }
@@ -215,7 +215,7 @@ final class DemoTour {
                      guard let zoom = now.zoomPercent, zoom > 0 else { return nil }
                      return zoom < 100
                  }),
-        ], summary: "You can open a photo, flip through the shoot and check it at 100%."),
+        ], intro: "Open a photo, flip through, zoom in."),
         Chapter(title: "Details and focus", steps: [
             Step(id: "2.1", hint: "Swipe up for details", why: "The camera’s settings, and both files when there’s a RAW too.",
                  key: "I", gesture: .swipeUp, target: .photo, place: .viewer, needsFit: true,
@@ -231,7 +231,7 @@ final class DemoTour {
             Step(id: "2.3", hint: "Swipe down to close details", why: "Swipe down again for the grid.",
                  key: "I", gesture: .swipeDown, target: .photo, place: .details, needsFit: true,
                  done: { start, now in start.detailsOpen && !now.detailsOpen }),
-        ], summary: "You can read a photo’s details and see where the camera focused."),
+        ], intro: "The camera’s details and where it focused."),
         Chapter(title: "Rate and reject", steps: [
             Step(id: "3.1", hint: "Tap ★ to rate", why: "Saved at once in the photo’s .xmp sidecar, which Lightroom reads too.",
                  key: "1–5", gesture: .tap, target: .starButton, place: .viewer,
@@ -248,7 +248,7 @@ final class DemoTour {
             Step(id: "3.4", hint: "Hold the dot for a colour", why: "A tap sets the colour it shows; the list has them all.",
                  key: "⇧1–5", gesture: .hold, target: .labelButton, place: .viewer,
                  done: { start, now in now.scored.since(start.scored) { $0 == .label } }),
-        ], summary: "You can rate, reject and label; each change goes straight into the photo’s sidecar. In your own shoots the next photo comes up after a rating (Settings: Next photo after rating)."),
+        ], intro: "Stars, rejects and colour labels."),
         Chapter(title: "Bursts", steps: [
             Step(id: "4.1", hint: "Drag the filmstrip to a burst", why: "Blue bars mark bursts, like the bird taking off.",
                  key: "⌘→", gesture: .drag, target: .filmstrip, place: .viewer,
@@ -263,7 +263,7 @@ final class DemoTour {
             Step(id: "4.3", hint: "Swipe down for the grid", why: "The blue bar marks the burst there too.",
                  key: nil, gesture: .swipeDown, target: .photo, place: .viewer, needsFit: true,
                  done: { start, now in start.inViewer && !now.inViewer }),
-        ], summary: "You can find a burst, keep its best frame and reject the rest in one go."),
+        ], intro: "Keep a burst’s best frame, reject the rest."),
         Chapter(title: "Find and finish", steps: [
             Step(id: "5.1", hint: "Tap Filter", why: nil, key: nil, gesture: .tap, target: .filterButton, place: .grid,
                  done: { start, now in !start.filterBarOpen && now.filterBarOpen },
@@ -282,7 +282,7 @@ final class DemoTour {
                      return Hint(text: "Nothing shows with this filter", why: "Tap Filter, then turn some off.", key: nil,
                                  gesture: .tap, target: now.filterBarOpen ? .fiveStars : .filterButton, detour: true)
                  }),
-        ], summary: "You can find your picks and export them with their sidecars."),
+        ], intro: "Find your picks and export them."),
         Chapter(title: "Keys", steps: [
             Step(id: "6.1", hint: "Press → for the next photo", why: "← goes back; ⌘→ jumps to the next burst.",
                  key: "→", gesture: .key, target: .photo, place: .viewer,
@@ -298,7 +298,7 @@ final class DemoTour {
                  done: { start, now in !start.detailsOpen && now.detailsOpen },
                  undo: { now in now.detailsOpen ? Hint(text: "Press I to close details", why: "Then press it again.", key: "I", gesture: .key, target: .photo, detour: true) : nil },
                  restartsAt: { now in !now.detailsOpen }),
-        ], summary: "Press ? any time for every key.", extra: true),
+        ], intro: "The same from a keyboard.", extra: true),
     ]
 
     private static func isRating(_ kind: Scored.Kind) -> Bool {
@@ -309,11 +309,13 @@ final class DemoTour {
     /// The chapters every tour runs (the keys come after, when offered).
     static let mainChapters = chapters.prefix { !$0.extra }.count
 
-    /// The finish card's lines: how to go on.
-    static let finishLines = [
-        "To cull your own shoot, close the demo with ✕ and open a folder, card or share.",
-        "Run the tour again from Settings → Labs.",
-    ]
+    /// The finish card's lines: how to go on. `device`: "iPhone" or "iPad";
+    /// `keys`: say how to see every shortcut (iPad).
+    static func finishLines(device: String, keys: Bool) -> [String] {
+        ["Open your own folder: a card, a share or this \(device)."]
+            + (keys ? ["With a keyboard, press ? for every shortcut."] : [])
+            + ["Run it again from Demo on the start screen, or Settings → Demo."]
+    }
 
     /// The tour's settings as it begins: the focus points start hidden, so
     /// turning them on in chapter 2 shows something; the viewer stays on
@@ -441,6 +443,12 @@ final class DemoTour {
     var canTryKeys: Bool {
         guard case .chapterDone(let c) = phase else { return false }
         return c + 1 == Self.mainChapters && c + 1 < Self.chapters.count
+    }
+
+    /// The chapter the card leads to (nil at the end).
+    var nextChapterIndex: Int? {
+        guard case .chapterDone(let c) = phase, c + 1 < Self.mainChapters else { return nil }
+        return c + 1
     }
 
     /// From a chapter's end card to the next chapter (or the keys).

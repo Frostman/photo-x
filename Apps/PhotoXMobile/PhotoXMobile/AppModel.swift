@@ -22,6 +22,13 @@ final class AppModel {
     /// is scored (a change must be saved on the device before it's written).
     private(set) var scoringUnavailable: String?
     let settings: AppSettings
+    /// The start screen's "New to PhotoX?" card is done with: dismissed,
+    /// the demo started or a folder opened. It shows once to everyone,
+    /// existing users too (the key is new with it).
+    var demoCardDone: Bool {
+        didSet { if demoCardDone != oldValue { defaults.set(demoCardDone, forKey: Self.demoCardKey) } }
+    }
+    static let demoCardKey = "demoCardDone"
     /// Benchmarks, checks and every folder open's time.
     let labs: LabsModel
     /// Labs' card test (Dangerous section).
@@ -61,6 +68,7 @@ final class AppModel {
         photosRecord = PhotosRecord(url: photosRecordURL)
         self.defaults = defaults
         settings = AppSettings(defaults: defaults)
+        demoCardDone = defaults.bool(forKey: Self.demoCardKey)
         columnCounts = defaults.dictionary(forKey: Self.gridColumnsKey) as? [String: Int] ?? [:]
         // Saved by window width before 0.466; not used any more.
         defaults.removeObject(forKey: "grid.columns")

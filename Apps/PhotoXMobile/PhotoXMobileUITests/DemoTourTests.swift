@@ -158,15 +158,74 @@ final class DemoTourTests: XCTestCase {
         element(app, "export.close").tap()
         let card = element(app, "demo.chapterDone")
         XCTAssertTrue(card.waitForExistence(timeout: 5), "the end card once Export closes")
-        XCTAssertTrue(app.staticTexts["That’s the tour"].exists)
-        element(app, "demo.done").tap()
-        try waitFor(app, step: nil)
+        XCTAssertTrue(app.staticTexts["That’s PhotoX"].exists)
 
-        // Your settings again: the viewer has your filmstrip (off).
-        // (5★ still shows: DSC00103 is one.)
-        element(app, "grid.tile.DSC00103").tap()
-        XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
-        XCTAssertEqual(try snapshot(app).showFilmstrip, false)
+        // Open folder: the demo closes and the start screen opens the picker.
+        element(app, "demo.openFolder").tap()
+        let closed = try waitFor(app, step: nil)
+        XCTAssertEqual(closed.screen, "start")
+        XCTAssertNotEqual(closed.demo, true)
+        // The system picker (out of process): dismissed if it shows its Cancel.
+        // (Some layouts show two: the navigation bar's and the toolbar's.)
+        let cancel = app.buttons.matching(identifier: "Cancel").firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10), "the folder picker opens")
+        cancel.tap()
+    }
+
+    /// Settings → Demo from a real shoot (here in the viewer): the folder
+    /// closes and the demo opens with the tour.
+    @MainActor
+    func testSettingsStartsTheTour() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXStillHints", "YES", "-PhotoXFixture", "synthetic:6"]
+        app.launch()
+        let tile = element(app, "grid.tile.DSC00001")
+        XCTAssertTrue(tile.waitForExistence(timeout: 30))
+        tile.tap()
+        let settings = element(app, "viewer.settings")
+        // (The fixture's photos are blank: the details button, not a swipe.)
+        if !settings.waitForExistence(timeout: 3) { element(app, "viewer.details").tap() }
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), "the details panel's Settings")
+        settings.tap()
+        let row = element(app, "settings.demo.tour")
+        let form = app.collectionViews.firstMatch
+        for _ in 0 ..< 8 where !(row.exists && row.isHittable) { form.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Settings → Demo")
+        // Show tips again: the start screen's card comes back (done with in UI tests).
+        let reset = element(app, "settings.demo.resetTips")
+        XCTAssertTrue(reset.exists && reset.isEnabled, "tips can be shown again")
+        reset.tap()
+        XCTAssertFalse(reset.isEnabled, "and then they will")
+        row.tap()
+        let s = try waitFor(app, step: "1.1", timeout: 90)
+        XCTAssertEqual(s.demo, true)
+        // Starting the demo retired the card again.
+        element(app, "shoot.close").tap()
+        XCTAssertTrue(element(app, "start.openFolder").waitForExistence(timeout: 10))
+        XCTAssertFalse(element(app, "start.demoCard").exists)
+    }
+
+    /// E3: the start screen's card, once; starting the demo from it (or
+    /// dismissing it) retires it.
+    @MainActor
+    func testTheFirstLaunchCard() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXStillHints", "YES", "-demoCardDone", "NO"]
+        app.launch()
+        let card = element(app, "start.demoCard")
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "the card on the first launch")
+        element(app, "start.demoCard.dismiss").tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5), "✕ dismisses it")
+        app.terminate()
+
+        app.launch()
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        element(app, "start.demoCard.start").tap()
+        try waitFor(app, step: "1.1", timeout: 90)
+        element(app, "shoot.close").tap()
+        let start = element(app, "start.openFolder")
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertFalse(card.exists, "starting the demo retired the card")
     }
 
     /// Chapters 1 and 2 with the real gestures, ending on chapter 2's card.

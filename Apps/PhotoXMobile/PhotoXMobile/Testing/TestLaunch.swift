@@ -12,8 +12,8 @@ import UniformTypeIdentifiers
 /// - `-PhotoXUITest YES`: show the test snapshot element.
 /// - `-PhotoXFixture synthetic:<count>`: generate `<count>` empty ARW + HIF
 ///   photos in the app's own temp folder and open it without the picker.
-/// - `-PhotoXFixture demo`: open a fresh run of the demo shoot (as Labs'
-///   "Open the demo shoot" does), generating it first if needed;
+/// - `-PhotoXFixture demo`: open a fresh run of the demo shoot (as
+///   Settings → Demo → Open the demo shoot does), generating it first if needed;
 ///   `-PhotoXDemoTour YES` with it starts the guided tour.
 /// - `-PhotoXStillHints YES`: the tour's hints hold still.
 /// - `-PhotoXFixture <absolute path>`: open that folder without the picker,
@@ -170,6 +170,9 @@ enum TestLaunch {
     @MainActor static let defaults: UserDefaults = {
         if current.uiTest {
             for key in AppSettings.keys + [RecentAlbums.key] { UserDefaults.standard.removeObject(forKey: key) }
+            // The start screen's demo card stays away unless a test asks
+            // for it (`-demoCardDone NO`).
+            UserDefaults.standard.set(true, forKey: AppModel.demoCardKey)
         }
         return .standard
     }()
