@@ -8,6 +8,7 @@ import PhotoXIndexing
 import PhotoXMetadata
 import PhotoXModel
 import PhotoXOverlay
+import PhotoXSidecar
 import Testing
 
 /// The generated demo shoot, read back through the same code that reads a
@@ -39,7 +40,10 @@ struct DemoShootTests {
             let withRAW = photos.filter { $0.raw != nil }.map(\.stem)
             #expect(withRAW == DemoShoot.frames.filter(\.hasRAW).map(\.stem))
             #expect(photos.compactMap(\.raw).allSatisfy { $0.name.hasSuffix(".DNG") })
-            #expect(names.count == DemoShoot.photoCount + withRAW.count, "nothing but JPGs and DNGs")
+            let scored = DemoShoot.frames.filter { $0.score != nil }
+            #expect(photos.filter { $0.sidecar != nil }.map(\.stem) == scored.map(\.stem))
+            #expect(names.count == DemoShoot.photoCount + withRAW.count + scored.count, "nothing but JPGs, DNGs and sidecars")
+            #expect(names.count == DemoShoot.fileCount)
             // Without the demo's flag a DNG isn't part of a photo (real folders).
             #expect(PhotoGrouping.photos(from: prints).allSatisfy { $0.raw == nil })
         }
@@ -89,8 +93,13 @@ struct DemoShootTests {
                 let overlay = try #require(AFOverlay(metadata: try Self.header(frame, in: folder).metadata), "\(frame.stem)")
                 let box = try #require(overlay.focusFrame)
                 #expect(abs(box.x + box.width / 2 - frame.focus.x) < 0.01 && abs(box.y + box.height / 2 - frame.focus.y) < 0.01, "\(frame.stem)")
-                #expect(overlay.points.count == frame.focus.points.count)
-                #expect(overlay.points.allSatisfy { abs($0.x - frame.focus.x) < 0.05 && abs($0.y - frame.focus.y) < 0.05 }, "\(frame.stem)")
+                // The camera's look: a small frame (2% of the width) and its points
+                // a tight block on the subject, on the 18 × 20 point grid.
+                #expect(abs(box.width - 189.0 / 8640) < 0.002, "\(frame.stem): frame \(box.width)")
+                #expect(overlay.points.count == frame.focus.points)
+                #expect(overlay.points.allSatisfy { abs($0.x - frame.focus.x) < 0.075 && abs($0.y - frame.focus.y) < 0.1 }, "\(frame.stem)")
+                let xs = Set(overlay.points.map { Int(($0.x * 640).rounded()) }), ys = Set(overlay.points.map { Int(($0.y * 480).rounded()) })
+                #expect(xs.allSatisfy { ($0 - 14) % 18 == 0 } && ys.allSatisfy { ($0 - 240) % 20 == 0 }, "\(frame.stem): \(xs) \(ys)")
             }
         }
     }
@@ -148,6 +157,13 @@ struct DemoShootTests {
         #expect(!DemoShoot.isInAppStorage(URL(filePath: "/Volumes/CARD/DCIM/100MSDCF")))
         #expect(!DemoShoot.isInAppStorage(URL.documentsDirectory.appending(path: "x")))
         #expect(!DemoShoot.isInAppStorage(FileManager.default.temporaryDirectory.appending(path: "../elsewhere")))
+        // A device's /private/var and /var spellings of one place agree,
+        // whether the folder exists yet or not.
+        let temp = DemoShoot.canonicalPath(FileManager.default.temporaryDirectory)
+        #expect(DemoShoot.isInAppStorage(URL(filePath: "/private" + temp + "/not-made-yet/x")) || !temp.hasPrefix("/var/"))
+        #expect(DemoShoot.canonicalPath(URL(filePath: "/private/var/mobile/x")) == "/var/mobile/x")
+        #expect(DemoShoot.canonicalPath(URL(filePath: "/var/mobile/x")) == "/var/mobile/x")
+        #expect(DemoShoot.canonicalPath(URL(filePath: "/Volumes/CARD/x")) == "/Volumes/CARD/x")
         #expect(throws: DemoShoot.Failure.self) { try DemoShoot.write(into: URL(filePath: "/Volumes/CARD/demo")) }
     }
 
@@ -174,6 +190,25 @@ struct DemoShootTests {
         }
     }
 
+    /// The morning starts half culled: sidecars as the app writes them,
+    /// read back as the planned scores; the burst the tour uses is unrated.
+    @Test func someScoresAreThereFromTheStart() throws {
+        try Self.withShoot { folder in
+            for frame in DemoShoot.frames {
+                let url = folder.appending(path: frame.stem + ".xmp")
+                guard let score = frame.score else {
+                    #expect(!FileManager.default.fileExists(atPath: url.path), "\(frame.stem) starts unrated")
+                    continue
+                }
+                let fields = try SidecarEditor.read(try Data(contentsOf: url))
+                #expect(fields == SidecarFields(score), "\(frame.stem)")
+            }
+            let scores = DemoShoot.frames.compactMap(\.score)
+            #expect(scores.contains { $0.isRejected } && scores.contains { $0.rating.stars == 5 } && scores.contains { $0.label != nil })
+            #expect(DemoShoot.frames.filter { $0.burstIndex != nil && $0.scene.isBird }.allSatisfy { $0.score == nil })
+        }
+    }
+
     @Test func noTwoPhotosAreTheSame() {
         let scenes = DemoShoot.frames.map(\.scene)
         for (i, a) in scenes.enumerated() {
@@ -197,4 +232,8 @@ private func pixel(_ image: CGImage, x: Int, y: Int) -> (r: Int, g: Int, b: Int)
                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return (0, 0, 0) }
     g.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
     return (Int(px[0]), Int(px[1]), Int(px[2]))
+}
+
+extension DemoScene {
+    var isBird: Bool { if case .bird = self { true } else { false } }
 }

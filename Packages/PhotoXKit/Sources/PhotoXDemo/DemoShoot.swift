@@ -1,4 +1,6 @@
 import Foundation
+import PhotoXModel
+import PhotoXSidecar
 
 /// One photo of the demo shoot.
 struct DemoFrame: Sendable, Equatable {
@@ -11,6 +13,8 @@ struct DemoFrame: Sendable, Equatable {
     var burstIndex: Int?
     /// Whether the photo has a RAW (`<stem>.DNG`) besides its JPG.
     var hasRAW: Bool
+    /// Its score when the demo starts (a `<stem>.xmp`); nil: unrated, no sidecar.
+    var score: Score? = nil
 
     var focus: DemoScene.Focus { scene.focus }
 }
@@ -29,7 +33,7 @@ public enum DemoShoot {
 
     /// Changes whenever the photos come out different, so an app that keeps
     /// a generated shoot makes it again.
-    public static let version = 2
+    public static let version = 3
 
     /// Pixel size of every photo (3:2, like the camera): larger than any
     /// screen, so a photo fits below 100% and zooming to 100% enlarges it.
@@ -39,6 +43,9 @@ public enum DemoShoot {
 
     /// How many photos `write` makes.
     public static var photoCount: Int { frames.count }
+
+    /// How many files `write` makes: JPGs, DNGs and starting sidecars.
+    public static var fileCount: Int { frames.count + frames.count(where: \.hasRAW) + frames.count { $0.score != nil } }
 
     /// Writes the shoot into `folder`, which must not exist yet and must be
     /// inside the app's own temporary, caches or Application Support
@@ -75,6 +82,7 @@ public enum DemoShoot {
             let exif = DemoExif.tiff(frame, width: width, height: height, thumbnail: try DemoJPEG.thumbnail(photo))
             try save(try DemoJPEG.encode(photo, exif: exif), folder.appending(path: frame.stem + ".JPG"))
         }
+        if let score = frame.score { try save(try sidecar(score), folder.appending(path: frame.stem + ".xmp")) }
         if frame.hasRAW {
             try save(try DemoDNG.encode(frame.scene, width: width, height: height), folder.appending(path: frame.stem + ".DNG"))
         }
@@ -84,12 +92,36 @@ public enum DemoShoot {
     /// Application Support directory (never Documents, which the Files app
     /// shows, and never a folder the user picked).
     static func isInAppStorage(_ url: URL) -> Bool {
-        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let path = canonicalPath(url)
         let roots = [FileManager.default.temporaryDirectory, URL.cachesDirectory, URL.applicationSupportDirectory]
         return roots.contains { root in
-            let r = root.standardizedFileURL.resolvingSymlinksInPath().path
+            let r = canonicalPath(root)
             return path.hasPrefix(r.hasSuffix("/") ? r : r + "/")
         }
+    }
+
+    /// One spelling of a file path for comparing places: `..` and symlinks
+    /// resolved, then without a leading `/private`. On a device the app's
+    /// folders live in `/private/var`, reached through the `/var` link, and
+    /// Foundation drops `/private` only from paths that already exist, so a
+    /// folder about to be made and its existing parent would otherwise
+    /// disagree.
+    public static func canonicalPath(_ url: URL) -> String {
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        for prefix in ["/private/var/", "/private/tmp/"] where path.hasPrefix(prefix) {
+            return String(path.dropFirst("/private".count))
+        }
+        return path
+    }
+
+    /// A new sidecar holding `score`, exactly as the app writes one, dated
+    /// the evening of the shoot.
+    static func sidecar(_ score: Score) throws(Failure) -> Data {
+        let evening = Date(timeIntervalSince1970: 1_796_493_600)   // 2026-12-05 18:00 UTC
+        guard case .write(let data)? = try? SidecarEditor.plan(onDisk: nil, expected: .empty, intent: .score(score), now: evening) else {
+            throw Failure("couldn't make a demo sidecar")
+        }
+        return data
     }
 
     private static func save(_ data: Data, _ url: URL) throws(Failure) {
@@ -110,26 +142,31 @@ public enum DemoShoot {
     static func plan() -> [DemoFrame] {
         var frames: [DemoFrame] = []
         var clock = 6 * 3600.0 + 52 * 60 + 10   // 06:52:10
-        func add(_ scene: DemoScene, raw: Bool = false, after gap: Double = 23, burstIndex: Int? = nil) {
+        func add(_ scene: DemoScene, raw: Bool = false, after gap: Double = 23, burstIndex: Int? = nil, _ score: Score? = nil) {
             clock += gap
             let whole = Int(clock), hundredths = min(99, Int(((clock - Double(whole)) * 100).rounded()))
             let time = String(format: "2026:12:05 %02d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60)
             frames.append(DemoFrame(stem: String(format: "DSC%05d", 101 + frames.count), scene: scene, dateTime: time,
-                                    hundredths: hundredths, burstIndex: burstIndex, hasRAW: raw))
+                                    hundredths: hundredths, burstIndex: burstIndex, hasRAW: raw, score: score))
         }
-        func burst(_ scenes: [DemoScene], raw: Bool = false, after gap: Double, interval: Double = 0.1) {
-            for (k, scene) in scenes.enumerated() { add(scene, raw: raw, after: k == 0 ? gap : interval, burstIndex: k) }
+        func burst(_ scenes: [DemoScene], raw: Bool = false, after gap: Double, interval: Double = 0.1, scores: [Int: Score] = [:]) {
+            for (k, scene) in scenes.enumerated() { add(scene, raw: raw, after: k == 0 ? gap : interval, burstIndex: k, scores[k]) }
         }
-        add(.lake(variant: 1), after: 0)
-        add(.lake(variant: 0), after: 64)
-        add(.heron(variant: 1), raw: true, after: 310)
-        add(.heron(variant: 0), after: 41)
-        add(.meadow(x: 60), after: 1260)
-        burst([.meadow(x: 118), .meadow(x: 128), .meadow(x: 139)], after: 37, interval: 0.25)
-        add(.flower(variant: 0), after: 420)
-        add(.flower(variant: 1), raw: true, after: 18)
-        add(.flower(variant: 2), after: 26)
-        add(.bird(phase: 0), raw: true, after: 900)
+        func stars(_ n: Int, _ label: ColorLabel? = nil) -> Score { Score(rating: Rating(n) ?? .unrated, label: label) }
+        let reject = Score(isRejected: true)
+        // The morning is half culled already (picks, rejects, two labels);
+        // from the bird's burst on, it's the viewer's to do.
+        add(.lake(variant: 1), after: 0, stars(3))
+        add(.lake(variant: 0), after: 64, reject)
+        add(.heron(variant: 1), raw: true, after: 310, stars(5, .green))
+        add(.heron(variant: 0), after: 41, stars(2))
+        add(.meadow(x: 60), after: 1260, reject)
+        burst([.meadow(x: 118), .meadow(x: 128), .meadow(x: 139)], after: 37, interval: 0.25,
+              scores: [0: reject, 1: stars(4), 2: reject])
+        add(.flower(variant: 0), after: 420, stars(4, .red))
+        add(.flower(variant: 1), raw: true, after: 18, stars(5))
+        add(.flower(variant: 2), after: 26, reject)
+        add(.bird(phase: 0), raw: true, after: 900, stars(3))
         burst([.bird(phase: 0.15), .bird(phase: 0.45), .bird(phase: 0.75), .bird(phase: 1)], raw: true, after: 12)
         add(.heron(variant: 4), after: 140)
         add(.fox(x: 70, phase: 0), after: 2700)

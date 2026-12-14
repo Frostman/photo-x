@@ -5,7 +5,7 @@
 // Dependencies run one way: Model ← Files ← Metadata ← Sidecar / Indexing;
 // Imaging reads through Files; Export copies through Files' export side;
 // Overlay depends on Model only; Demo (the generated demo shoot) uses
-// Metadata's Sony cipher; Labs (timings
+// Metadata's Sony cipher and Sidecar's new-sidecar template; Labs (timings
 // and the card test for the app's Labs screen) sits on top of Indexing,
 // Imaging and Sidecar. Nothing here imports UIKit, AppKit or SwiftUI.
 import PackageDescription
@@ -37,7 +37,7 @@ let package = Package(
         .target(name: "PhotoXOverlay", dependencies: ["PhotoXModel"]),
         .target(name: "PhotoXLabs", dependencies: ["PhotoXModel", "PhotoXFiles", "PhotoXIndexing", "PhotoXImaging", "PhotoXSidecar"]),
         .target(name: "PhotoXExport", dependencies: ["PhotoXModel", "PhotoXFiles"]),
-        .target(name: "PhotoXDemo", dependencies: ["PhotoXMetadata"]),
+        .target(name: "PhotoXDemo", dependencies: ["PhotoXModel", "PhotoXMetadata", "PhotoXSidecar"]),
         .target(name: "PhotoXTestSupport", dependencies: ["PhotoXModel", "PhotoXFiles"]),
 
         .testTarget(name: "PhotoXModelTests", dependencies: ["PhotoXModel"]),
@@ -48,7 +48,7 @@ let package = Package(
         .testTarget(name: "PhotoXImagingTests", dependencies: ["PhotoXImaging", "PhotoXModel", "PhotoXFiles", "PhotoXMetadata", "PhotoXTestSupport"]),
         .testTarget(name: "PhotoXOverlayTests", dependencies: ["PhotoXOverlay"]),
         .testTarget(name: "PhotoXExportTests", dependencies: ["PhotoXExport", "PhotoXModel", "PhotoXFiles"]),
-        .testTarget(name: "PhotoXDemoTests", dependencies: ["PhotoXDemo", "PhotoXMetadata", "PhotoXIndexing", "PhotoXImaging", "PhotoXOverlay", "PhotoXModel", "PhotoXFiles"]),
+        .testTarget(name: "PhotoXDemoTests", dependencies: ["PhotoXDemo", "PhotoXMetadata", "PhotoXIndexing", "PhotoXImaging", "PhotoXOverlay", "PhotoXModel", "PhotoXFiles", "PhotoXSidecar"]),
         .testTarget(name: "PhotoXLabsTests", dependencies: ["PhotoXLabs", "PhotoXIndexing", "PhotoXModel", "PhotoXFiles", "PhotoXSidecar", "PhotoXTestSupport"]),
     ]
 )

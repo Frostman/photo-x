@@ -44,31 +44,25 @@ enum DemoScene: Sendable, Equatable {
     struct Focus: Sendable, Equatable {
         /// The focus point, 0…1 across and down the photo.
         var x, y: Double
-        /// Focal-plane AF points around it, as offsets in the same units.
-        var points: [(dx: Double, dy: Double)]
-
-        static func == (a: Focus, b: Focus) -> Bool {
-            a.x == b.x && a.y == b.y && a.points.map(\.dx) == b.points.map(\.dx) && a.points.map(\.dy) == b.points.map(\.dy)
-        }
+        /// How many focal-plane AF points lit up on the subject (the
+        /// camera's 6–12 on a bird or a face; `DemoExif` lays them out).
+        var points: Int
     }
 
     /// Where the camera focused: on the subject.
     var focus: Focus {
-        let cluster: [(dx: Double, dy: Double)] = [(0, 0), (0.012, -0.01), (-0.012, 0.01), (0.014, 0.012), (-0.01, -0.012)]
         switch self {
         case .bird(let p):
             let (bx, by) = Self.birdOffset(p)
-            return Focus(x: (177 + bx) / 300, y: (90 + by) / 200, points: cluster)
-        case .boat(let x): return Focus(x: (x + 20) / 300, y: 112 / 200, points: Array(cluster.prefix(3)))
-        case .meadow(let x): return Focus(x: (x + 4) / 300, y: 150 / 200, points: Array(cluster.prefix(4)))
-        case .lake: return Focus(x: 228 / 300, y: 118 / 200, points: [(0, 0)])
-        case .heron(let v):
-            let x = Self.heronX(v)
-            return Focus(x: (x + 15) / 300, y: 82 / 200, points: Array(cluster.prefix(3)))
-        case .fox(let x, _): return Focus(x: (x + 24) / 300, y: 128 / 200, points: cluster)
+            return Focus(x: (175 + bx) / 300, y: (92 + by) / 200, points: p == 0 ? 6 : 7)
+        case .boat(let x): return Focus(x: (x + 22) / 300, y: 108 / 200, points: 9)
+        case .meadow(let x): return Focus(x: (x + 4) / 300, y: 150 / 200, points: 6)
+        case .lake: return Focus(x: 228 / 300, y: 108 / 200, points: 9)
+        case .heron(let v): return Focus(x: (Self.heronX(v) + 13) / 300, y: 84 / 200, points: 6)
+        case .fox(let x, _): return Focus(x: (x + 22) / 300, y: 130 / 200, points: 9)
         case .flower(let v):
             let (cx, cy) = Self.flowerCentre(v)
-            return Focus(x: cx / 300, y: cy / 200, points: Array(cluster.prefix(4)))
+            return Focus(x: cx / 300, y: cy / 200, points: 12)
         }
     }
 
