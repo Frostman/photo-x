@@ -415,9 +415,23 @@ final class WindowModel {
 
     static let demoName = "Demo shoot"
 
+    /// The guided tour over the demo, when this run has one.
+    private(set) var tour: DemoTour?
+
+    /// What the tour's steps watch.
+    var tourObserved: DemoTour.Observed {
+        DemoTour.Observed(inViewer: viewer != nil, photo: viewer?.index,
+                          zoomPercent: viewer.map { $0.zoom > 0 ? Int(($0.zoom * 100).rounded()) : 0 },
+                          detailsOpen: detailsOpen)
+    }
+
+    /// Ends the tour; the demo shoot stays open to try things.
+    func stopTour() { tour = nil }
+
     /// Opens a fresh run of the demo shoot, generating it first if this
     /// device doesn't have it yet (shown as preparing, photo by photo).
-    func openDemo() async {
+    /// `tour`: with the guided tour over it.
+    func openDemo(tour withTour: Bool = false) async {
         if export?.isRunning == true { return }
         cancel()
         let mine = generation
@@ -441,6 +455,12 @@ final class WindowModel {
         case .success:
             demoSession = session
             await open(session, dngIsRAW: true, displayName: Self.demoName)
+            if withTour, isDemo, demoSession == session {
+                // Its starting point now: it hears only changes from here on.
+                let tour = DemoTour()
+                tour.observe(tourObserved)
+                self.tour = tour
+            }
         case .failure(let error):
             screen = .start(message: "The demo couldn’t be prepared: \(error).")
             let app = self.app
@@ -459,6 +479,7 @@ final class WindowModel {
     private func endDemo(keeping url: URL? = nil) {
         guard let session = demoSession, session != url else { return }
         demoSession = nil
+        tour = nil
         let app = self.app
         Task { await app.endDemo(session) }
     }

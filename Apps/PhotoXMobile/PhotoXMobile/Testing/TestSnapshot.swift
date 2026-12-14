@@ -55,6 +55,8 @@ struct TestSnapshot: Codable, Equatable {
     /// The open shoot is the demo; folders elsewhere with unsaved changes.
     var demo: Bool?
     var unsavedElsewhere: Int?
+    /// The guided tour: "1.2" (chapter.step), "done:1" at a chapter's end.
+    var demoStep: String?
     /// Labs: results kept, whether a benchmark runs, the newest run's counts.
     var labsRuns: Int
     var labsOpens: Int
@@ -148,6 +150,7 @@ struct TestSnapshot: Codable, Equatable {
         }
         labsLastError = model.labs.contents.runs.first?.error
         unsavedElsewhere = model.unsavedElsewhere.count
+        demoStep = model.tour?.stateID
         switch model.screen {
         case .start(let message):
             screen = "start"

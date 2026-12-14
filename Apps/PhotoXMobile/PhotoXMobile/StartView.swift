@@ -13,11 +13,14 @@ struct RootView: View {
         case .indexing(let state):
             IndexingView(state: state)
         case .shoot(let shoot):
-            if let viewer = model.viewer {
-                ViewerView(model: viewer)
-            } else {
-                GridView(shoot: shoot)
+            Group {
+                if let viewer = model.viewer {
+                    ViewerView(model: viewer)
+                } else {
+                    GridView(shoot: shoot)
+                }
             }
+            .demoTourLayer(model)
         }
     }
 }

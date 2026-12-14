@@ -73,6 +73,7 @@ struct GridView: View {
                                     model.openViewer(at: photo.id, screenPixels: longSide)
                                 }
                                 .accessibilityIdentifier("grid.tile.\(photo.photo.stem)")
+                                .modifier(FirstTileTarget(isFirst: model.tour != nil && photo.id == photos.first?.id))
                                 // After the ID: the bar is decoration, not part of the tile's element.
                                 .overlay(alignment: .top) {
                                     if let mark {
@@ -598,5 +599,14 @@ struct ScreenSizeReader: UIViewRepresentable {
             let send = onChange, size = window.bounds.size
             DispatchQueue.main.async { send(screen, size) }
         }
+    }
+}
+
+/// The grid's first photo, for the demo tour's "Tap a photo".
+private struct FirstTileTarget: ViewModifier {
+    let isFirst: Bool
+
+    func body(content: Content) -> some View {
+        if isFirst { content.tourTarget(.firstTile) } else { content }
     }
 }

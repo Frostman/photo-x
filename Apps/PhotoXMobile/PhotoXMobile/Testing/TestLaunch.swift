@@ -13,7 +13,9 @@ import UniformTypeIdentifiers
 /// - `-PhotoXFixture synthetic:<count>`: generate `<count>` empty ARW + HIF
 ///   photos in the app's own temp folder and open it without the picker.
 /// - `-PhotoXFixture demo`: open a fresh run of the demo shoot (as Labs'
-///   "Open the demo shoot" does), generating it first if needed.
+///   "Open the demo shoot" does), generating it first if needed;
+///   `-PhotoXDemoTour YES` with it starts the guided tour.
+/// - `-PhotoXStillHints YES`: the tour's hints hold still.
 /// - `-PhotoXFixture <absolute path>`: open that folder without the picker,
 ///   read-only: scoring is off there (e.g. `sample/` from the host).
 /// - `-PhotoXLabsFolder synthetic:<count>` or `<absolute path>`: Labs on
@@ -62,6 +64,11 @@ enum TestLaunch {
         var photosFake = false
         /// The synthetic fixture's photos come in bursts (`burstPlan`).
         var bursts = false
+        /// `-PhotoXDemoTour YES`: the demo fixture starts with the guided tour.
+        var demoTour = false
+        /// `-PhotoXStillHints YES`: the tour's hints don't animate (XCUITest
+        /// never sees a looping animation idle).
+        var stillHints = false
         /// Opens a second window after the first: "empty" (start screen) or
         /// "same" (it tries the first window's fixture folder too).
         var secondWindow: String?
@@ -97,6 +104,10 @@ enum TestLaunch {
                 options.photosFake = value == "YES" || value == "1" || value == "true"
             case "-PhotoXExportTarget":
                 options.exportTarget = value
+            case "-PhotoXDemoTour":
+                options.demoTour = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXStillHints":
+                options.stillHints = value == "YES" || value == "1" || value == "true"
             case "-PhotoXFixtureBursts":
                 options.bursts = value == "YES" || value == "1" || value == "true"
             case "-PhotoXSecondWindow":
@@ -231,7 +242,7 @@ enum TestLaunch {
             }
         case .demo:
             // The real way in: a fresh run of the demo shoot.
-            await model.openDemo()
+            await model.openDemo(tour: current.demoTour)
         case .path(let path):
             // A host folder (the local sample shoot): never written to.
             let url = URL(filePath: path, directoryHint: .isDirectory)

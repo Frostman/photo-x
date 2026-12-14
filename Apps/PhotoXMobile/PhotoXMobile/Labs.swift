@@ -312,13 +312,18 @@ struct LabsView: View {
                 Task { await app.openDemo() }
             }
             .accessibilityIdentifier("labs.demo")
+            Button("Start the guided tour", systemImage: "hand.tap") {
+                dismiss()
+                Task { await app.openDemo(tour: true) }
+            }
+            .accessibilityIdentifier("labs.tour")
         } header: {
             Text("Demo (in progress)")
         } footer: {
             Text("""
                 A made-up shoot, generated on this device, to try PhotoX without a card: bursts, focus points, \
                 and a RAW for some photos. Ratings work and are thrown away when you close it. Export stops at \
-                its screen. The guided tour isn’t there yet.
+                its screen. The guided tour has its first chapter so far.
                 """)
         }
     }

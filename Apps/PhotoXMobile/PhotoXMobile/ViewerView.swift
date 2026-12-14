@@ -701,6 +701,7 @@ struct ViewerView: View {
                     .ignoresSafeArea()
                     .id(model.current.id)
                     .accessibilityIdentifier("viewer.image")
+                    .tourTarget(.photo)
             } else if let problem = model.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.white).padding()
             } else if let thumbnail = app.thumbnails.image(for: model.current) {
