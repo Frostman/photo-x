@@ -52,6 +52,7 @@ targets:
           - PhotoXOverlay
           - PhotoXLabs
           - PhotoXExport
+          - PhotoXDemo
     info:
       path: PhotoXMobile/Info.plist
       properties:
