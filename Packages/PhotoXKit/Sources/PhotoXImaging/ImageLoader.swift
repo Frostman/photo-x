@@ -16,10 +16,22 @@ public enum ImageLoader {
         case raw
     }
 
-    /// The decoded ARW, upright, no larger than `maxPixelSize` (nil: full
-    /// size). Reads the whole ARW once.
+    /// The decoded ARW (or DNG), upright, no larger than `maxPixelSize`
+    /// (nil: full size). Reads the whole file once.
     public static func loadRAW(_ photo: Photo, in folder: URL, using fs: some FileSystem, maxPixelSize: Int?) throws -> CGImage {
-        try RawDecoder.decode(readRAW(photo, in: folder, using: fs), maxPixelSize: maxPixelSize)
+        try RawDecoder.decode(readRAW(photo, in: folder, using: fs), kind: rawKind(photo), maxPixelSize: maxPixelSize)
+    }
+
+    /// Whether `photo` has a RAW this device decodes: any DNG (it describes
+    /// itself), an ARW only from a body Core Image knows (`cameraModel`,
+    /// the photo's EXIF model).
+    public static func canDecodeRAW(_ photo: Photo, cameraModel: String?) -> Bool {
+        photo.raw != nil && (rawKind(photo) == .dng || RawDecoder.supports(cameraModel: cameraModel))
+    }
+
+    /// The format of `photo`'s RAW file (ARW when it has none).
+    public static func rawKind(_ photo: Photo) -> RawDecoder.Kind {
+        RawDecoder.Kind(fileName: photo.raw?.name ?? "")
     }
 
     /// The bytes `loadRAW` decodes: the whole ARW.

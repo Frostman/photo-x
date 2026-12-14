@@ -299,7 +299,8 @@ final class WindowModel {
 
     /// Indexes `url` (from the folder picker, or a test fixture) and opens
     /// its shoot. Returns when indexing ends, is cancelled or is replaced.
-    func open(_ url: URL) async {
+    /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only).
+    func open(_ url: URL, dngIsRAW: Bool = false) async {
         if export?.isRunning == true { return }
         export?.close()
         export = nil
@@ -353,7 +354,7 @@ final class WindowModel {
         }
         let task = Task.detached(priority: .userInitiated) { () -> Result<ShootIndex, any Error> in
             do {
-                return .success(try await Indexer.index(url, using: fs, progress: { reporter.report($0) }))
+                return .success(try await Indexer.index(url, using: fs, dngIsRAW: dngIsRAW, progress: { reporter.report($0) }))
             } catch {
                 return .failure(error)
             }

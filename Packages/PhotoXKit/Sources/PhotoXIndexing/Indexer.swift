@@ -76,7 +76,8 @@ public enum Indexer {
     /// Photos read at a time when opening a folder.
     public static let defaultInFlight = 4
 
-    public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = defaultInFlight,
+    /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only).
+    public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = defaultInFlight, dngIsRAW: Bool = false,
                              clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
                              progress: @escaping @Sendable (IndexProgress) -> Void = { _ in }) async throws -> ShootIndex {
         var names: [String] = []
@@ -94,7 +95,7 @@ public enum Indexer {
             // An empty first listing is a known iOS quirk: list once more.
             if !names.isEmpty || attempt == 1 { break }
         }
-        let photos = PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) })
+        let photos = PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) }, dngIsRAW: dngIsRAW)
         guard !photos.isEmpty else { throw IndexError.noPhotos }
         let inPhotos = photos.reduce(0) { $0 + files(of: $1).count }
         let otherFiles = names.count - inPhotos

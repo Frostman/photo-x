@@ -4,7 +4,10 @@ public struct PhotoFile: Sendable, Hashable, Codable {
     /// What a file does for its photo. UI names: "RAW", "HIF/JPG"; never
     /// "preview".
     public enum Role: String, Sendable, Hashable, Codable, CaseIterable {
-        /// ARW.
+        /// ARW; DNG only where asked for (the generated demo shoot). A real
+        /// folder's DNGs aren't photos: as far as we know, Lightroom keeps a
+        /// DNG's ratings inside it and ignores a `.xmp` beside it (invariant
+        /// 3, unverified), and PhotoX never writes into an image (invariant 1).
         case raw
         /// HIF/HEIF/HEIC or JPG/JPEG: the camera's compressed image.
         case compressed
@@ -14,11 +17,13 @@ public struct PhotoFile: Sendable, Hashable, Codable {
         case voiceMemo
 
         /// The role a file name's extension implies (any case), or nil for
-        /// files that aren't part of a photo.
-        public init?(fileName: String) {
+        /// files that aren't part of a photo. `dngIsRAW`: `.dng` is a RAW
+        /// (the demo shoot only).
+        public init?(fileName: String, dngIsRAW: Bool = false) {
             guard let dot = fileName.lastIndex(of: "."), dot != fileName.startIndex else { return nil }
             switch fileName[fileName.index(after: dot)...].lowercased() {
             case "arw": self = .raw
+            case "dng" where dngIsRAW: self = .raw
             case "hif", "heif", "heic", "jpg", "jpeg": self = .compressed
             case "xmp": self = .sidecar
             case "wav": self = .voiceMemo

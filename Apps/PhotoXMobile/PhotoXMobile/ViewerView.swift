@@ -134,7 +134,7 @@ final class ViewerModel {
         Task.detached(priority: .utility) {
             await BlockingIO.run {
                 guard let data = try? ImageLoader.readRAW(photo, in: folder, using: fs) else { return }
-                RawDecoder.warmUp(with: data)
+                RawDecoder.warmUp(with: data, kind: ImageLoader.rawKind(photo))
             }
         }
     }
@@ -144,8 +144,8 @@ final class ViewerModel {
     /// Whether any load is under way (tests).
     var isLoading: Bool { !loading.isEmpty }
 
-    /// The current photo has an ARW this device can decode.
-    var hasRAW: Bool { current.photo.raw != nil && RawDecoder.supports(cameraModel: current.metadata?.model) }
+    /// The current photo has a RAW this device can decode.
+    var hasRAW: Bool { ImageLoader.canDecodeRAW(current.photo, cameraModel: current.metadata?.model) }
     var showsRAW: Bool { shown?.raw == true }
     /// RAW asked for, not on screen yet.
     var rawLoading: Bool { variant == .raw && !showsRAW }

@@ -9,8 +9,9 @@ public enum PhotoGrouping {
     private static let compressedPreference = ["hif", "heif", "heic", "jpg", "jpeg"]
 
     /// Photos in file-name order, ignoring case. Names with no image file
-    /// (a sidecar or voice memo alone) aren't photos.
-    public static func photos(from files: [FileFingerprint]) -> [Photo] {
+    /// (a sidecar or voice memo alone) aren't photos. `dngIsRAW`: `.dng`
+    /// files are RAWs (the demo shoot only; see `PhotoFile.Role.raw`).
+    public static func photos(from files: [FileFingerprint], dngIsRAW: Bool = false) -> [Photo] {
         struct Slot {
             var raws: [PhotoFile] = []
             var compressed: [PhotoFile] = []
@@ -21,12 +22,12 @@ public enum PhotoGrouping {
         var slots: [String: Slot] = [:]
         for fingerprint in files where isVisible(fingerprint.name) {
             let name = fingerprint.name
-            guard let role = PhotoFile.Role(fileName: name), let dot = name.lastIndex(of: ".") else { continue }
+            guard let role = PhotoFile.Role(fileName: name, dngIsRAW: dngIsRAW), let dot = name.lastIndex(of: ".") else { continue }
             var stem = String(name[..<dot])
             let file = PhotoFile(fingerprint: fingerprint, role: role)
             // `<stem>.ARW.xmp` (some apps): noted with the photo, not used.
             if role == .sidecar, let inner = stem.lastIndex(of: "."),
-               PhotoFile.Role(fileName: stem).map({ $0 == .raw || $0 == .compressed }) == true {
+               PhotoFile.Role(fileName: stem, dngIsRAW: dngIsRAW).map({ $0 == .raw || $0 == .compressed }) == true {
                 stem = String(stem[..<inner])
                 slots[stem.lowercased(), default: Slot()].ignored.append(file)
                 continue
@@ -40,7 +41,11 @@ public enum PhotoGrouping {
         }
         var photos: [Photo] = []
         for (_, var slot) in slots {
-            slot.raws.sort { $0.name < $1.name }
+            // An ARW before a DNG of the same stem, then by name.
+            slot.raws.sort { a, b in
+                let (x, y) = (a.name.lowercased().hasSuffix(".arw"), b.name.lowercased().hasSuffix(".arw"))
+                return x == y ? a.name < b.name : x
+            }
             slot.compressed.sort { rank($0) == rank($1) ? $0.name < $1.name : rank($0) < rank($1) }
             slot.sidecars.sort { $0.name < $1.name }
             let raw = slot.raws.first

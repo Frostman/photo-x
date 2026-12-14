@@ -36,12 +36,12 @@ enum ShareCopies {
         }
     }
 
-    /// The menu's name for `choice`: "HIF", "JPG", "RAW (ARW)", "HIF + RAW".
+    /// The menu's name for `choice`: "HIF", "JPG", "RAW (ARW)", "RAW (DNG)", "HIF + RAW".
     static func title(_ choice: Choice, for photo: Photo) -> String {
         let compressed = photo.compressed.map { ViewerView.typeName($0.name) } ?? "HIF/JPG"
         switch choice {
         case .compressed: return compressed
-        case .raw: return "RAW (ARW)"
+        case .raw: return "RAW (\(photo.raw.map { ViewerView.typeName($0.name) } ?? "ARW"))"
         case .both: return "\(compressed) + RAW"
         }
     }

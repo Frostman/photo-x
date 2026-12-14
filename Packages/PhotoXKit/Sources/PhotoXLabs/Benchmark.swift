@@ -341,7 +341,7 @@ public enum Benchmark {
                                 using fs: any FileSystem, screenPixels: Int, clock: @Sendable () -> Double,
                                 progress: @Sendable (Phase) -> Void, into out: inout RawLoads) {
         progress(.decodingRAW(done: i, total: count))
-        guard RawDecoder.supports(cameraModel: photo.metadata?.model) else {
+        guard ImageLoader.canDecodeRAW(photo.photo, cameraModel: photo.metadata?.model) else {
             out.unsupported += 1
             return
         }
@@ -355,12 +355,12 @@ public enum Benchmark {
         out.readMB.append(Double(data.count) / 1e6)
         if !RawDecoder.isWarm {
             let t = clock()
-            RawDecoder.warmUp(with: data)
+            RawDecoder.warmUp(with: data, kind: ImageLoader.rawKind(photo.photo))
             out.warmUpMs = Stats.round((clock() - t) * 1000)
         }
         for size in [Optional(screenPixels), nil] {
             let t = clock()
-            guard let image = try? RawDecoder.decode(data, maxPixelSize: size) else {
+            guard let image = try? RawDecoder.decode(data, kind: ImageLoader.rawKind(photo.photo), maxPixelSize: size) else {
                 out.failures += 1
                 continue
             }

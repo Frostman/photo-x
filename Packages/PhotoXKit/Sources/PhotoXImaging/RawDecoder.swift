@@ -3,7 +3,7 @@ import CoreImage
 import Foundation
 import Synchronization
 
-/// Decodes ARW bytes with Core Image's RAW pipeline (the iOS route; ImageIO
+/// Decodes ARW and DNG bytes with Core Image's RAW pipeline (the iOS route; ImageIO
 /// on iOS returns only the embedded JPEG), upright, in Display P3, 8 bits.
 public enum RawDecoder {
     /// One context for every decode (thread-safe); intermediates aren't
@@ -15,8 +15,8 @@ public enum RawDecoder {
     /// down afterwards. Rendered here, into its own pixels: Core Image's
     /// `createCGImage` defers the work to the first draw, which would run
     /// it on the main thread.
-    public static func decode(_ data: Data, maxPixelSize: Int? = nil) throws(ImageDecoder.Failure) -> CGImage {
-        guard let filter = CIRAWFilter(imageData: data, identifierHint: "com.sony.arw-raw-image") else {
+    public static func decode(_ data: Data, kind: Kind = .arw, maxPixelSize: Int? = nil) throws(ImageDecoder.Failure) -> CGImage {
+        guard let filter = CIRAWFilter(imageData: data, identifierHint: kind.typeIdentifier) else {
             throw ImageDecoder.Failure(reason: "this RAW file can’t be decoded on this device (camera not supported?)")
         }
         let native = filter.nativeSize
@@ -38,6 +38,24 @@ public enum RawDecoder {
         context.render(output, toBitmap: pixels, rowBytes: width * 4, bounds: extent, format: .RGBA8, colorSpace: space)
         guard let image = bitmap.makeImage() else { throw ImageDecoder.Failure(reason: "the RAW decode failed") }
         return image
+    }
+
+    /// The RAW format, which Core Image has to be told: a DNG given the
+    /// ARW hint doesn't decode.
+    public enum Kind: Sendable, Equatable {
+        case arw, dng
+
+        /// From a RAW file's name (any case); ARW for anything but `.dng`.
+        public init(fileName: String) {
+            self = fileName.lowercased().hasSuffix(".dng") ? .dng : .arw
+        }
+
+        var typeIdentifier: String {
+            switch self {
+            case .arw: "com.sony.arw-raw-image"
+            case .dng: "com.adobe.raw-image"
+            }
+        }
     }
 
     /// Whether this device's Core Image decodes RAW files from `cameraModel`
@@ -62,12 +80,12 @@ public enum RawDecoder {
 
     /// Decodes `data` once, tiny, to warm Core Image's RAW pipeline (its
     /// first decode in a session is seconds slower); later calls do nothing.
-    public static func warmUp(with data: Data) {
+    public static func warmUp(with data: Data, kind: Kind = .arw) {
         let first = warmed.withLock { done -> Bool in
             defer { done = true }
             return !done
         }
         guard first else { return }
-        _ = try? decode(data, maxPixelSize: 64)
+        _ = try? decode(data, kind: kind, maxPixelSize: 64)
     }
 }

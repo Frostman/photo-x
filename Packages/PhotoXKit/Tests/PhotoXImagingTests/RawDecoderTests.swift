@@ -42,6 +42,13 @@ struct RawDecoderTests {
         #expect((embedded.height > embedded.width) == (stem != "DSC04176"))
     }
 
+    @Test func theKindComesFromTheFileName() {
+        #expect(RawDecoder.Kind(fileName: "DSC00001.ARW") == .arw)
+        #expect(RawDecoder.Kind(fileName: "x.dng") == .dng)
+        #expect(RawDecoder.Kind(fileName: "x.DNG") == .dng)
+        #expect(RawDecoder.Kind(fileName: "") == .arw)
+    }
+
     @Test func notARawFileFails() {
         #expect(throws: ImageDecoder.Failure.self) { try RawDecoder.decode(Data("not raw".utf8), maxPixelSize: 100) }
     }

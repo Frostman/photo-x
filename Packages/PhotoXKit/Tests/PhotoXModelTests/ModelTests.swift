@@ -42,9 +42,16 @@ struct PhotoFileTests {
         #expect(PhotoFile.Role(fileName: name) == role)
     }
 
-    @Test(arguments: ["DSC00001", ".ARW", "DSC00001.MP4", "DSC00001.ARW.xmp.photox-next", "notes.txt", ""])
+    @Test(arguments: ["DSC00001", ".ARW", "DSC00001.MP4", "DSC00001.ARW.xmp.photox-next", "notes.txt", "", "IMG_0001.DNG"])
     func notPartOfAPhoto(name: String) {
         #expect(PhotoFile.Role(fileName: name) == nil)
+    }
+
+    @Test func aDNGIsARAWOnlyWhereAskedFor() {
+        #expect(PhotoFile.Role(fileName: "DSC00101.DNG", dngIsRAW: true) == .raw)
+        #expect(PhotoFile.Role(fileName: "x.dng", dngIsRAW: true) == .raw)
+        #expect(PhotoFile.Role(fileName: "DSC00101.ARW", dngIsRAW: true) == .raw)
+        #expect(PhotoFile.Role(fileName: "DSC00101.DNG") == nil)
     }
 }
 
