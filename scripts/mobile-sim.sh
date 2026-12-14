@@ -3,8 +3,8 @@
 # (Apps/PhotoXMobile) and the PhotoXKit package (Packages/PhotoXKit).
 # Simulators run on the host, headless; the Mac app's tests stay in the
 # Tart VM. Only the dedicated "PhotoX …" simulators are ever booted,
-# installed onto, folded or turned, so simulators used by other projects on the
-# same machine are untouched.
+# installed onto, folded, turned or erased, so simulators used by other
+# projects on the same machine are untouched.
 #
 #   mobile-sim.sh create          create any missing PhotoX simulators
 #   mobile-sim.sh list            name → UDID
@@ -19,6 +19,9 @@
 #                                 LayoutTests then run again on the Duo
 #                                 turned to portrait: ui-duo-portrait.xcresult,
 #                                 ui-duo-portrait-test.log, ui-attachments/duo-portrait/
+#
+# Before a run boots a PhotoX simulator, it is erased if the simulator's own
+# lock-screen and wallpaper store has grown past 4 GB (see trim_if_bloated).
 #
 # [filter] is an xcodebuild -only-testing suffix inside the test target,
 # e.g. `StartScreenTests` or `StartScreenTests/testNoFixtureShowsEmptyStart`
@@ -83,6 +86,27 @@ trap shutdown_ours EXIT
 trap 'shutdown_ours; exit 130' INT
 trap 'shutdown_ours; exit 143' TERM
 
+# The simulator's own lock-screen and wallpaper store (PosterBoard's
+# PRBPosterExtensionDataStore) grows on every boot: tens of GB on a
+# simulator the tests boot all day. PhotoX uses none of it. A PhotoX
+# simulator whose store is over the limit is erased while it's shut down,
+# through simctl as create and boot are; the run installs the app again.
+POSTER_LIMIT_KB=$((4 * 1024 * 1024))
+trim_if_bloated() { # udid of a PhotoX simulator
+  local dir kb
+  [[ "$1" =~ ^[0-9A-F-]{36}$ ]] || die "bad simulator UDID '$1'"
+  dir="${HOME}/Library/Developer/CoreSimulator/Devices/$1/data/Library/Application Support/PRBPosterExtensionDataStore"
+  [[ -d "${dir}" ]] || return 0
+  # du exits non-zero on an unreadable entry but still prints a total.
+  kb=$(du -sk "${dir}" 2>/dev/null | cut -f1) || true
+  [[ "${kb:-0}" =~ ^[0-9]+$ && "${kb:-0}" -gt "${POSTER_LIMIT_KB}" ]] || return 0
+  # Checked last, right before the erase: a dedicated PhotoX simulator, shut down.
+  grep -qE "^ +${PREFIX} .*\($1\) \(Shutdown\)" <<<"$(xcrun simctl list devices)" || return 0
+  log "erasing simulator $1: its wallpaper store is $((kb / 1024 / 1024)) GB"
+  # Housekeeping only: a failed erase leaves the run to go ahead.
+  xcrun simctl erase "$1" || log "couldn't erase simulator $1; continuing"
+}
+
 # Fails unless the log shows at least one executed test.
 require_tests_ran() { # log, pattern
   grep -qE "$2" "$1" || die "no test ran (filter matched nothing?) — see $1"
@@ -111,6 +135,7 @@ cmd_list() {
 cmd_kit() {
   local u rc=0
   u=$(need_udid "${UNIT_SIM}")
+  trim_if_bloated "${u}"
   BOOTED=("${u}")
   mkdir -p build/mobile
   log "PhotoXKit tests on ${PREFIX} ${UNIT_SIM} → build/mobile/kit-test.log"
@@ -128,6 +153,7 @@ cmd_unit() {
   check_filter "${1:-}"
   [[ -n "${1:-}" ]] && only="PhotoXMobileTests/$1"
   u=$(need_udid "${UNIT_SIM}")
+  trim_if_bloated "${u}"
   BOOTED=("${u}")
   mkdir -p build/mobile
   log "app unit tests (${only}) on ${PREFIX} ${UNIT_SIM} → build/mobile/unit-test.log"
@@ -204,6 +230,7 @@ cmd_ui() {
   for row in "${SIMS[@]}"; do
     IFS='|' read -r name _ _ <<<"${row}"
     u=$(need_udid "${name}")
+    trim_if_bloated "${u}"
     udids+=("${u}")
     BOOTED+=("${u}")
     dests+=(-destination "platform=iOS Simulator,id=${u}")

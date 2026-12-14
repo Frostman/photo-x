@@ -128,7 +128,7 @@ call sites stay clean. No `print(…)` in production code.
     on dedicated, headless iOS simulators (`just mobile-test`, simulators from
     `just mobile-sims`); the package's unit tests also run on macOS with `swift test`
     (`just kit-test`), which launches nothing. Only those dedicated simulators are ever
-    booted. These tests may create scratch folders in the system temp directory (or the
+    booted or erased. These tests may create scratch folders in the system temp directory (or the
     simulator app's own), never anywhere else.
   - **E2E tests check both the model and the visible UI.** Read model state through a
     test-only snapshot hook (the Mac's Darwin hook; on mobile a Debug-only hook) *and* read
@@ -149,6 +149,10 @@ call sites stay clean. No `print(…)` in production code.
     Xcode's automatic signing keeps an API-created development certificate in the login
     keychain and caches provisioning profiles under `~/Library/Developer/Xcode/UserData/`.
     That is inherent to the flow and approved; the build itself stays in `build/`.
+  - **Exception: trimming the test simulators** (`scripts/mobile-sim.sh`). It may
+    `xcrun simctl erase` a dedicated, shut-down PhotoX simulator before booting it, when
+    the simulator's own wallpaper store (`PRBPosterExtensionDataStore`) has grown past
+    4 GB; test runs reinstall the app anyway.
 - `sample/` (gitignored, about 3.7 GB) is the local sample shoot used by tests and the VM.
   Never commit it.
 
