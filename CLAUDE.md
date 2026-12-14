@@ -32,6 +32,9 @@ If a design needs to break one of these, raise it with the user before building 
    Failures surface through the failure stream and a persistent indicator (the Mac's
    titlebar pill, the mobile banner), never through a transient toast. No fire-and-forget
    `Task { try XMPSidecarWriter… }`.
+   - Not covered: the demo shoot's starting sidecars (`PhotoXDemo`). They're generated with
+     the app's new-sidecar template into the app's own storage before the shoot opens; they
+     aren't the user's decisions.
 5. **On memory cards the app writes only XMP sidecars; everything else is untouchable.**
    The user's working cards hold shoots that can't be recovered.
    - The app may create or update exactly one kind of file on a card: `<stem>.xmp`,
