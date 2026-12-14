@@ -144,8 +144,11 @@ struct DemoTourOverlay: View {
 
     private func labelY(point: CGPoint, rect: CGRect?, in size: CGSize) -> CGFloat {
         if let rect {
-            // Below the target when there's room, else above it.
-            return rect.maxY + 70 < size.height - 120 ? rect.maxY + 56 : rect.minY - 56
+            // Below a target in the upper half when there's room, else above
+            // it (one low on the screen, like the details panel's buttons,
+            // has what the step just opened under it).
+            let below = rect.midY < size.height / 2 && rect.maxY + 70 < size.height - 120
+            return below ? rect.maxY + 56 : rect.minY - 56
         }
         return point.y + 110
     }

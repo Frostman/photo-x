@@ -194,7 +194,7 @@ struct SettingsView: View {
             Form {
                 if app.tourSettings != nil {
                     Section {
-                        Label("These are the tour’s own settings. Changes here last until the tour ends; yours come back then.",
+                        Label("The tour has its own settings: changes here last until it ends, then yours come back. Grid columns and Labs are shared.",
                               systemImage: "play.circle")
                             .font(.footnote)
                             .accessibilityIdentifier("settings.tourNote")
@@ -520,6 +520,7 @@ struct DetailsPanel: View {
         Group {
             if let raw { rawButton(raw) }
             quickToggle("AF overlay", "viewfinder", isOn: $settings.showAFOverlay, id: "details.afToggle")
+                .tourTarget(.afToggle)
             quickToggle("Exposure pill", "camera.aperture", isOn: $settings.showExposurePill, id: "details.exposureToggle")
             quickToggle("Filmstrip", "rectangle.split.3x1", isOn: $settings.showFilmstrip, id: "details.filmstripToggle")
             Button("Settings", systemImage: "gearshape") { openSettings() }

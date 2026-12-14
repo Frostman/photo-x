@@ -37,6 +37,8 @@ final class ViewerModel {
     private(set) var rawProblem: String?
     /// Zoom as a share of 100% (1 = one photo pixel per screen pixel).
     var zoom: Double = 0
+    /// Zoomed in past fit, where swipes wait (the guided tour says so).
+    var zoomedIn = false
     /// Bumped to toggle Fit ↔ 100% (Space).
     private(set) var zoomToggles = 0
 
@@ -343,6 +345,7 @@ final class ViewerModel {
         // photo's would otherwise not count as a change, and a jump to 100%
         // would then look like the photo's first report, not a crossing.
         zoom = 0
+        zoomedIn = false
         rawProblem = nil
         problem = nil
         let screen = Key(photoID: id, fullSize: false)
@@ -689,6 +692,7 @@ struct ViewerView: View {
                 ZoomableImage(image: image, photoWidth: model.photoWidth,
                               overlay: app.showAFOverlay ? model.current.metadata.flatMap(AFOverlay.init(metadata:)) : nil,
                               zoom: $model.zoom,
+                              zoomedIn: $model.zoomedIn,
                               zoomToggles: model.zoomToggles,
                               perPoint: app.settings.hundredPercentPerPoint,
                               onNeedFullSize: { model.needFullSize() },
@@ -947,6 +951,8 @@ struct ZoomableImage: UIViewRepresentable {
     /// follows zoom and pan.
     var overlay: AFOverlay?
     @Binding var zoom: Double
+    /// Past fit (swipes wait).
+    @Binding var zoomedIn: Bool
     /// Each bump toggles Fit ↔ 100% around the middle of the screen.
     var zoomToggles = 0
     /// 100% is one photo pixel per point (else per screen pixel).
@@ -1174,6 +1180,8 @@ struct ZoomableImage: UIViewRepresentable {
         /// Zoom as a share of 100%.
         private func report(_ scroll: UIScrollView) {
             parent.zoom = Double(scroll.zoomScale / hundredPercent(scroll))
+            let past = scroll.zoomScale > scroll.minimumZoomScale * 1.05
+            if parent.zoomedIn != past { parent.zoomedIn = past }
         }
 
         @objc func doubleTap(_ g: UITapGestureRecognizer) {

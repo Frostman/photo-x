@@ -423,7 +423,8 @@ final class WindowModel {
     var tourObserved: DemoTour.Observed {
         DemoTour.Observed(inViewer: viewer != nil, photo: viewer?.index,
                           zoomPercent: viewer.map { $0.zoom > 0 ? Int(($0.zoom * 100).rounded()) : 0 },
-                          detailsOpen: detailsOpen)
+                          zoomedIn: viewer?.zoomedIn ?? false,
+                          detailsOpen: detailsOpen, afOverlay: settings.showAFOverlay)
     }
 
     /// The tour's settings while it runs (nil: the app's): every step works
@@ -466,7 +467,10 @@ final class WindowModel {
             await open(session, dngIsRAW: true, displayName: Self.demoName)
             if withTour, isDemo, demoSession == session {
                 // Its starting point now: it hears only changes from here on.
-                tourSettings = AppSettings.forTour(from: app.settings)
+                let settings = AppSettings.forTour(from: app.settings)
+                DemoTour.prepare(settings)
+                tourSettings = settings
+                detailsOpen = false
                 let tour = DemoTour()
                 tour.observe(tourObserved)
                 self.tour = tour

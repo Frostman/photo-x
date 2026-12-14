@@ -1,6 +1,6 @@
 import XCTest
 
-/// The guided tour's first chapter, done with the real gestures: each step
+/// The guided tour's chapters, done with the real gestures: each step
 /// advances on the app's own state (test snapshot) and its hint is on
 /// screen, the hand on its target.
 final class DemoTourTests: XCTestCase {
@@ -10,7 +10,14 @@ final class DemoTourTests: XCTestCase {
         var screen: String
         var demo: Bool?
         var demoStep: String?
+        var showAFOverlay: Bool?
+        var detailsOpen: Bool?
+        var showFilmstrip: Bool?
     }
+
+    /// Your filmstrip is off; the tour's own settings have it on.
+    private static let launch = ["-PhotoXUITest", "YES", "-PhotoXFixture", "demo", "-PhotoXDemoTour", "YES",
+                                 "-PhotoXStillHints", "YES", "-showFilmstrip", "NO"]
 
     @MainActor
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
@@ -46,9 +53,16 @@ final class DemoTourTests: XCTestCase {
     }
 
     @MainActor
-    func testChapterOneByTapSwipeAndDoubleTap() throws {
+    private func handIsOn(_ app: XCUIApplication, _ id: String) -> Bool {
+        let hand = element(app, "demo.hand")
+        let target = element(app, id)
+        return hand.exists && target.exists && target.frame.insetBy(dx: -4, dy: -4).contains(CGPoint(x: hand.frame.midX, y: hand.frame.midY))
+    }
+
+    @MainActor
+    func testChaptersOneAndTwoByRealGestures() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "demo", "-PhotoXDemoTour", "YES", "-PhotoXStillHints", "YES"]
+        app.launchArguments = Self.launch
         app.launch()
         try waitFor(app, step: "1.1", timeout: 90)
 
@@ -73,19 +87,58 @@ final class DemoTourTests: XCTestCase {
         XCTAssertTrue(hint(app).contains("Double-tap"), hint(app))
         element(app, "viewer.image").doubleTap()
 
-        // The chapter's end card; Done ends the tour, the demo stays open.
+        // The chapter's end card leads on to chapter 2.
         try waitFor(app, step: "done:1")
+        XCTAssertTrue(element(app, "demo.chapterDone").exists)
+        element(app, "demo.nextChapter").tap()
+
+        // 2.1: still at 100%, so first back to fit; then swipe up.
+        let start = try waitFor(app, step: "2.1")
+        XCTAssertEqual(start.showAFOverlay, false, "the tour's own settings: focus points start hidden")
+        XCTAssertEqual(start.showFilmstrip, true, "the tour's own settings, not yours")
+        XCTAssertTrue(hint(app).contains("Double-tap to fit"), hint(app))
+        element(app, "viewer.image").doubleTap()
+        XCTAssertTrue(waitForHint(app, containing: "Swipe up"), hint(app))
+        element(app, "viewer.image").swipeUp()
+
+        // 2.2: the hand on the AF overlay button.
+        try waitFor(app, step: "2.2")
+        XCTAssertTrue(hint(app).contains("AF overlay"), hint(app))
+        XCTAssertTrue(handIsOn(app, "details.afToggle"), "hand on the AF overlay button")
+        element(app, "details.afToggle").tap()
+
+        // 2.3: swipe down closes the details.
+        let on = try waitFor(app, step: "2.3")
+        XCTAssertEqual(on.showAFOverlay, true)
+        XCTAssertTrue(hint(app).contains("Swipe down"), hint(app))
+        element(app, "viewer.image").swipeDown()
+
+        // The end; Done ends the tour, the demo stays open, your settings back.
+        let end = try waitFor(app, step: "done:2")
+        XCTAssertEqual(end.detailsOpen, false)
         XCTAssertTrue(element(app, "demo.chapterDone").exists)
         element(app, "demo.done").tap()
         let after = try waitFor(app, step: nil)
         XCTAssertEqual(after.demo, true, "the demo shoot stays open after the tour")
+        XCTAssertEqual(after.showFilmstrip, false, "your settings back after the tour")
         XCTAssertFalse(element(app, "demo.bar").exists)
+    }
+
+    @MainActor
+    private func waitForHint(_ app: XCUIApplication, containing text: String, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let hint = element(app, "demo.hint")
+            if hint.exists, hint.label.contains(text) { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return false
     }
 
     @MainActor
     func testStopEndsTheTourAndKeepsTheDemo() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "demo", "-PhotoXDemoTour", "YES", "-PhotoXStillHints", "YES"]
+        app.launchArguments = Self.launch
         app.launch()
         try waitFor(app, step: "1.1", timeout: 90)
         element(app, "demo.stop").tap()
@@ -93,5 +146,9 @@ final class DemoTourTests: XCTestCase {
         XCTAssertEqual(after.screen, "shoot")
         XCTAssertEqual(after.demo, true)
         XCTAssertFalse(element(app, "demo.hint").exists)
+        // Your settings are back: the viewer has your filmstrip (off).
+        element(app, "grid.tile.DSC00101").tap()
+        XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
+        XCTAssertEqual(try snapshot(app).showFilmstrip, false)
     }
 }

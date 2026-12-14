@@ -7,7 +7,20 @@ import Testing
 struct DemoTourTests {
     typealias O = DemoTour.Observed
     static let grid = O()
-    static func viewer(_ photo: Int, zoom: Int = 37) -> O { O(inViewer: true, photo: photo, zoomPercent: zoom) }
+    static func viewer(_ photo: Int, zoom: Int = 37, zoomedIn: Bool = false, details: Bool = false, af: Bool = false) -> O {
+        O(inViewer: true, photo: photo, zoomPercent: zoom, zoomedIn: zoomedIn, detailsOpen: details, afOverlay: af)
+    }
+
+    /// A tour at the start of chapter 2, its photo still at 100% from 1.3.
+    static func atChapterTwo() -> DemoTour {
+        let tour = DemoTour()
+        tour.observe(grid)
+        tour.observe(viewer(0))
+        tour.observe(viewer(1))
+        tour.observe(viewer(1, zoom: 100, zoomedIn: true))
+        tour.nextChapter()
+        return tour
+    }
 
     @Test func chapterOneFollowsTapSwipeAndZoom() {
         let tour = DemoTour()
@@ -22,7 +35,78 @@ struct DemoTourTests {
         #expect(tour.stateID == "1.3")
         tour.observe(Self.viewer(1, zoom: 100))
         #expect(tour.stateID == "done:1")
-        #expect(tour.hint == nil && !tour.hasNextChapter)
+        #expect(tour.hint == nil && tour.hasNextChapter)
+    }
+
+    @Test func chapterTwoFollowsDetailsAFAndClose() {
+        let tour = Self.atChapterTwo()
+        #expect(tour.stateID == "2.1" && tour.chapterTitle == "Details and focus")
+        // Still at 100% from chapter 1: swipes wait, so first back to fit.
+        #expect(tour.hint?.text == "Double-tap to fit" && tour.hint?.detour == true)
+        tour.observe(Self.viewer(1))
+        #expect(tour.hint?.text == "Swipe up for details" && tour.hint?.detour == false)
+        tour.observe(Self.viewer(1, details: true))
+        #expect(tour.stateID == "2.2")
+        #expect(tour.hint?.target == .afToggle)
+        tour.observe(Self.viewer(1, details: true, af: true))
+        #expect(tour.stateID == "2.3")
+        #expect(tour.hint?.gesture == .swipeDown)
+        tour.observe(Self.viewer(1, details: false, af: true))
+        #expect(tour.stateID == "done:2")
+        #expect(!tour.hasNextChapter)
+    }
+
+    @Test func chapterTwoPointsBackToTheDetailsAndThePhoto() {
+        let tour = Self.atChapterTwo()
+        tour.observe(Self.viewer(1))
+        tour.observe(Self.viewer(1, details: true))
+        #expect(tour.stateID == "2.2")
+        // Details closed: the way back is a swipe up; in the grid, a tap.
+        tour.observe(Self.viewer(1))
+        #expect(tour.hint?.text == "Swipe up for details" && tour.hint?.detour == true)
+        tour.observe(Self.grid)
+        #expect(tour.hint?.text == "Tap a photo" && tour.hint?.detour == true)
+        tour.observe(Self.viewer(4))
+        tour.observe(Self.viewer(4, details: true))
+        #expect(tour.stateID == "2.2" && tour.hint?.detour == false)
+        tour.observe(Self.viewer(4, details: true, af: true))
+        #expect(tour.stateID == "2.3")
+        // Zoomed in with details open: swipes wait.
+        tour.observe(Self.viewer(4, zoom: 100, zoomedIn: true, details: true, af: true))
+        #expect(tour.hint?.text == "Double-tap to fit")
+    }
+
+    /// Details or the AF overlay already on when their step begins: the
+    /// step waits for them to go off and on again.
+    @Test func chapterTwoStepsAlreadyTrueDontSkipThemselves() {
+        // Chapter 1 finished with details and the overlay already on.
+        let tour = DemoTour()
+        tour.observe(Self.grid)
+        tour.observe(Self.viewer(0, details: true, af: true))
+        tour.observe(Self.viewer(1, details: true, af: true))
+        tour.observe(Self.viewer(1, zoom: 100, details: true, af: true))
+        tour.nextChapter()
+        #expect(tour.stateID == "2.1")
+        tour.observe(Self.viewer(2, details: true, af: true))
+        #expect(tour.stateID == "2.1", "details were open before the step")
+        #expect(tour.hint?.text == "Swipe down to close details" && tour.hint?.detour == true)
+        tour.observe(Self.viewer(2, af: true))
+        tour.observe(Self.viewer(2, details: true, af: true))
+        #expect(tour.stateID == "2.2")
+        tour.observe(Self.viewer(3, details: true, af: true))
+        #expect(tour.stateID == "2.2", "the overlay was on before the step")
+        #expect(tour.hint?.text == "Tap AF overlay to hide the boxes" && tour.hint?.target == .afToggle)
+        tour.observe(Self.viewer(3, details: true))
+        tour.observe(Self.viewer(3, details: true, af: true))
+        #expect(tour.stateID == "2.3")
+    }
+
+    /// The tour's own settings start with the focus points hidden.
+    @Test func theTourStartsWithTheAFOverlayOff() {
+        let settings = AppSettings(defaults: nil)
+        #expect(settings.showAFOverlay)
+        DemoTour.prepare(settings)
+        #expect(!settings.showAFOverlay)
     }
 
     @Test func offItsScreenAStepPointsTheWayBackAndStartsAgain() {

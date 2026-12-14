@@ -16,7 +16,11 @@ final class DemoTour {
         var photo: Int?
         /// The viewer's zoom, 100 = one photo pixel per screen pixel.
         var zoomPercent: Int?
+        /// Zoomed in past fit, where swipes wait.
+        var zoomedIn = false
         var detailsOpen = false
+        /// The AF overlay setting (the tour's own).
+        var afOverlay = false
     }
 
     enum Gesture: Equatable {
@@ -40,13 +44,23 @@ final class DemoTour {
         case firstTile
         /// The photo in the viewer (gestures anywhere on it).
         case photo
+        /// The details panel's AF overlay button.
+        case afToggle
     }
 
     /// Where a step happens.
     enum Place: Equatable {
         case grid, viewer
+        /// The viewer with its details panel open.
+        case details
 
-        func holds(_ o: Observed) -> Bool { self == .viewer ? o.inViewer : !o.inViewer }
+        func holds(_ o: Observed) -> Bool {
+            switch self {
+            case .grid: !o.inViewer
+            case .viewer: o.inViewer
+            case .details: o.inViewer && o.detailsOpen
+            }
+        }
     }
 
     struct Step: Equatable {
@@ -60,8 +74,12 @@ final class DemoTour {
         let gesture: Gesture
         let target: Target
         let place: Place
+        /// A swipe: the photo has to be at fit first.
+        var needsFit = false
         /// Done: `now` differs from `start` the way the step asks.
         let done: @MainActor (_ start: Observed, _ now: Observed) -> Bool
+        /// Its end state already true (nothing to do yet): the way to undo it first.
+        var undo: (@MainActor (Observed) -> Hint?)? = nil
         /// A state that counts as a fresh start (e.g. zoomed back out), or
         /// that isn't a start at all yet (nil: any state is).
         var restartsAt: (@MainActor (Observed) -> Bool?)? = nil
@@ -97,7 +115,7 @@ final class DemoTour {
             Step(id: "1.1", hint: "Tap a photo", why: nil, key: nil, gesture: .tap, target: .firstTile, place: .grid,
                  done: { _, now in now.inViewer }),
             Step(id: "1.2", hint: "Swipe left for the next photo", why: "Swipe right goes back.", key: "→",
-                 gesture: .swipeLeft, target: .photo, place: .viewer,
+                 gesture: .swipeLeft, target: .photo, place: .viewer, needsFit: true,
                  done: { start, now in now.photo != nil && now.photo != start.photo }),
             Step(id: "1.3", hint: "Double-tap to zoom to 100%", why: "Double-tap again to fit. Swipes wait while it’s zoomed.",
                  key: nil, gesture: .doubleTap, target: .photo, place: .viewer,
@@ -108,7 +126,29 @@ final class DemoTour {
                      return zoom < 100
                  }),
         ], summary: "You can open a photo, flip through the shoot and check it at 100%."),
+        Chapter(title: "Details and focus", steps: [
+            Step(id: "2.1", hint: "Swipe up for details", why: "The camera’s settings, and both files when there’s a RAW too.",
+                 key: "I", gesture: .swipeUp, target: .photo, place: .viewer, needsFit: true,
+                 done: { start, now in !start.detailsOpen && now.detailsOpen },
+                 undo: { now in now.detailsOpen ? Hint(text: "Swipe down to close details", why: "Then swipe up to open them again.", key: "I", gesture: .swipeDown, target: .photo, detour: true) : nil },
+                 // Closed: a fresh start. Open already: closing it first is.
+                 restartsAt: { now in !now.detailsOpen }),
+            Step(id: "2.2", hint: "Tap AF overlay", why: "Boxes on the photo show where the camera focused.",
+                 key: "A", gesture: .tap, target: .afToggle, place: .details,
+                 done: { start, now in !start.afOverlay && now.afOverlay },
+                 undo: { now in now.afOverlay ? Hint(text: "Tap AF overlay to hide the boxes", why: "Then tap it again to bring them back.", key: "A", gesture: .tap, target: .afToggle, detour: true) : nil },
+                 restartsAt: { now in !now.afOverlay }),
+            Step(id: "2.3", hint: "Swipe down to close details", why: "Swipe down again for the grid.",
+                 key: "I", gesture: .swipeDown, target: .photo, place: .details, needsFit: true,
+                 done: { start, now in start.detailsOpen && !now.detailsOpen }),
+        ], summary: "You can read a photo’s details and see where the camera focused."),
     ]
+
+    /// The tour's settings as it begins: the focus points start hidden, so
+    /// turning them on in chapter 2 shows something.
+    static func prepare(_ settings: AppSettings) {
+        settings.showAFOverlay = false
+    }
 
     private(set) var phase: Phase = .step(chapter: 0, step: 0)
     /// The window's state when the current step began (nil: not in its place yet).
@@ -135,14 +175,26 @@ final class DemoTour {
     /// The hint to show now (nil between steps).
     var hint: Hint? {
         guard let step else { return nil }
-        if step.place.holds(last) {
+        let o = last
+        if step.place.holds(o) {
+            if step.needsFit && o.zoomedIn { return Self.toFit }
+            if let undo = step.undo?(o) { return undo }
             return Hint(text: step.hint, why: step.why, key: step.key, gesture: step.gesture, target: step.target, detour: false)
         }
         // Off the step's screen: point the way back, don't stall.
-        return step.place == .viewer
-            ? Hint(text: "Tap a photo", why: nil, key: nil, gesture: .tap, target: .firstTile, detour: true)
-            : Hint(text: "Swipe down for the grid", why: nil, key: nil, gesture: .swipeDown, target: .photo, detour: true)
+        if step.place != .grid, !o.inViewer {
+            return Hint(text: "Tap a photo", why: nil, key: nil, gesture: .tap, target: .firstTile, detour: true)
+        }
+        // Every way back from the viewer is a swipe.
+        if o.zoomedIn { return Self.toFit }
+        return step.place == .grid
+            ? Hint(text: "Swipe down for the grid", why: nil, key: nil, gesture: .swipeDown, target: .photo, detour: true)
+            : Hint(text: "Swipe up for details", why: nil, key: "I", gesture: .swipeUp, target: .photo, detour: true)
     }
+
+    /// Zoomed in, swipes wait: back to fit first.
+    private static let toFit = Hint(text: "Double-tap to fit", why: "Swipes wait while it’s zoomed.", key: "Space",
+                                    gesture: .doubleTap, target: .photo, detour: true)
 
     /// For tests and the snapshot: "1.2", or "done:1" at a chapter's end.
     var stateID: String {
