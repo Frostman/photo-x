@@ -278,6 +278,46 @@ public actor SidecarWriteQueue {
         for location in locations where photos[location] == nil { try journal?.remove(location) }
     }
 
+    /// Throws away everything the queue holds for `folder`, on any volume:
+    /// pending changes, blocked photos and their journal records, including
+    /// records from an earlier session. Only for a folder whose changes the
+    /// user has chosen not to keep: the demo shoot, which says "not saved"
+    /// and whose End deletes it. Each dropped photo is announced as settled,
+    /// so no screen keeps showing it as unsaved. A photo whose write is
+    /// running is left alone (with its journal record); then this returns
+    /// false and should be called again once that write is done (`idle()`).
+    /// True: nothing is left there.
+    @discardableResult
+    public func discardFolder(_ folder: URL) throws(PendingScoresJournal.Failure) -> Bool {
+        var running: Set<String> = []
+        for (location, state) in photos where location.folder == folder {
+            if state.inFlight {
+                running.insert(location.sidecarName)
+                continue
+            }
+            try journal?.remove(location)
+            photos[location] = nil
+            order.removeAll { $0 == location }
+            continuation.yield(Event(location: location, status: .written(state.baseline), pending: SidecarIntent(),
+                                     baseline: state.baseline))
+        }
+        if let journal {
+            for location in journal.records.keys where location.folder == folder && !running.contains(location.sidecarName) {
+                try journal.remove(location)
+            }
+        }
+        // A retry delay for a dropped photo needn't hold the worker.
+        sleeper?.cancel()
+        updateAccess()
+        return running.isEmpty
+    }
+
+    /// Folders with changes in the journal (a demo run left from an earlier
+    /// launch shows up here even once its folder is gone).
+    public var journaledFolders: Set<URL> {
+        Set(journal?.records.keys.map(\.folder) ?? [])
+    }
+
     /// Tries every failed photo again (call when the folder is back).
     /// Conflicts and leftovers stay until resolved.
     public func retryWaiting() {

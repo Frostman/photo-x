@@ -64,6 +64,54 @@ struct JournalReplayTests {
         #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == changed)
     }
 
+    /// The demo's End: its folder's changes go, queued or journaled, and
+    /// nothing is written there afterwards; other folders keep theirs.
+    @Test func discardingAFolderDropsItsChangesOnly() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        let other = URL(fileURLWithPath: "/card/DCIM/101MSDCF")
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: other.path)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let otherLocation = SidecarLocation(folder: other, volume: W.volume, sidecarName: "DSC00001.xmp")
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        try await q.enqueue(W.five, at: otherLocation, shownOnDisk: Self.green4, photo: Self.photo)
+        await q.idle()
+        #expect(await q.statuses.count == 2, "both failed: the card is elsewhere")
+
+        let events = Task { () -> [SidecarWriteQueue.Event] in
+            var seen: [SidecarWriteQueue.Event] = []
+            for await e in q.events where e.location == W.location() {
+                seen.append(e)
+                if case .written = e.status { break }
+            }
+            return seen
+        }
+        #expect(try await q.discardFolder(W.folder))
+        #expect(await q.statuses.keys.map(\.self) == [otherLocation])
+        // The app hears it's settled: no unsaved banner left for it.
+        let last = await events.value.last
+        #expect(last?.status == .written(Self.green4) && last?.pending.isEmpty == true)
+        #expect(try Array(PendingScoresJournal(url: url).records.keys) == [otherLocation])
+        // The card is back: only the other folder is written.
+        fs.setVolume(W.volume, for: W.folder.path)
+        await q.retryWaiting()
+        await q.idle()
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar)
+    }
+
+    @Test func discardingAFolderDropsAnEarlierSessionsRecords() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        #expect(try PendingScoresJournal(url: url).records.count == 1)
+        #expect(await q.journaledFolders == [W.folder])
+        #expect(try await q.discardFolder(W.folder))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+        #expect(await q.journaledFolders.isEmpty)
+    }
+
     @Test func aDifferentPhotoUnderTheSameNameIsNeverWritten() async throws {
         let url = try journalURL()
         let fs = W.card()
