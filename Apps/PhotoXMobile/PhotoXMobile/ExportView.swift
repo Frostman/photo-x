@@ -114,8 +114,14 @@ struct ExportView: View {
     /// The open folder's card, short: its path and, for a share, the server.
     private var from: some View {
         Section("From") {
-            FolderCard(name: model.folder.lastPathComponent, kind: source?.kind ?? openKind,
-                       details: source, short: true, id: "export.source")
+            if model.isDemo {
+                // The run's copy sits in the app's temp folder: no path to show.
+                FolderCard(name: WindowModel.demoName, kind: openKind, details: nil, short: true,
+                           status: "Made up on this device, not saved", id: "export.source")
+            } else {
+                FolderCard(name: model.folder.lastPathComponent, kind: source?.kind ?? openKind,
+                           details: source, short: true, id: "export.source")
+            }
         }
     }
 

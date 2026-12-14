@@ -184,6 +184,7 @@ struct LabsView: View {
     @State private var confirmClear = false
     @State private var confirmCardTest = false
     @State private var confirmForget = false
+    @Environment(\.dismiss) private var dismiss
 
     private var labs: LabsModel { app.labs }
     private var cardTest: CardTestModel { app.cardTest }
@@ -194,6 +195,7 @@ struct LabsView: View {
             folderSection
             readOnlySection
             // A saved test stays restorable even where Start is hidden.
+            if cardTest.allowed, shootFolder == nil { demoSection }
             if cardTest.allowed || cardTest.unrestored != nil || cardTest.unreadable { dangerousSection }
             resultsSection
         }
@@ -296,6 +298,27 @@ struct LabsView: View {
                 Folder listing: lists the folder a few times and checks that every file shows up each time \
                 (photos shown as RAW only although their HIF/JPG is there); counts only, no photo names. \
                 All three only read; nothing is written on the card, drive or share.
+                """)
+        }
+    }
+
+    /// The demo while it's being built: TestFlight and Debug builds only,
+    /// from the start screen's Labs. Nothing else shows it until the owner
+    /// has tried the finished demo on a device.
+    private var demoSection: some View {
+        Section {
+            Button("Open the demo shoot", systemImage: "play.circle") {
+                dismiss()
+                Task { await app.openDemo() }
+            }
+            .accessibilityIdentifier("labs.demo")
+        } header: {
+            Text("Demo (in progress)")
+        } footer: {
+            Text("""
+                A made-up shoot, generated on this device, to try PhotoX without a card: bursts, focus points, \
+                and a RAW for some photos. Ratings work and are thrown away when you close it. Export stops at \
+                its screen. The guided tour isn’t there yet.
                 """)
         }
     }

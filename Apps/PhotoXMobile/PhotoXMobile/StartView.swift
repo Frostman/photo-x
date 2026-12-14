@@ -96,7 +96,12 @@ struct LocationChip: View {
     var location: FolderLocation
     /// In the grid: a tap shows where the folder is and what's in it.
     var onTap: (() -> Void)? = nil
+    /// Instead of the location's symbol and name (the demo shoot's).
+    var symbol: String? = nil
+    var note: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var spoken: String { "\(folderName), \(note ?? Self.label(location.kind))" }
 
     var body: some View {
         if let onTap {
@@ -108,25 +113,26 @@ struct LocationChip: View {
             }
             .buttonStyle(.plain)
             .hoverEffect()
-            .accessibilityLabel("\(folderName), \(Self.label(location.kind))")
+            .accessibilityLabel(spoken)
             .accessibilityHint("Shows where the folder is and what's in it")
             .accessibilityIdentifier("location.chip")
         } else {
             chip.glassEffect()
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(folderName), \(Self.label(location.kind))")
+                .accessibilityLabel(spoken)
                 .accessibilityIdentifier("location.chip")
         }
     }
 
     private var chip: some View {
         HStack(spacing: 6) {
-            Image(systemName: Self.symbol(location.kind))
+            Image(systemName: symbol ?? Self.symbol(location.kind))
             // One line beside the header's buttons (a long name shortens in
             // the middle; VoiceOver reads it whole).
             Text(folderName).fontWeight(.semibold)
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 .truncationMode(.middle)
+            if let note { Text("· \(note)").foregroundStyle(.secondary).lineLimit(1) }
         }
         .font(.subheadline)
         .padding(.horizontal, 12)
@@ -171,10 +177,16 @@ struct IndexingView: View {
                 .frame(maxWidth: 360)
             Text(timeLine).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 .accessibilityIdentifier("indexing.time")
-            HStack(spacing: 6) {
-                Text(state.listing ? "Listing" : "Listing ✓").fontWeight(state.listing ? .semibold : .regular)
-                Text("·")
-                Text("Reading photo info and ratings").fontWeight(state.listing ? .regular : .semibold)
+            Group {
+                if state.preparing {
+                    Text("Making the demo shoot on this \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"), once")
+                } else {
+                    HStack(spacing: 6) {
+                        Text(state.listing ? "Listing" : "Listing ✓").fontWeight(state.listing ? .semibold : .regular)
+                        Text("·")
+                        Text("Reading photo info and ratings").fontWeight(state.listing ? .regular : .semibold)
+                    }
+                }
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -188,6 +200,7 @@ struct IndexingView: View {
     }
 
     private var timeLine: String {
+        if state.preparing { return state.total > 0 ? "Drawing photos…" : "Getting ready…" }
         guard let left = state.secondsLeft else { return state.listing ? "Listing…" : "Estimating…" }
         var text = left < 1 ? "Almost done" : "About \(Int(left.rounded(.up))) s left"
         if let rate = state.photosPerSecond { text += " · \(Int(rate.rounded())) photos/s" }

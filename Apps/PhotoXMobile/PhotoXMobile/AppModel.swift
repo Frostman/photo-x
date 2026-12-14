@@ -74,6 +74,8 @@ final class AppModel {
         Task { [weak self] in
             for await event in events { self?.handle(event) }
         }
+        // Demo runs an earlier launch didn't end (it quit mid-demo).
+        Task { [weak self] in await self?.endLeftoverDemos() }
         // Window life, from the scenes themselves (works for every window,
         // whatever an earlier version saved for it).
         let center = NotificationCenter.default
@@ -96,6 +98,57 @@ final class AppModel {
     }
 
     @ObservationIgnored private var sceneObservers: [any NSObjectProtocol] = []
+
+    // MARK: Demo
+
+    /// Demo runs a window has started and not yet ended: the launch
+    /// cleanup leaves them alone.
+    @ObservationIgnored private var liveDemos: Set<URL> = []
+
+    /// A new demo run's folder, registered as live.
+    func beginDemo() -> URL {
+        let session = DemoStore.newSessionURL()
+        liveDemos.insert(session)
+        return session
+    }
+
+    /// Ends a demo run (D7: the demo says "not saved", so End throws its
+    /// changes away without asking): the queue and the journal forget its
+    /// folder, then its copy of the shoot is deleted. A write already
+    /// running there (the app's own storage: milliseconds) is let finish
+    /// first. If the journal can't be updated, the copy stays and the next
+    /// launch tries again. A last pass after the delete catches a tap that
+    /// was still on its way to the queue.
+    func endDemo(_ session: URL) async {
+        defer { liveDemos.remove(session) }
+        guard DemoStore.isSession(session) else { return }
+        var gone = false
+        for _ in 0 ..< 50 {
+            do {
+                gone = try await queue.discardFolder(session)
+            } catch {
+                return
+            }
+            if gone { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard gone else { return }
+        await BlockingIO.run { DemoStore.remove(session) }
+        try? await Task.sleep(for: .milliseconds(500))
+        _ = try? await queue.discardFolder(session)
+    }
+
+    /// Demo runs no window has open: copies on disk, and journal records
+    /// whose copy is already gone (the system can empty the temp folder).
+    private func endLeftoverDemos() async {
+        let onDisk = await BlockingIO.run { DemoStore.sessionsOnDisk() }
+        let journaled = await queue.journaledFolders
+        var seen: Set<String> = []
+        for url in Array(journaled) + onDisk where DemoStore.isSession(url) && seen.insert(url.standardizedFileURL.path).inserted {
+            guard !liveDemos.contains(where: { $0.standardizedFileURL == url.standardizedFileURL }) else { continue }
+            await endDemo(url)
+        }
+    }
 
     static var defaultJournalURL: URL {
         URL.applicationSupportDirectory.appending(path: "PhotoX/pending-scores.log")

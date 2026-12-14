@@ -172,7 +172,10 @@ struct GridView: View {
     }
 
     @ViewBuilder private var header: some View {
-        let chip = LocationChip(folderName: shoot.folderName, location: shoot.location) { showingFolderInfo = true }
+        // The demo's copy lives in the app's temp folder: no folder card for it.
+        let chip = model.isDemo
+            ? LocationChip(folderName: WindowModel.demoName, location: shoot.location, symbol: "play.circle", note: "not saved")
+            : LocationChip(folderName: shoot.folderName, location: shoot.location) { showingFolderInfo = true }
         let burstButton = Group {
             if !shoot.bursts.isEmpty {
                 // The Mac's burst button: one tile per burst, or every frame.

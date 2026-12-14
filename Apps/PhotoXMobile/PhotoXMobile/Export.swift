@@ -344,7 +344,12 @@ final class ExportModel {
     // MARK: Export
 
     /// Why Export can't start now, or nil.
+    /// The demo shoot: the page shows what Export does, and stops there
+    /// (D6), so made-up "Sony" files never land in a real folder or Photos.
+    var isDemo = false
+
     var blocked: String? {
+        if isDemo { return "This is where the demo stops. With your own photos, Export copies them here." }
         if saving { return "Saving score changes first…" }
         switch destination {
         case .photos:

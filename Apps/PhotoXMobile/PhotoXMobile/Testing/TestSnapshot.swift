@@ -52,6 +52,9 @@ struct TestSnapshot: Codable, Equatable {
     var gridDefaultColumns: Int?
     /// Photos with changes not yet confirmed on disk.
     var unsaved: Int?
+    /// The open shoot is the demo; folders elsewhere with unsaved changes.
+    var demo: Bool?
+    var unsavedElsewhere: Int?
     /// Labs: results kept, whether a benchmark runs, the newest run's counts.
     var labsRuns: Int
     var labsOpens: Int
@@ -144,6 +147,7 @@ struct TestSnapshot: Codable, Equatable {
             ($0.rawScreenLoadMs?.n ?? 0) + ($0.rawFailures ?? 0) + ($0.rawUnsupported ?? 0)
         }
         labsLastError = model.labs.contents.runs.first?.error
+        unsavedElsewhere = model.unsavedElsewhere.count
         switch model.screen {
         case .start(let message):
             screen = "start"
@@ -173,6 +177,7 @@ struct TestSnapshot: Codable, Equatable {
                 gridDefaultColumns = place.defaultCount
             }
             unsaved = shoot.problems + shoot.statuses.values.count { if case .pending = $0 { return true }; return false }
+            demo = model.isDemo
             if let viewer = model.viewer {
                 viewerStem = viewer.current.photo.stem
                 let place = viewer.shownPlace

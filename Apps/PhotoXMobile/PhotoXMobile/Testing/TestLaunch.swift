@@ -1,7 +1,6 @@
 #if DEBUG
 import Foundation
 import ImageIO
-import PhotoXDemo
 import PhotoXExport
 import PhotoXFiles
 import PhotoXModel
@@ -13,8 +12,8 @@ import UniformTypeIdentifiers
 /// - `-PhotoXUITest YES`: show the test snapshot element.
 /// - `-PhotoXFixture synthetic:<count>`: generate `<count>` empty ARW + HIF
 ///   photos in the app's own temp folder and open it without the picker.
-/// - `-PhotoXFixture demo`: generate the demo shoot (JPGs, some with a DNG)
-///   in the app's own temp folder and open it without the picker.
+/// - `-PhotoXFixture demo`: open a fresh run of the demo shoot (as Labs'
+///   "Open the demo shoot" does), generating it first if needed.
 /// - `-PhotoXFixture <absolute path>`: open that folder without the picker,
 ///   read-only: scoring is off there (e.g. `sample/` from the host).
 /// - `-PhotoXLabsFolder synthetic:<count>` or `<absolute path>`: Labs on
@@ -42,7 +41,7 @@ import UniformTypeIdentifiers
 enum TestLaunch {
     enum Fixture: Equatable {
         case synthetic(count: Int)
-        /// The generated demo shoot, in a fresh folder in the app's temp directory.
+        /// A fresh run of the demo shoot.
         case demo
         case path(String)
     }
@@ -231,16 +230,8 @@ enum TestLaunch {
                 assertionFailure("fixture: \(error)")
             }
         case .demo:
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PhotoXFixture-demo", isDirectory: true)
-            try? FileManager.default.removeItem(at: dir)
-            do {
-                // Off the main actor: a few seconds of drawing and encoding.
-                let written = await BlockingIO.run { Result { () throws(DemoShoot.Failure) in try DemoShoot.write(into: dir) } }
-                try written.get()
-                await model.open(dir, dngIsRAW: true)
-            } catch {
-                assertionFailure("demo fixture: \(error)")
-            }
+            // The real way in: a fresh run of the demo shoot.
+            await model.openDemo()
         case .path(let path):
             // A host folder (the local sample shoot): never written to.
             let url = URL(filePath: path, directoryHint: .isDirectory)
@@ -260,7 +251,7 @@ enum TestLaunch {
     @MainActor
     static func applySecondWindow(to model: WindowModel) async {
         guard current.secondWindow == "same", let url = openedFixture else { return }
-        await model.open(url, dngIsRAW: current.fixture == .demo)
+        await model.open(url)
     }
 
     /// Chooses the Export page's target for UI tests (once).

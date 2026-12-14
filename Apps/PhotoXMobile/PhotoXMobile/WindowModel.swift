@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PhotoXDemo
 import PhotoXExport
 import PhotoXFiles
 import PhotoXIndexing
@@ -22,6 +23,8 @@ final class WindowModel {
         var total = 0
         var secondsLeft: Double?
         var photosPerSecond: Double?
+        /// Making the demo shoot (done/total: photos made), before indexing it.
+        var preparing = false
     }
 
     struct Shoot: Equatable {
@@ -300,11 +303,13 @@ final class WindowModel {
     /// Indexes `url` (from the folder picker, or a test fixture) and opens
     /// its shoot. Returns when indexing ends, is cancelled or is replaced.
     /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only).
-    func open(_ url: URL, dngIsRAW: Bool = false) async {
+    /// `displayName`: shown instead of the folder's name (the demo's).
+    func open(_ url: URL, dngIsRAW: Bool = false, displayName: String? = nil) async {
         if export?.isRunning == true { return }
         export?.close()
         export = nil
         stop()
+        endDemo(keeping: url)
         // A viewer never outlives its shoot (it reads the open shoot's filter).
         viewer?.close()
         viewer = nil
@@ -312,7 +317,7 @@ final class WindowModel {
         burstsCollapsed = false
         generation += 1
         let mine = generation
-        let name = url.lastPathComponent
+        let name = displayName ?? url.lastPathComponent
         openElsewhere = nil
         // One window per folder: taken at once, so two windows picking the
         // same folder can't both win.
@@ -366,8 +371,11 @@ final class WindowModel {
         opening = nil
         switch result {
         case .success(let index):
-            labs.recordOpen(url, location: location, photos: index.photos.count,
-                            seconds: ProcessInfo.processInfo.systemUptime - start, thermalStart: thermalStart)
+            // Labs' history is for real folders.
+            if url != demoSession {
+                labs.recordOpen(url, location: location, photos: index.photos.count,
+                                seconds: ProcessInfo.processInfo.systemUptime - start, thermalStart: thermalStart)
+            }
             let volume = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
             guard mine == generation else { return }
             thumbnails = ThumbnailCache()
@@ -391,8 +399,68 @@ final class WindowModel {
         case .failure(let error):
             releaseAccess()
             app.release(.shoot, for: self)
+            endDemo()
             screen = .start(message: Self.message(for: error, folderName: name, location: location))
         }
+    }
+
+    // MARK: Demo
+
+    /// The demo run this window has open (its copy of the demo shoot).
+    private(set) var demoSession: URL?
+
+    /// The open shoot is the demo: its chip says so and Export stops at
+    /// its screen (D6). Nothing about it is kept after End.
+    var isDemo: Bool { demoSession != nil && openFolder == demoSession }
+
+    static let demoName = "Demo shoot"
+
+    /// Opens a fresh run of the demo shoot, generating it first if this
+    /// device doesn't have it yet (shown as preparing, photo by photo).
+    func openDemo() async {
+        if export?.isRunning == true { return }
+        cancel()
+        let mine = generation
+        let session = app.beginDemo()
+        var preparing = Indexing(folderName: Self.demoName, location: FolderLocation.of(DemoStore.sessions))
+        preparing.preparing = true
+        screen = .indexing(preparing)
+        let prepared = await BlockingIO.run { [weak self] in
+            Result { () throws(DemoShoot.Failure) in
+                try DemoStore.prepare(session) { done, total in
+                    Task { @MainActor in self?.prepared(done, of: total, generation: mine) }
+                }
+            }
+        }
+        guard mine == generation else {
+            // Cancelled meanwhile.
+            await app.endDemo(session)
+            return
+        }
+        switch prepared {
+        case .success:
+            demoSession = session
+            await open(session, dngIsRAW: true, displayName: Self.demoName)
+        case .failure(let error):
+            screen = .start(message: "The demo couldn’t be prepared: \(error).")
+            let app = self.app
+            Task { await app.endDemo(session) }
+        }
+    }
+
+    private func prepared(_ done: Int, of total: Int, generation mine: Int) {
+        guard mine == generation, case .indexing(var state) = screen, state.preparing else { return }
+        state.done = done
+        state.total = total
+        screen = .indexing(state)
+    }
+
+    /// The demo run ends when its shoot closes or another folder opens.
+    private func endDemo(keeping url: URL? = nil) {
+        guard let session = demoSession, session != url else { return }
+        demoSession = nil
+        let app = self.app
+        Task { await app.endDemo(session) }
     }
 
     /// Opens the viewer at `id`.
@@ -419,6 +487,7 @@ final class WindowModel {
                              read: fileSystem, write: exportFS,
                              photosLibrary: photosLibrary, photosAlbums: photosAlbums, record: photosRecord)
         export?.claims = self
+        export?.isDemo = isDemo
     }
 
     /// The export's photos' scores as shown, those not on disk yet, and
@@ -501,6 +570,7 @@ final class WindowModel {
         export?.close()
         export = nil
         stop()
+        endDemo()
         generation += 1
         opening = nil
         lastViewed = nil
@@ -551,6 +621,7 @@ final class WindowModel {
     var sceneID: String?
 
     private func refuseOpenElsewhere(_ name: String, _ clash: AppModel.Clash) {
+        endDemo()
         openElsewhere = clash.window.sceneID
         screen = .start(message: Self.inUse(name, clash))
     }
