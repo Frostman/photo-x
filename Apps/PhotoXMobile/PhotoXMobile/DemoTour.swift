@@ -17,7 +17,7 @@ final class DemoTour {
         var photo: Int?
         /// The viewer's zoom, 100 = one photo pixel per screen pixel.
         var zoomPercent: Int?
-        /// Zoomed in past fit, where swipes wait.
+        /// Zoomed in past fit, where swipes pan the photo.
         var zoomedIn = false
         var detailsOpen = false
         /// The AF overlay setting (the tour's own).
@@ -49,7 +49,7 @@ final class DemoTour {
             /// A value from ★'s list, or keys 1–5.
             case rating(Int)
             case reject, unreject, clear
-            /// A colour, by tap, list or key.
+            /// A color, by tap, list or key.
             case label
             /// "Reject N other frames" (G).
             case rejectRest
@@ -186,6 +186,8 @@ final class DemoTour {
     }
 
     enum Phase: Equatable {
+        /// Before chapter 1: its card, with Start.
+        case intro
         case step(chapter: Int, step: Int)
         case chapterDone(Int)
     }
@@ -207,7 +209,7 @@ final class DemoTour {
             Step(id: "1.2", hint: "Swipe left for the next photo", why: "Swipe right goes back.", key: "→",
                  gesture: .swipeLeft, target: .photo, place: .viewer, needsFit: true,
                  done: { start, now in now.photo != nil && now.photo != start.photo }),
-            Step(id: "1.3", hint: "Double-tap to zoom to 100%", why: "Double-tap again to fit. Swipes wait while it’s zoomed.",
+            Step(id: "1.3", hint: "Double-tap to zoom to 100%", why: "Double-tap again to fit. While zoomed in, swipes pan the photo.",
                  key: nil, gesture: .doubleTap, target: .photo, place: .viewer,
                  done: { start, now in (now.zoomPercent ?? 0) >= 100 && (start.zoomPercent ?? 0) > 0 && (start.zoomPercent ?? 0) < 100 },
                  // No zoom yet (the photo still loading): not a start. Below 100%: a fresh one.
@@ -215,7 +217,7 @@ final class DemoTour {
                      guard let zoom = now.zoomPercent, zoom > 0 else { return nil }
                      return zoom < 100
                  }),
-        ], intro: "Open a photo, flip through, zoom in."),
+        ], intro: "Open a photo, navigate, zoom in."),
         Chapter(title: "Details and focus", steps: [
             Step(id: "2.1", hint: "Swipe up for details", why: "The camera’s settings, and both files when there’s a RAW too.",
                  key: "I", gesture: .swipeUp, target: .photo, place: .viewer, needsFit: true,
@@ -223,17 +225,17 @@ final class DemoTour {
                  undo: { now in now.detailsOpen ? Hint(text: "Swipe down to close details", why: "Then swipe up to open them again.", key: "I", gesture: .swipeDown, target: .photo, detour: true) : nil },
                  // Closed: a fresh start. Open already: closing it first is.
                  restartsAt: { now in !now.detailsOpen }),
-            Step(id: "2.2", hint: "Tap AF overlay", why: "Boxes on the photo show where the camera focused.",
+            Step(id: "2.2", hint: "Tap AF overlay", why: "Boxes and circles on the photo show the actual autofocus points.",
                  key: "A", gesture: .tap, target: .afToggle, place: .details,
                  done: { start, now in !start.afOverlay && now.afOverlay },
-                 undo: { now in now.afOverlay ? Hint(text: "Tap AF overlay to hide the boxes", why: "Then tap it again to bring them back.", key: "A", gesture: .tap, target: .afToggle, detour: true) : nil },
+                 undo: { now in now.afOverlay ? Hint(text: "Tap AF overlay to hide the marks", why: "Then tap it again to bring them back.", key: "A", gesture: .tap, target: .afToggle, detour: true) : nil },
                  restartsAt: { now in !now.afOverlay }),
             Step(id: "2.3", hint: "Swipe down to close details", why: "Swipe down again for the grid.",
                  key: "I", gesture: .swipeDown, target: .photo, place: .details, needsFit: true,
                  done: { start, now in start.detailsOpen && !now.detailsOpen }),
-        ], intro: "The camera’s details and where it focused."),
+        ], intro: "See the camera’s details and show autofocus points."),
         Chapter(title: "Rate and reject", steps: [
-            Step(id: "3.1", hint: "Tap ★ to rate", why: "Saved at once in the photo’s .xmp sidecar, which Lightroom reads too.",
+            Step(id: "3.1", hint: "Tap ★ to rate", why: "Saved at once in the photo’s .xmp sidecar, which Lightroom and similar apps read too.",
                  key: "1–5", gesture: .tap, target: .starButton, place: .viewer,
                  done: { start, now in now.scored.since(start.scored) { $0 == .star || isRating($0) } },
                  undo: { now in now.score?.rating.stars == now.tapStars ? another("This one has \(now.tapStars)★ already") : nil }),
@@ -245,10 +247,10 @@ final class DemoTour {
                  key: "R", gesture: .tap, target: .rejectButton, place: .viewer,
                  done: { start, now in now.scored.since(start.scored) { $0 == .reject } },
                  undo: { now in now.score?.isRejected == true ? another("This one is rejected already") : nil }),
-            Step(id: "3.4", hint: "Hold the dot for a colour", why: "A tap sets the colour it shows; the list has them all.",
+            Step(id: "3.4", hint: "Hold the dot for a color", why: "A tap sets the color it shows; the list has them all.",
                  key: "⇧1–5", gesture: .hold, target: .labelButton, place: .viewer,
                  done: { start, now in now.scored.since(start.scored) { $0 == .label } }),
-        ], intro: "Stars, rejects and colour labels."),
+        ], intro: "Stars, rejects and color labels."),
         Chapter(title: "Bursts", steps: [
             Step(id: "4.1", hint: "Drag the filmstrip to a burst", why: "Blue bars mark bursts, like the bird taking off.",
                  key: "⌘→", gesture: .drag, target: .filmstrip, place: .viewer,
@@ -287,13 +289,13 @@ final class DemoTour {
             Step(id: "6.1", hint: "Press → for the next photo", why: "← goes back; ⌘→ jumps to the next burst.",
                  key: "→", gesture: .key, target: .photo, place: .viewer,
                  done: { start, now in now.photo != nil && now.photo != start.photo }),
-            Step(id: "6.2", hint: "Press 1–5 to rate", why: "0 clears; ⇧1–5 sets a colour.",
+            Step(id: "6.2", hint: "Press 1–5 to rate", why: "0 clears; ⇧1–5 sets a color.",
                  key: "1–5", gesture: .key, target: .photo, place: .viewer,
                  done: { start, now in now.scored.since(start.scored) { isRating($0) } }),
             Step(id: "6.3", hint: "Press R to reject", why: "G rejects the rest of a burst.",
                  key: "R", gesture: .key, target: .photo, place: .viewer,
                  done: { start, now in now.scored.since(start.scored) { $0 == .reject } }),
-            Step(id: "6.4", hint: "Press I for details", why: "A shows the focus points; Space zooms to 100%.",
+            Step(id: "6.4", hint: "Press I for details", why: "A shows the autofocus points; Space zooms to 100%.",
                  key: "I", gesture: .key, target: .photo, place: .viewer,
                  done: { start, now in !start.detailsOpen && now.detailsOpen },
                  undo: { now in now.detailsOpen ? Hint(text: "Press I to close details", why: "Then press it again.", key: "I", gesture: .key, target: .photo, detour: true) : nil },
@@ -317,7 +319,7 @@ final class DemoTour {
             + ["Run it again from Demo on the start screen, or Settings → Demo."]
     }
 
-    /// The tour's settings as it begins: the focus points start hidden, so
+    /// The tour's settings as it begins: the autofocus points start hidden, so
     /// turning them on in chapter 2 shows something; the viewer stays on
     /// the photo after a rating, so chapter 3's steps follow on one photo
     /// (the next one may already have what a step asks for).
@@ -326,7 +328,7 @@ final class DemoTour {
         settings.nextPhotoAfterRating = false
     }
 
-    private(set) var phase: Phase = .step(chapter: 0, step: 0)
+    private(set) var phase: Phase = .intro
     /// The window's state when the current step began (nil: not in its place yet).
     private var start: Observed?
     private var last = Observed()
@@ -338,6 +340,7 @@ final class DemoTour {
 
     var chapterTitle: String {
         switch phase {
+        case .intro: Self.chapters[0].title
         case .step(let c, _), .chapterDone(let c): Self.chapters[c].title
         }
     }
@@ -378,13 +381,15 @@ final class DemoTour {
 
     private static let tapAPhoto = Hint(text: "Tap a photo", why: nil, key: nil, gesture: .tap, target: .firstTile, detour: true)
 
-    /// Zoomed in, swipes wait: back to fit first.
-    private static let toFit = Hint(text: "Double-tap to fit", why: "Swipes wait while it’s zoomed.", key: "Space",
+    /// Zoomed in, swipes pan: back to fit first.
+    private static let toFit = Hint(text: "Double-tap to fit", why: "While zoomed in, swipes pan the photo.", key: "Space",
                                     gesture: .doubleTap, target: .photo, detour: true)
 
-    /// For tests and the snapshot: "1.2", or "done:1" at a chapter's end.
+    /// For tests and the snapshot: "1.2", "done:1" at a chapter's end, or
+    /// "intro" on chapter 1's card.
     var stateID: String {
         switch phase {
+        case .intro: "intro"
         case .step(let c, let s): Self.chapters[c].steps[s].id
         case .chapterDone(let c): "done:\(c + 1)"
         }
@@ -427,8 +432,17 @@ final class DemoTour {
         }
     }
 
-    /// Whether a chapter of the run follows the one just done.
+    /// A card is up: chapter 1's, or the one after a chapter.
+    var showsCard: Bool {
+        switch phase {
+        case .intro, .chapterDone: true
+        case .step: false
+        }
+    }
+
+    /// Whether a chapter of the run follows (chapter 1 on its card, or the next one).
     var hasNextChapter: Bool {
+        if phase == .intro { return true }
         guard case .chapterDone(let c) = phase else { return false }
         return c + 1 < Self.mainChapters
     }
@@ -447,12 +461,19 @@ final class DemoTour {
 
     /// The chapter the card leads to (nil at the end).
     var nextChapterIndex: Int? {
+        if phase == .intro { return 0 }
         guard case .chapterDone(let c) = phase, c + 1 < Self.mainChapters else { return nil }
         return c + 1
     }
 
-    /// From a chapter's end card to the next chapter (or the keys).
+    /// From a chapter's card to that chapter (or the keys).
     func nextChapter() {
+        if phase == .intro {
+            phase = .step(chapter: 0, step: 0)
+            start = nil
+            observe(last)
+            return
+        }
         guard case .chapterDone(let c) = phase, c + 1 < Self.chapters.count else { return }
         phase = .step(chapter: c + 1, step: 0)
         start = nil

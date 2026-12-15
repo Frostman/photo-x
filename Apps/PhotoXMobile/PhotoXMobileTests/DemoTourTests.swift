@@ -12,9 +12,30 @@ struct DemoTourTests {
         O(inViewer: true, photo: photo, zoomPercent: zoom, zoomedIn: zoomedIn, detailsOpen: details, afOverlay: af)
     }
 
+    /// A tour past chapter 1's card, at 1.1.
+    static func started() -> DemoTour {
+        let tour = DemoTour()
+        tour.nextChapter()
+        return tour
+    }
+
+    /// The tour opens on chapter 1's card; Start begins 1.1, and nothing
+    /// before that moves it on.
+    @Test func theTourOpensOnChapterOnesCard() {
+        let tour = DemoTour()
+        #expect(tour.stateID == "intro" && tour.showsCard && tour.hint == nil)
+        #expect(tour.nextChapterIndex == 0 && tour.hasNextChapter && !tour.finished && !tour.canTryKeys)
+        #expect(tour.chapterTitle == "Look around")
+        tour.observe(Self.grid)
+        tour.observe(Self.viewer(0))
+        #expect(tour.stateID == "intro", "the card waits for Start")
+        tour.nextChapter()
+        #expect(tour.stateID == "1.1" && !tour.showsCard)
+    }
+
     /// A tour at the start of chapter 2, its photo still at 100% from 1.3.
     static func atChapterTwo() -> DemoTour {
-        let tour = DemoTour()
+        let tour = Self.started()
         tour.observe(grid)
         tour.observe(viewer(0))
         tour.observe(viewer(1))
@@ -24,7 +45,7 @@ struct DemoTourTests {
     }
 
     @Test func chapterOneFollowsTapSwipeAndZoom() {
-        let tour = DemoTour()
+        let tour = Self.started()
         #expect(tour.stateID == "1.1")
         tour.observe(Self.grid)
         #expect(tour.hint?.text == "Tap a photo" && tour.hint?.detour == false)
@@ -276,7 +297,7 @@ struct DemoTourTests {
     /// step waits for them to go off and on again.
     @Test func chapterTwoStepsAlreadyTrueDontSkipThemselves() {
         // Chapter 1 finished with details and the overlay already on.
-        let tour = DemoTour()
+        let tour = Self.started()
         tour.observe(Self.grid)
         tour.observe(Self.viewer(0, details: true, af: true))
         tour.observe(Self.viewer(1, details: true, af: true))
@@ -291,7 +312,7 @@ struct DemoTourTests {
         #expect(tour.stateID == "2.2")
         tour.observe(Self.viewer(3, details: true, af: true))
         #expect(tour.stateID == "2.2", "the overlay was on before the step")
-        #expect(tour.hint?.text == "Tap AF overlay to hide the boxes" && tour.hint?.target == .afToggle)
+        #expect(tour.hint?.text == "Tap AF overlay to hide the marks" && tour.hint?.target == .afToggle)
         tour.observe(Self.viewer(3, details: true))
         tour.observe(Self.viewer(3, details: true, af: true))
         #expect(tour.stateID == "2.3")
@@ -307,7 +328,7 @@ struct DemoTourTests {
     }
 
     @Test func offItsScreenAStepPointsTheWayBackAndStartsAgain() {
-        let tour = DemoTour()
+        let tour = Self.started()
         tour.observe(Self.grid)
         tour.observe(Self.viewer(3))
         #expect(tour.stateID == "1.2")
@@ -321,7 +342,7 @@ struct DemoTourTests {
     }
 
     @Test func aStepAlreadyTrueWhenItBeginsDoesntSkipItself() {
-        let tour = DemoTour()
+        let tour = Self.started()
         tour.observe(Self.grid)
         tour.observe(Self.viewer(0, zoom: 100))
         tour.observe(Self.viewer(1, zoom: 100))
@@ -338,7 +359,7 @@ struct DemoTourTests {
     /// A photo still loading reports no zoom: that's no start, so its
     /// first fit (here at 120%, a huge screen) doesn't finish the step.
     @Test func aPhotoStillLoadingIsNoStart() {
-        let tour = DemoTour()
+        let tour = Self.started()
         tour.observe(Self.grid)
         tour.observe(Self.viewer(0, zoom: 0))
         tour.observe(Self.viewer(1, zoom: 0))

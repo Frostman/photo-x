@@ -101,7 +101,7 @@ final class DemoTourTests: XCTestCase {
         XCTAssertTrue(handIsOn(app, "rating.reject"), "hand on ✕")
         element(app, "rating.reject").tap()
 
-        // 3.4: hold the dot, pick a colour.
+        // 3.4: hold the dot, pick a color.
         try waitFor(app, step: "3.4")
         element(app, "rating.label").press(forDuration: 1.0)
         // Red is in both the Label and "Tap sets" sections (menu items carry
@@ -197,7 +197,7 @@ final class DemoTourTests: XCTestCase {
         reset.tap()
         XCTAssertFalse(reset.isEnabled, "and then they will")
         row.tap()
-        let s = try waitFor(app, step: "1.1", timeout: 90)
+        let s = try startTour(app)
         XCTAssertEqual(s.demo, true)
         // Starting the demo retired the card again.
         element(app, "shoot.close").tap()
@@ -221,17 +221,30 @@ final class DemoTourTests: XCTestCase {
         app.launch()
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         element(app, "start.demoCard.start").tap()
-        try waitFor(app, step: "1.1", timeout: 90)
+        try startTour(app)
         element(app, "shoot.close").tap()
         let start = element(app, "start.openFolder")
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertFalse(card.exists, "starting the demo retired the card")
     }
 
+    /// The tour opens on chapter 1's card; Start begins 1.1.
+    @MainActor
+    @discardableResult
+    private func startTour(_ app: XCUIApplication) throws -> Snapshot {
+        try waitFor(app, step: "intro", timeout: 90)
+        let card = element(app, "demo.chapterDone")
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "chapter 1's card")
+        XCTAssertTrue(card.staticTexts["Look around"].exists)
+        XCTAssertTrue(element(app, "demo.done").label == "Stop")
+        element(app, "demo.nextChapter").tap()
+        return try waitFor(app, step: "1.1")
+    }
+
     /// Chapters 1 and 2 with the real gestures, ending on chapter 2's card.
     @MainActor
     private func chaptersOneAndTwo(_ app: XCUIApplication) throws {
-        try waitFor(app, step: "1.1", timeout: 90)
+        try startTour(app)
 
         // 1.1: the hand on the first photo.
         XCTAssertTrue(hint(app).contains("Tap a photo"), hint(app))
@@ -302,7 +315,7 @@ final class DemoTourTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = Self.launch
         app.launch()
-        try waitFor(app, step: "1.1", timeout: 90)
+        try startTour(app)
         element(app, "demo.stop").tap()
         let after = try waitFor(app, step: nil)
         XCTAssertEqual(after.screen, "shoot")

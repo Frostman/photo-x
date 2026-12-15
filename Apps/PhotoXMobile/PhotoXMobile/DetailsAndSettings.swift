@@ -255,7 +255,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Bursts")
                 } footer: {
-                    Text("G, or holding Reject on a burst frame, keeps the photo on screen and rejects the burst's other shown frames. Stars protect a frame unless All is chosen; a colour label alone doesn't.")
+                    Text("G, or holding Reject on a burst frame, keeps the photo on screen and rejects the burst's other shown frames. Stars protect a frame unless All is chosen; a color label alone doesn't.")
                 }
                 Section {
                     Toggle("Show filmstrip", isOn: $settings.showFilmstrip).accessibilityIdentifier("settings.filmstrip")

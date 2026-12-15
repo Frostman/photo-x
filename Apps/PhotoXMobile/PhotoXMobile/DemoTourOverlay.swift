@@ -100,12 +100,16 @@ struct DemoTourOverlay: View {
         if let hint = tour.hint {
             return [hint.text, hint.why].compactMap { $0 }.joined(separator: ". ")
         }
-        if case .chapterDone(let c) = tour.phase {
+        if tour.showsCard {
             if tour.finished {
                 return (["That’s PhotoX.", Self.nothingSaved] + finishLines).joined(separator: " ")
             }
-            let next = DemoTour.chapters[min(c + 1, DemoTour.chapters.count - 1)]
-            return "Next: \(next.title). \(next.intro)"
+            if let n = tour.nextChapterIndex {
+                let next = DemoTour.chapters[n]
+                return n == 0
+                    ? "Guided tour, 1 of \(DemoTour.mainChapters): \(next.title). \(next.intro)"
+                    : "Next: \(next.title). \(next.intro)"
+            }
         }
         return nil
     }
@@ -144,8 +148,9 @@ struct DemoTourOverlay: View {
                     hintLayer(hint, rect: rect, in: proxy.size)
                         .allowsHitTesting(false)
                 }
-                if case .chapterDone = tour.phase {
-                    // Low on the screen: the photo just zoomed to 100% stays in view.
+                if tour.showsCard {
+                    // Low on the screen: the photo just zoomed to 100% stays in view
+                    // (chapter 1's card sits over the grid the same way).
                     chapterCard
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 120)
@@ -277,14 +282,15 @@ struct DemoTourOverlay: View {
     private var chapterCard: some View {
         VStack(spacing: 10) {
             if let n = tour.nextChapterIndex {
-                // Between chapters: just what comes next, in a few words.
+                // Before chapter 1 and between chapters: what comes next, in a few words.
                 let next = DemoTour.chapters[n]
-                Text("Next · \(n + 1) of \(DemoTour.mainChapters)")
+                Text(n == 0 ? "1 of \(DemoTour.mainChapters)" : "Next · \(n + 1) of \(DemoTour.mainChapters)")
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Text(next.title).font(.headline)
                 Text(next.intro).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 HStack(spacing: 10) {
-                    Button("Done", action: stop)
+                    // Before chapter 1 nothing is done yet: Stop, like the bar.
+                    Button(n == 0 ? "Stop" : "Done", action: stop)
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("demo.done")
                     Button("Start") { tour.nextChapter() }
