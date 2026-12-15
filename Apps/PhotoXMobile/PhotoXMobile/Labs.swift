@@ -172,7 +172,7 @@ enum DeviceModel {
     }
 }
 
-/// Settings → Labs, or Labs on the start screen. `shootFolder`: the open
+/// Settings → Labs, or Labs from the start screen's version. `shootFolder`: the open
 /// shoot's folder (Labs from Settings); nil: pick a folder just for Labs.
 struct LabsView: View {
     @Environment(WindowModel.self) private var app
@@ -233,7 +233,7 @@ struct LabsView: View {
         } footer: {
             Text(shootFolder == nil
                 ? "Labs reads this folder without opening it as a shoot, so the numbers are close to a fresh card."
-                : "The open shoot. It was read when it opened, so runs here count as repeats; for fresh numbers, use Labs on the start screen.")
+                : "The open shoot. It was read when it opened, so runs here count as repeats; for fresh numbers, close it and tap the version on the start screen, then Labs.")
         }
     }
 

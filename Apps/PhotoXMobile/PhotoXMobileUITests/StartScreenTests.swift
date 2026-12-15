@@ -91,8 +91,27 @@ final class StartScreenTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["start.openFolder"].waitForExistence(timeout: 10))
         XCTAssertEqual(try snapshot(app).screen, "start")
-        XCTAssertTrue(app.staticTexts["start.version"].exists)
         screenshot(app, "start")
+
+        // The version opens a sheet: the full version, Copy version, Labs.
+        let version = app.buttons["start.version"]
+        XCTAssertTrue(version.exists)
+        // Test builds carry the project's placeholder version, not git's.
+        let short = String(version.label.dropFirst("Version ".count))
+        XCTAssertTrue(version.label.hasPrefix("Version ") && !short.isEmpty, version.label)
+        version.tap()
+        let full = app.descendants(matching: .any)["about.version"]
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        XCTAssertTrue(full.label.hasSuffix(" · " + short), "\(full.label) ends with \(short)")
+        let copy = app.buttons["about.copy"]
+        copy.tap()
+        let copied = NSPredicate(format: "label == %@", "Copied")
+        expectation(for: copied, evaluatedWith: copy)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(app.buttons["about.labs"].exists)
+        screenshot(app, "about")
+        app.buttons["about.done"].tap()
+        XCTAssertTrue(full.waitForNonExistence(timeout: 5))
     }
 
     /// The repo's local sample shoot (read-only), opened from the host.

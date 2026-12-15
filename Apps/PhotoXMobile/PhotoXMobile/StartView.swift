@@ -31,7 +31,7 @@ struct StartView: View {
     @Environment(WindowModel.self) private var model
     var message: String?
     @State private var picking = false
-    @State private var showingLabs = false
+    @State private var showingAbout = false
 
     var body: some View {
         // Scrolls only when it doesn't fit (iPhone landscape, large text).
@@ -80,31 +80,31 @@ struct StartView: View {
             UnsavedElsewhereBanner()
             Spacer()
             HStack(spacing: 12) {
-                Button("Labs", systemImage: "flask") { showingLabs = true }
-                    .font(.footnote)
-                    .accessibilityIdentifier("start.labs")
                 Button("Demo", systemImage: "play.circle", action: startDemo)
                     .font(.footnote)
                     .accessibilityIdentifier("start.demo")
-                // Just the git version (v0.547.0-f2a5ebc43); Settings has the build number too.
-                Text(BuildInfo.gitDescribe)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.tertiary)
-                    .accessibilityIdentifier("start.version")
+                // Just the git version (v0.547.0-f2a5ebc43); tapping it shows the
+                // build number too, Copy version and Labs.
+                Button { showingAbout = true } label: {
+                    Text(BuildInfo.gitDescribe)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Version \(BuildInfo.gitDescribe)")
+                .accessibilityHint("Shows the version, Copy version and Labs")
+                .accessibilityIdentifier("start.version")
             }
         }
         .padding()
         .frame(maxWidth: 520)
-        .sheet(isPresented: $showingLabs) {
-            NavigationStack {
-                LabsView(shootFolder: nil)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showingLabs = false }.accessibilityIdentifier("labs.done")
-                        }
-                    }
-            }
-            .appTextSize()
+        .sheet(isPresented: $showingAbout) {
+            AboutSheet(close: { showingAbout = false })
+                .appTextSize()
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { Task { await model.open(url) } }
@@ -121,6 +121,72 @@ struct StartView: View {
     /// The demo shoot with the guided tour over it.
     private func startDemo() {
         Task { await model.openDemo(tour: true) }
+    }
+}
+
+/// The start screen's version, tapped: the full version, Copy version
+/// and Labs (benchmarks and checks, opened inside this sheet).
+private struct AboutSheet: View {
+    var close: () -> Void
+    @State private var detent: PresentationDetent = .medium
+    @State private var path: [Page] = []
+    @State private var copied = false
+    @State private var copies = 0
+
+    enum Page: Hashable { case labs }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            Form {
+                Section {
+                    Text(BuildInfo.label)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("about.version")
+                    Button(copied ? "Copied" : "Copy version", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        UIPasteboard.general.string = BuildInfo.label
+                        copied = true
+                        copies += 1
+                        let mine = copies
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            // A later tap keeps its own full time.
+                            if copies == mine { copied = false }
+                        }
+                    }
+                    .accessibilityIdentifier("about.copy")
+                } footer: {
+                    Text("Include it when you report a problem.")
+                }
+                Section {
+                    NavigationLink(value: Page.labs) {
+                        Label("Labs", systemImage: "flask")
+                    }
+                    .accessibilityIdentifier("about.labs")
+                } footer: {
+                    Text("Benchmarks and checks for cards, drives, shares and this device.")
+                }
+            }
+            .navigationTitle("PhotoX")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: close).accessibilityIdentifier("about.done")
+                }
+            }
+            .navigationDestination(for: Page.self) { _ in
+                LabsView(shootFolder: nil)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done", action: close).accessibilityIdentifier("labs.done")
+                        }
+                    }
+            }
+        }
+        // Small for the version; Labs gets the whole height and keeps it
+        // (a swipe down in its list never shrinks the sheet).
+        .presentationDetents(path.isEmpty ? [.medium, .large] : [.large], selection: $detent)
+        .onChange(of: path) { _, now in if !now.isEmpty { detent = .large } }
     }
 }
 

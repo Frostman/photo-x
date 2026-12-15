@@ -110,7 +110,7 @@ final class LayoutTests: XCTestCase {
         checkDuoIsOpen(app)
         for o in orientations {
             let name = rotate(app, o)
-            checkControls(app, ["start.openFolder", "start.labs", "start.version"], "start \(name)")
+            checkControls(app, ["start.openFolder", "start.demo", "start.version"], "start \(name)")
             screenshot(app, "start-\(name)")
         }
     }
@@ -120,9 +120,11 @@ final class LayoutTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXLabsFolder", "synthetic:5"]
         app.launch()
-        XCTAssertTrue(element(app, "start.labs").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "start.version").waitForExistence(timeout: 10))
         checkDuoIsOpen(app)
-        element(app, "start.labs").tap()
+        element(app, "start.version").tap()
+        XCTAssertTrue(element(app, "about.labs").waitForExistence(timeout: 5))
+        element(app, "about.labs").tap()
         XCTAssertTrue(element(app, "labs.run").waitForExistence(timeout: 5))
         for o in orientations {
             let name = rotate(app, o)

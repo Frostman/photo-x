@@ -1,6 +1,6 @@
 import XCTest
 
-/// Labs: from the start screen on a folder chosen just for Labs, and from
+/// Labs: from the start screen's version on a folder chosen just for Labs, and from
 /// Settings inside a shoot. Checks the model (test snapshot) and the screen.
 final class LabsTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
@@ -29,6 +29,15 @@ final class LabsTests: XCTestCase {
     @MainActor
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.descendants(matching: .any)[id]
+    }
+
+    /// Labs from the start screen: the version, then Labs.
+    @MainActor
+    private func openLabs(_ app: XCUIApplication) {
+        XCTAssertTrue(element(app, "start.version").waitForExistence(timeout: 10))
+        element(app, "start.version").tap()
+        XCTAssertTrue(element(app, "about.labs").waitForExistence(timeout: 5))
+        element(app, "about.labs").tap()
     }
 
     /// Scrolls the Labs form until `id` is on screen: a Form only builds
@@ -93,8 +102,7 @@ final class LabsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXLabsFolder", "synthetic:30"]
         app.launch()
-        XCTAssertTrue(element(app, "start.labs").waitForExistence(timeout: 10))
-        element(app, "start.labs").tap()
+        openLabs(app)
 
         let folder = element(app, "labs.folder")
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
@@ -213,8 +221,7 @@ final class LabsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXLabsFolder", sample.path]
         app.launch()
-        XCTAssertTrue(element(app, "start.labs").waitForExistence(timeout: 10))
-        element(app, "start.labs").tap()
+        openLabs(app)
         XCTAssertTrue(element(app, "labs.run").waitForExistence(timeout: 5))
         let before = try snapshot(app)
         element(app, "labs.run").tap()

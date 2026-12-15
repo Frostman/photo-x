@@ -63,7 +63,7 @@ final class DemoTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXStillHints", "YES"]
         app.launch()
-        XCTAssertTrue(element(app, "start.labs").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "start.demo").waitForExistence(timeout: 10))
         XCTAssertFalse(element(app, "start.demoCard").exists, "the first-launch card is done with in UI tests")
 
         let opened = try openDemo(app)
