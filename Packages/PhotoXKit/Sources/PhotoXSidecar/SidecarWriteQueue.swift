@@ -119,6 +119,11 @@ public actor SidecarWriteQueue {
         /// What an attempt that failed after its rename may have put on
         /// disk: finding exactly that is our own write, not a conflict.
         var mayHaveLanded: SidecarFields?
+        /// Its last write found the folder gone or on another card: the photo
+        /// under the name may have changed meanwhile (reshot), so it isn't
+        /// retried until opening the folder again finds the same photo
+        /// (`replayJournal`).
+        var recheck = false
         /// A write ran longer than `slowAfter`; reported (`Status.slow`) until
         /// a write of this photo succeeds, it's blocked, or the user retries.
         var slow = false
@@ -229,6 +234,7 @@ public actor SidecarWriteQueue {
             if case .keepDisk(let onDisk) = resolution { state.baseline = onDisk }
             state.blocked = nil
             state.slow = false
+            state.recheck = false
             state.attempts = 0
             state.retryAt = nil
             if resolution == .discardChange, state.mayHaveLanded != nil {
@@ -282,7 +288,39 @@ public actor SidecarWriteQueue {
     @discardableResult
     public func replayJournal(in folder: URL, on volume: VolumeIdentity,
                               current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)]) -> ReplayLeftovers {
-        guard let journal else { return ReplayLeftovers() }
+        // Photos the queue holds here from earlier in the session (their
+        // writes failed or wait): is the same photo still under the name?
+        for (location, state) in photos where location.folder == folder && location.volume == volume && !state.inFlight {
+            guard let photo = state.photo else { continue }
+            let now = current[location.sidecarName]
+            if let now, photo.sameAs(now.photo) == true {
+                guard state.recheck else { continue }
+                // Checked: written again (Retry all held it for this).
+                var checked = state
+                checked.recheck = false
+                if case .failed(.wrongVolume)? = checked.blocked {
+                    checked.blocked = nil
+                    checked.attempts = 0
+                    checked.retryAt = nil
+                    if !order.contains(location) { order.append(location) }
+                }
+                photos[location] = checked
+                emit(location)
+                continue
+            }
+            // Another photo, none, or can't tell: let it go. Its change stays
+            // in the journal and is left for the user below, as after a
+            // relaunch; the photo shows what's on disk now.
+            photos[location] = nil
+            order.removeAll { $0 == location }
+            let shown = now?.onDisk ?? .empty
+            continuation.yield(Event(location: location, status: .written(shown), pending: SidecarIntent(), baseline: shown))
+        }
+        guard let journal else {
+            updateAccess()
+            startIfIdle()
+            return ReplayLeftovers()
+        }
         var left = ReplayLeftovers()
         for record in journal.records(in: folder, on: volume) {
             // Keyed by the caller's folder URL, which carries its access.
@@ -397,10 +435,12 @@ public actor SidecarWriteQueue {
     }
 
     /// Tries every failed photo again (call when the folder is back).
-    /// Conflicts and leftovers stay until resolved.
+    /// Conflicts and leftovers stay until resolved, and so do writes that
+    /// found the folder gone (`recheck`): those wait for the folder to be
+    /// opened again.
     public func retryWaiting() {
         for (location, var state) in photos {
-            guard case .failed? = state.blocked else { continue }
+            guard case .failed? = state.blocked, !state.recheck else { continue }
             state.blocked = nil
             state.slow = false
             state.attempts = 0
@@ -677,6 +717,9 @@ public actor SidecarWriteQueue {
                 break
             }
             let writeError = error as? SidecarWriteError ?? .io(FileSystemError(.write, name: location.sidecarName, code: EIO))
+            // The folder gone (card out or swapped): another photo may have
+            // this name when it's back.
+            if writeError == .wrongVolume, state.photo != nil { state.recheck = true }
             if writeError.isRetryable, state.attempts < retryDelays.count {
                 state.retryAt = clock.now + retryDelays[state.attempts]
                 state.attempts += 1

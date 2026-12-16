@@ -110,11 +110,46 @@ struct WindowsTests {
         #expect(two.unsavedElsewhere.first?.openElsewhere == false, "its window closed: Try again belongs here now")
         #expect(try PendingScoresJournal(url: f.journal).records.count == 1)
 
-        // Writable again: Try again from the other window saves it.
+        // Writable again: opening the folder in the other window checks the
+        // photo and saves it (Try again alone leaves it).
         fs.pulled = false
-        two.retryUnsaved()
-        await waitUntil(seconds: 30) { two.unsavedElsewhere.isEmpty }
+        await two.open(f.a)
+        await app.queue.idle()
+        await waitUntil(seconds: 30) { app.unsettled.isEmpty }
         #expect(try await rating(f.a, "DSC00001") == "4")
+    }
+
+    /// The card is pulled with a score unsaved, the frame is reshot under the
+    /// same name, the card comes back while the app stays open: Try again
+    /// writes nothing, and opening the folder again shows the new photo's
+    /// own score, with the old one listed for the user and the photo
+    /// blocked until it's settled.
+    @Test func aReshotFrameDoesntGetTheOldPhotosScore() async throws {
+        let f = try folders()
+        defer { f.remove() }
+        let fs = CardTestModelTests.PullableFileSystem()
+        let app = app(f, writeFS: fs)
+        let one = app.window(for: "window-1")
+        await one.open(f.a)
+        fs.pulled = true
+        #expect(await one.score(.setRating(Rating(4)!), photo: "dsc00001"))
+        await waitUntil { one.photoNeedsAttention("dsc00001") }
+
+        // Reshot: another photo, another size, under the same name.
+        try Data("PhotoX test ARW, reshot".utf8).write(to: f.a.appending(path: "DSC00001.ARW"))
+        fs.pulled = false
+        await app.queue.retryWaiting()   // Try again
+        await app.queue.idle()
+        #expect(try await rating(f.a, "DSC00001") == nil, "Try again wrote nothing")
+
+        await one.open(f.a)
+        await app.queue.idle()
+        #expect(try await rating(f.a, "DSC00001") == nil, "nothing written")
+        guard case .shoot(let shoot) = one.screen else { Issue.record("expected a shoot"); return }
+        #expect(shoot.strayChanges.map(\.location.sidecarName) == ["DSC00001.xmp"])
+        await waitUntil { one.status("dsc00001") == nil }
+        #expect(one.currentScore("dsc00001") == .none, "the new photo's own score")
+        #expect(await !one.score(.setRating(Rating(2)!), photo: "dsc00001"), "blocked until the old change is settled")
     }
 
     @Test func aWindowSetAsideKeepsItsShoot() async throws {

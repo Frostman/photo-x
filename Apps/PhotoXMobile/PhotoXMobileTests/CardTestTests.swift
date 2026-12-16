@@ -240,13 +240,19 @@ struct CardTestModelTests {
         #expect(model.unsavedElsewhere.isEmpty, "the open shoot shows its own banner")
 
         model.close()
-        #expect(model.unsavedElsewhere == [.init(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: true, needsChoice: true)])
+        // Try again can't help: it's written once the folder is opened again.
+        #expect(model.unsavedElsewhere == [.init(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: false, needsChoice: true)])
         #expect(model.stuckElsewhere == 1)
 
-        // The card is back: Try again writes it and the banner goes.
+        // The card is back: Try again leaves it (the photo may have changed);
+        // opening the folder checks it's the same photo and writes it.
         fs.pulled = false
-        model.retryUnsaved()
-        await waitUntil(seconds: 30) { model.unsavedElsewhere.isEmpty }
+        await model.queue.retryWaiting()   // Try again
+        await model.queue.idle()
+        #expect(try await ratings(f.dir)["DSC00001.xmp"] == "2")
+        await model.open(f.dir)
+        await waitUntil(seconds: 30) { model.status(id) == nil }
+        await model.queue.idle()
         #expect(try await ratings(f.dir)["DSC00001.xmp"] == "5")
     }
 
@@ -298,8 +304,9 @@ struct CardTestModelTests {
         guard case .failed = model.cardTest.state else { Issue.record("expected waiting, got \(model.cardTest.state)"); return }
         #expect(model.cardTest.unrestored != nil)
 
-        // The card is back: Restore retries and finishes.
+        // The card is back and the folder opened again: Restore finishes.
         fs.pulled = false
+        await model.open(f.dir)
         await model.cardTest.restore(model)
         #expect(model.cardTest.state == .restored(3))
         #expect(try await ratings(f.dir) == before)

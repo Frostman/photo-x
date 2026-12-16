@@ -1117,6 +1117,9 @@ final class WindowModel {
             case .written: break
             // Waiting behind a write that isn't answering: keep it connected.
             case .pending: if stalled { entry.stuck = true }
+            // Folder gone: written again only once it's opened again (the
+            // photo is checked then), so Try again can't help.
+            case .failed(.wrongVolume, _): entry.stuck = true; entry.needsChoice = true
             case .failed: entry.stuck = true; entry.failed = true; entry.needsChoice = true
             case .slow: entry.stuck = true
             default: entry.stuck = true; entry.needsChoice = true

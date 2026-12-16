@@ -448,7 +448,8 @@ struct SidecarWriteQueueTests {
         // Not written (wrong card): still in the journal, after a reopen too.
         #expect(try PendingScoresJournal(url: dir.appending(path: "pending.log")).records[W.location()]?.intent == W.five)
         fs.setVolume(W.volume, for: W.folder.path)
-        await q.retryWaiting()
+        // The folder opened again, the same photo there: written.
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (photo, Self.green4)])
         await q.idle()
         #expect(try PendingScoresJournal(url: dir.appending(path: "pending.log")).records.isEmpty)
     }
