@@ -672,6 +672,8 @@ final class WindowModel {
     /// The window is gone for good: a running export stops cleanly (the file
     /// in hand is finished or removed), then the shoot closes.
     func closeForGood() async {
+        // An Export choice waiting for a lookup never starts now.
+        export?.cancelWaiting()
         // A tap already made is saved on the device first (then the queue
         // writes it, window or not).
         _ = await scoringTail?.value

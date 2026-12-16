@@ -246,6 +246,8 @@ final class ExportModel {
     func rescan() {
         guard let target else { return }
         waiting = nil
+        // The alert showed the folder as it was: it's read again first.
+        confirming = nil
         generation += 1
         let mine = generation
         // Where it is: read only, so even a target refused below shows it,
@@ -453,6 +455,10 @@ final class ExportModel {
     func cancelWaiting() {
         waiting = nil
     }
+
+    /// The page takes no changes: exporting, done, or a choice waits
+    /// (only its Cancel, and Close, which drops it, work then).
+    var locksPage: Bool { run != .idle || waiting != nil }
 
     /// Export into a folder waits only for a save or a sidecar lookup.
     private var briefly: Bool {

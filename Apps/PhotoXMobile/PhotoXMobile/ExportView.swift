@@ -62,8 +62,15 @@ struct ExportView: View {
             Text(confirmMessage)
         }
         .onChange(of: model.reconfirm) {
+            // Never over the folder picker or the album list.
+            guard !picking, !choosingAlbum else { return }
             model.askToConfirm()
             confirming = true
+        }
+        .onChange(of: picking) {
+            // The page is locked while a choice waits; should the picker
+            // open anyway, the choice is dropped.
+            if picking { model.cancelWaiting() }
         }
         .interactiveDismissDisabled(model.isRunning)
         .task {
@@ -94,7 +101,7 @@ struct ExportView: View {
         .padding(.vertical, 8)
     }
 
-    private var locked: Bool { model.run != .idle }
+    private var locked: Bool { model.locksPage }
     private var toPhotos: Bool { model.destination == .photos }
 
     @ViewBuilder private var content: some View {

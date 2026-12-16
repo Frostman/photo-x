@@ -152,6 +152,33 @@ struct ExportModelTests {
         }
     }
 
+    /// A waiting choice locks the page; Cancel, or picking a folder again,
+    /// drops it, and a new folder's check is never shown with the old one's
+    /// frozen counts.
+    @Test func cancelOrAnotherFolderDropsAWaitingChoice() async throws {
+        for how in ["cancel", "choose"] {
+            let f = try Folders()
+            try f.write("DSC00001.HIF", 100)
+            try f.write("notes.txt", 5, in: f.target)
+            let other = f.root.appending(path: "Other", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            let model = try await model(f)
+            model.choose(f.target)
+            try await until { model.check != nil }
+            model.askToConfirm()
+            model.scoresChanged(scores: [:], unsaved: [], saving: false)
+            model.start(.keep)
+            #expect(model.waiting == .keep && model.locksPage, "\(how)")
+            if how == "cancel" { model.cancelWaiting() } else { model.choose(other) }
+            #expect(model.waiting == nil && !model.locksPage, "\(how)")
+            if how == "choose" { #expect(model.confirming == nil, "the old folder's alert is gone") }
+            try await until { model.sidecars != nil && !model.scanning }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(model.run == .idle && f.names() == ["notes.txt"], "\(how)")
+            model.close()
+        }
+    }
+
     /// Scores that couldn't be saved after the alert opened: its choice
     /// doesn't start; the alert asks again, with its warning.
     @Test func aChoiceAfterNewUnsavedScoresAsksAgain() async throws {
