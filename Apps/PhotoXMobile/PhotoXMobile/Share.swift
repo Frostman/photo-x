@@ -68,8 +68,8 @@ enum ShareCopies {
     }
 
     /// Copies `files` from `folder` into a new folder under `root`, under
-    /// their own names, and returns the copies (in use until `finished` or
-    /// `remove`). Earlier shares' copies no share uses any more are deleted
+    /// their own names, and returns the copies (in use until `Sheet` lets
+    /// them go, or `remove`). Earlier shares' copies no share uses any more are deleted
     /// first (used ones once `keepUsed` has passed). Reads only: nothing is written
     /// anywhere but `root`. A copy that doesn't come out the size the file
     /// had when indexed is an error (the card changed under us).
@@ -175,26 +175,36 @@ enum ShareCopies {
         private var used = false
         private var nothingChosen = false
         private var isGone = false
+        /// The sheet's close was told already (by its handler or its going).
+        private var closeTold = false
 
         init(_ copies: [URL]) { self.copies = copies }
 
-        /// The sheet's handler. True when the sheet is closing (an activity
-        /// done, or closed with nothing chosen); false for an activity
-        /// cancelled back to the open sheet.
+        /// The sheet's handler. True the first time the sheet is said to
+        /// close (an activity done, or closed with nothing chosen); false for
+        /// an activity cancelled back to the open sheet, and once told.
         @discardableResult
         func activityEnded(_ activity: UIActivity.ActivityType?, completed: Bool) -> Bool {
             if completed || activity != nil { used = true } else { nothingChosen = true }
             settle()
-            return completed || activity == nil
+            return (completed || activity == nil) && tellClose()
         }
 
-        /// The sheet is off screen for good.
-        func gone(now: Date = Date()) {
+        /// The sheet is off screen for good. True if that's the first word
+        /// of its closing.
+        @discardableResult
+        func gone(now: Date = Date()) -> Bool {
             if !isGone {
                 isGone = true
                 ShareCopies.release(copies, now: now)
             }
             settle()
+            return tellClose()
+        }
+
+        private func tellClose() -> Bool {
+            defer { closeTold = true }
+            return !closeTold
         }
 
         private func settle() {
@@ -335,9 +345,10 @@ struct ShareButton: View {
                 if session.activityEnded(activity, completed: completed) { onClose() }
             }
         }
+        // Once per sheet: a late handler never turns the viewer's keys
+        // back on under the next share's sheet.
         sheet.onGone = {
-            session.gone()
-            onClose()
+            if session.gone() { onClose() }
         }
         top.present(sheet, animated: true)
         return true

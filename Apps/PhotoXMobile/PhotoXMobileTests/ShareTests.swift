@@ -148,6 +148,33 @@ struct ShareTests {
         #expect(shareFolderIsEmpty())
     }
 
+    /// A sheet says it closed once, however its handler and its dismissal
+    /// come: a late handler of a sheet already gone never turns the
+    /// viewer's keys back on under the next share's sheet.
+    @MainActor @Test func aSheetSaysItClosedOnce() throws {
+        let dir = try folder(["DSC5.HIF": bytes(10, seed: 1)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for order in ["gone first", "handler first", "handler twice"] {
+            let copies = try ShareCopies.make([try file("DSC5.HIF", in: dir)], in: dir, using: LocalFileSystem())
+            defer { ShareCopies.remove(copies) }
+            let sheet = ShareCopies.Sheet(copies)
+            var closes = 0
+            switch order {
+            case "gone first":
+                if sheet.gone() { closes += 1 }
+                if sheet.activityEnded(.copyToPasteboard, completed: true) { closes += 1 }
+            case "handler first":
+                if sheet.activityEnded(.copyToPasteboard, completed: true) { closes += 1 }
+                if sheet.gone() { closes += 1 }
+            default:
+                if sheet.activityEnded(nil, completed: false) { closes += 1 }
+                if sheet.activityEnded(nil, completed: false) { closes += 1 }
+                if sheet.gone() { closes += 1 }
+            }
+            #expect(closes == 1, "\(order)")
+        }
+    }
+
     /// Reads fail after the first chunk; anything but a read is a bug.
     private struct FailingReads: FileSystem {
         let real = LocalFileSystem()
