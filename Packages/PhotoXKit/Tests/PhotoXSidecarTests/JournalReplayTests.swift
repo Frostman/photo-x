@@ -424,10 +424,12 @@ struct JournalReplayTests {
                             photo: Self.photo, mainFile: .file(Self.arw))
         await q.idle()
         let before = try #require(await q.statuses[W.location()])
+        let steps = fs.counts.writeSteps
         await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, Self.green4)],
                               mainFiles: ["DSC00001.xmp": Self.arw])
         await q.idle()
         #expect(await q.statuses[W.location()] == before, "still waiting for the user")
+        #expect(fs.counts.writeSteps == steps, "kept, not retried (and blocked again)")
         if leftover {
             guard case .leftover = before else { Issue.record("expected a leftover"); return }
         } else {
