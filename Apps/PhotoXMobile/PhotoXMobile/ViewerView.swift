@@ -37,6 +37,9 @@ final class ViewerModel {
     private(set) var rawProblem: String?
     /// Zoom as a share of 100% (1 = one photo pixel per screen pixel).
     var zoom: Double = 0
+    /// The photo width `zoom` was measured by (the image view's, which may
+    /// lag `photoWidth` for a moment when the image changes).
+    var zoomWidth: CGFloat = 0
     /// Zoomed in past fit, where swipes wait (the guided tour says so).
     var zoomedIn = false
     /// Bumped to toggle Fit ↔ 100% (Space).
@@ -313,14 +316,15 @@ final class ViewerModel {
     /// is" mode it's measured in; a report after that mode changed, or
     /// measured by another width (the RAW came in, or back to the HIF/JPG),
     /// is a new start, never a crossing (the number jumps with no zoom
-    /// gesture).
-    func zoomChanged(to now: Double, autoRAW: Bool, perPoint: Bool = false) {
+    /// gesture). `measured`: the width the image view measured it by (nil:
+    /// `photoWidth`).
+    func zoomChanged(to now: Double, autoRAW: Bool, perPoint: Bool = false, width measured: CGFloat? = nil) {
         // 0: no image yet (a new photo); its first real report is a start.
         guard now > 0 else {
             lastZoom = nil
             return
         }
-        let width = photoWidth
+        let width = measured ?? photoWidth
         defer { lastZoom = now; lastZoomPerPoint = perPoint; lastZoomWidth = width }
         guard let previous = lastZoom, perPoint == lastZoomPerPoint, width == lastZoomWidth,
               Self.switchesToRAW(previous: previous, now: now, showingStandard: variant == .standard && rawProblem == nil,
@@ -583,7 +587,7 @@ struct ViewerView: View {
         }
         .onChange(of: model.zoom) { _, now in
             model.zoomChanged(to: now, autoRAW: app.settings.switchToRAWAbove100,
-                              perPoint: app.settings.hundredPercentPerPoint)
+                              perPoint: app.settings.hundredPercentPerPoint, width: model.zoomWidth)
         }
         .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
         .sheet(isPresented: $showingHelp) { KeyboardHelp().appTextSize() }
@@ -802,6 +806,7 @@ struct ViewerView: View {
                 ZoomableImage(image: image, photoWidth: model.photoWidth,
                               overlay: app.showAFOverlay ? model.current.metadata.flatMap(AFOverlay.init(metadata:)) : nil,
                               zoom: $model.zoom,
+                              zoomWidth: $model.zoomWidth,
                               zoomedIn: $model.zoomedIn,
                               zoomToggles: model.zoomToggles,
                               perPoint: app.settings.hundredPercentPerPoint,
@@ -1067,6 +1072,8 @@ struct ZoomableImage: UIViewRepresentable {
     /// follows zoom and pan.
     var overlay: AFOverlay?
     @Binding var zoom: Double
+    /// The photo width `zoom` is measured by, set with each report.
+    @Binding var zoomWidth: CGFloat
     /// Past fit (swipes wait).
     @Binding var zoomedIn: Bool
     /// Each bump toggles Fit ↔ 100% around the middle of the screen.
@@ -1337,6 +1344,8 @@ struct ZoomableImage: UIViewRepresentable {
 
         /// Zoom as a share of 100%.
         private func report(_ scroll: UIScrollView) {
+            // Its width first: the zoom's change is read with it.
+            if parent.zoomWidth != pixelsAcross { parent.zoomWidth = pixelsAcross }
             parent.zoom = Double(scroll.zoomScale / hundredPercent(scroll))
             let past = scroll.zoomScale > scroll.minimumZoomScale * 1.05
             if parent.zoomedIn != past { parent.zoomedIn = past }

@@ -165,4 +165,29 @@ struct RawViewerTests {
         #expect(!model.showsRAW, "a RAW shown while its HIF is the one asked for")
         model.close()
     }
+
+    /// Back to a smaller HIF/JPG by hand while zoomed in: a report still
+    /// measured by the RAW's width (the image view not updated yet), then
+    /// the HIF/JPG's, isn't a crossing.
+    @Test(.enabled(if: hasSample, "needs the local sample/ shoot"))
+    func aReportMeasuredByTheWidthBeforeIsntACrossing() async throws {
+        var photos = try await Indexer.index(Self.sample, using: LocalFileSystem()).photos
+        let i = try #require(photos.firstIndex { $0.photo.stem == "DSC04176" })
+        photos[i].metadata?.pixelSize = PixelSize(width: 4320, height: 2880)
+        let model = ViewerModel(folder: Self.sample, photos: photos, startAt: photos[i].id, fs: LocalFileSystem(), screenPixels: 800)
+        try await settle(model)
+        model.zoomChanged(to: 0.2, autoRAW: true, width: 4320)
+        model.zoomChanged(to: 1.0, autoRAW: true, width: 4320)
+        try await settle(model)
+        #expect(model.showsRAW && model.photoWidth == 8640)
+        model.zoomChanged(to: 0.6, autoRAW: true, width: 8640)
+
+        model.toggleRAW()
+        #expect(!model.showsRAW && model.photoWidth == 4320)
+        model.zoomChanged(to: 0.61, autoRAW: true, width: 8640)
+        model.zoomChanged(to: 1.22, autoRAW: true, width: 4320)
+        #expect(model.variant == .standard, "no switch to RAW on the width's jump")
+        try await settle(model)
+        model.close()
+    }
 }
