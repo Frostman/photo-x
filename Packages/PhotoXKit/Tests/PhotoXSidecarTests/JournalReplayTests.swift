@@ -130,6 +130,26 @@ struct JournalReplayTests {
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 
+    /// A change for the same photo that reaches the queue before the
+    /// folder's replay takes the earlier session's change on with it: both
+    /// are written this session, and replay doesn't skip the earlier one.
+    @Test func aChangeBeforeTheReplayTakesTheEarlierChangeOn() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        let earlier = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await earlier.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        await earlier.idle()
+        fs.setVolume(W.volume, for: W.folder.path)
+
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, Self.green4)])
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
     @Test func aChangeWaitingOnAnUnreadableSidecarIsReported() async throws {
         let url = try journalURL()
         let fs = W.card()

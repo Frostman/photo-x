@@ -166,10 +166,13 @@ public actor SidecarWriteQueue {
         if let journal {
             // Journaled before it's queued, or not at all.
             guard let check = state.photo ?? photo else { throw PendingScoresJournal.Failure(code: EINVAL) }
-            // An earlier session's record the queue didn't take on (replay
-            // left it for the user) is never merged into nor replaced.
-            if photos[location] == nil, let earlier = journal.records[location], !(earlier.photo == check && check.isKnown) {
-                throw PendingScoresJournal.Failure(code: EEXIST)
+            if photos[location] == nil, let earlier = journal.records[location] {
+                // An earlier session's record the queue didn't take on (replay
+                // left it for the user) is never merged into nor replaced.
+                guard earlier.photo == check, check.isKnown else { throw PendingScoresJournal.Failure(code: EEXIST) }
+                // This photo's, not replayed yet: taken on now, as replay
+                // would (against the baseline it was made on).
+                state = PhotoState(baseline: earlier.baseline, photo: earlier.photo, pending: earlier.intent)
             }
             try journal.record(intent, at: location, photo: check, baseline: state.baseline, now: now())
         }
