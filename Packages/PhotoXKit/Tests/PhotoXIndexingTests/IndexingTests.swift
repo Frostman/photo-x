@@ -61,8 +61,36 @@ final class EmptyOnceFileSystem: FileSystem {
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
 }
 
+/// A cloud-backed folder: reading a file the first time downloads it,
+/// which sets a new modification time.
+final class DownloadingFileSystem: FileSystem {
+    let base: MemoryFileSystem
+    private let downloaded = Mutex<Set<String>>([])
+    init(_ base: MemoryFileSystem) { self.base = base }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        if downloaded.withLock({ $0.insert(file.path).inserted }), let data = base.contents(file.path) {
+            base.add(file.path, data: data, modificationTimeNanos: 1_800_000_000_000_000_000)
+        }
+        return try base.read(file, offset: offset, length: length)
+    }
+}
+
 struct IndexerTests {
     static let folder = URL(fileURLWithPath: "/card/DCIM/100MSDCF")
+
+    /// The image file indexing reads is looked up after that read, so a
+    /// download the read triggers (a new modification time) is what a
+    /// sidecar write later checks against.
+    @Test func theImageFileIsLookedUpAfterItsHeaderRead() async throws {
+        let card = MemoryFileSystem()
+        card.add(Self.folder.appending(path: "DSC00001.HIF").path, data: Data(repeating: 0, count: 32))
+        card.add(Self.folder.appending(path: "DSC00002.ARW").path, data: Data(repeating: 0, count: 64))
+        let index = try await Indexer.index(Self.folder, using: DownloadingFileSystem(card))
+        #expect(index.photos.map { ($0.photo.compressed ?? $0.photo.raw)?.fingerprint.modificationTimeNanos }
+                == [1_800_000_000_000_000_000, 1_800_000_000_000_000_000])
+    }
 
     static func syntheticCard(_ count: Int) -> MemoryFileSystem {
         let fs = MemoryFileSystem()

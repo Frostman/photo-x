@@ -151,8 +151,11 @@ public enum Indexer {
             }
             return file
         }
-        photo.raw = lookUp(photo.raw)
-        photo.compressed = lookUp(photo.compressed)
+        // The file the header comes from (HIF/JPG, else the RAW) is looked up
+        // after it's read: a read that downloads it (a cloud-backed folder)
+        // may set a new modification time, and sidecar writes check that.
+        let headerFromCompressed = photo.compressed != nil
+        if headerFromCompressed { photo.raw = lookUp(photo.raw) }
         photo.sidecar = lookUp(photo.sidecar)
         photo.voiceMemo = lookUp(photo.voiceMemo)
 
@@ -165,6 +168,11 @@ public enum Indexer {
                 problems.append("\(error)")
                 headerFailed = true
             }
+        }
+        if headerFromCompressed {
+            photo.compressed = lookUp(photo.compressed)
+        } else {
+            photo.raw = lookUp(photo.raw)
         }
 
         var sidecar = SidecarState.none
