@@ -268,8 +268,8 @@ final class ExportModel {
             guard mine == generation else { return }
             let result = await Task.detached(priority: .userInitiated) { () -> (Bool, Result<Exporter.Listing, FileSystemError>, Int64?) in
                 if write.isSameFolder(target, as: folder) { return (true, .success(.init(files: [], leftovers: [])), nil) }
-                let free = (try? URL(filePath: target.path, directoryHint: .isDirectory)
-                    .resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity).map(Int64.init)
+                // Free space as the run reads it (the folder is only opened).
+                let free = try? write.withExportFolder(target, from: folder) { try $0.availableBytes() }
                 do throws(FileSystemError) {
                     return (false, .success(try Exporter.list(target, using: read)), free)
                 } catch {
@@ -367,8 +367,8 @@ final class ExportModel {
             if scanning { return "Reading the folder first." }
             if sameFolder || targetProblem != nil { return "Choose another folder." }
             if filesToCopy(.replace)?.isEmpty == true { return "Everything is there already." }
-            if let free = targetFree, let need = bytesToCopy(.keep), need > free {
-                return "Not enough space: it needs \(Self.size(need)), and \(Self.size(free)) is free."
+            if let short = bytesShort(.keep) {
+                return "Not enough space: it needs \(Self.size(short.need)), and \(Self.size(short.free)) is free."
             }
             return nil
         }
@@ -386,13 +386,24 @@ final class ExportModel {
         filesToCopy(differing).map { $0.reduce(0) { $0 + $1.fingerprint.size } }
     }
 
+    /// What an export with `differing` needs and what's free, when it
+    /// doesn't fit. Counted as the run counts it: every file it writes, a
+    /// replaced one in full (it's written beside the old one first).
+    func bytesShort(_ differing: Differing) -> (need: Int64, free: Int64)? {
+        guard let free = targetFree, let need = bytesToCopy(differing), need > free else { return nil }
+        return (need, free)
+    }
+
     /// The target as the confirm alert shows it, frozen when it opened:
     /// Replace goes over only the differing files it showed.
     private(set) var confirming: TargetCheck?
+    /// Replacing them doesn't fit (then the alert doesn't offer it).
+    private(set) var replaceShort: (need: Int64, free: Int64)?
 
     /// Export needs a yes (`needsConfirmation`): freezes what the alert shows.
     func askToConfirm() {
         confirming = check
+        replaceShort = bytesShort(.replace)
     }
 
     /// Export needs a yes first: the folder has files, or scores aren't saved.

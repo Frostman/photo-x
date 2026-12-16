@@ -32,11 +32,11 @@ struct ExportModelTests {
         }
     }
 
-    func model(_ f: Folders) async throws -> ExportModel {
+    func model(_ f: Folders, write: any ExportFileSystem = LocalFileSystem()) async throws -> ExportModel {
         let index = try await Indexer.index(f.source, using: LocalFileSystem())
         let fs = LocalFileSystem()
         let model = ExportModel(folder: f.source, photos: index.photos, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false,
-                                read: fs, write: fs, photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
+                                read: fs, write: write, photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
                                 record: PhotosRecord(url: f.root.appending(path: "photos.log")))
         try await until { model.sidecars != nil }
         return model
@@ -94,5 +94,55 @@ struct ExportModelTests {
             }
             model.close()
         }
+    }
+
+    /// Room for the new file, not for replacing the one that differs too
+    /// (each is written in full before it goes over the old one): the
+    /// page lets Export start only as the run will.
+    @Test func thePageAndTheRunAgreeOnSpace() async throws {
+        for free: Int64 in [150, 200] {
+            let f = try Folders()
+            try f.write("DSC00001.HIF", 100)
+            try f.write("DSC00002.HIF", 100, seed: 4)
+            try f.write("DSC00002.HIF", 90, seed: 9, in: f.target)
+            let model = try await model(f, write: SmallDisk(free: free))
+            model.choose(f.target)
+            try await until { model.check != nil }
+            #expect(model.check?.differing.count == 1 && model.targetFree == free, "free space as the run reads it")
+            #expect(model.blocked == nil, "the new file fits")
+            model.askToConfirm()
+            let fits = free >= 200
+            #expect((model.replaceShort == nil) == fits, "Replace is offered only when it fits")
+            if !fits { #expect(model.replaceShort?.need == 200 && model.replaceShort?.free == free) }
+            model.start(fits ? .replace : .keep)
+            try await until { model.isDone }
+            guard case .copied(let outcome) = model.run else { Issue.record("not copied"); continue }
+            #expect(outcome.failure == nil && outcome.copied == (fits ? 2 : 1) && outcome.skipped == (fits ? [] : ["DSC00002.HIF"]))
+            model.close()
+        }
+    }
+}
+
+/// The real file system with little free space.
+struct SmallDisk: ExportFileSystem {
+    let base = LocalFileSystem()
+    let free: Int64
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
+    func isSameFolder(_ target: URL, as source: URL) -> Bool { base.isSameFolder(target, as: source) }
+    func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
+        try base.withExportFolder(target, from: source) { try body(Limited(inner: $0, free: free)) }
+    }
+
+    final class Limited: ExportFolder {
+        let inner: any ExportFolder
+        let free: Int64
+        init(inner: any ExportFolder, free: Int64) { self.inner = inner; self.free = free }
+        func availableBytes() throws -> Int64 { free }
+        func begin(_ name: String) throws -> any ExportFileWriter { try inner.begin(name) }
+        func commit(_ name: String, replacing: Bool) throws -> Bool { try inner.commit(name, replacing: replacing) }
+        func removeTemp(for name: String) throws { try inner.removeTemp(for: name) }
+        func sync() throws { try inner.sync() }
     }
 }

@@ -51,7 +51,9 @@ struct ExportView: View {
             if model.destination == .folder, let check = model.confirming, !check.differing.isEmpty {
                 let n = check.differing.count
                 Button("Skip \(n == 1 ? "it" : "those \(n)")") { model.start(.keep) }
-                Button("Replace \(n == 1 ? "it" : "those \(n)")", role: .destructive) { model.start(.replace) }
+                if model.replaceShort == nil {
+                    Button("Replace \(n == 1 ? "it" : "those \(n)")", role: .destructive) { model.start(.replace) }
+                }
             } else {
                 Button("Export") { model.start(.replace) }
             }
@@ -576,6 +578,9 @@ struct ExportView: View {
             if !check.differing.isEmpty {
                 let n = check.differing.count
                 parts.append("\(n) \(n == 1 ? "file with the same name differs" : "files with the same names differ").")
+                if let short = model.replaceShort {
+                    parts.append("There isn’t space to replace \(n == 1 ? "it" : "them"): that needs \(ExportModel.size(short.need)), and \(ExportModel.size(short.free)) is free.")
+                }
             }
         }
         if !model.unsaved.isEmpty, !toPhotos {
