@@ -454,7 +454,8 @@ struct ExportView: View {
                         Text("Exports once that’s done.").font(.caption)
                             .accessibilityIdentifier("export.waiting")
                         Button("Cancel") { model.cancelWaiting() }
-                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .keyboardShortcut(.cancelAction)
                             .accessibilityIdentifier("export.waitingCancel")
                     }
                 }
