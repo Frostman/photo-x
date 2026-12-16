@@ -50,6 +50,7 @@ struct ShareTests {
         let before = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
 
         let copies = try ShareCopies.make(files, in: dir, using: LocalFileSystem(), chunk: 1000)
+        defer { ShareCopies.remove(copies) }
 
         #expect(copies.map(\.lastPathComponent) == ["DSC1.HIF", "DSC1.ARW"], "the camera's own names")
         #expect(try Data(contentsOf: copies[0]) == hif)
@@ -93,32 +94,45 @@ struct ShareTests {
         #expect(try Data(contentsOf: copies[0]) == data)
     }
 
-    /// Another window's share whose sheet is still open keeps its copies;
-    /// a finished share's go with the next share, or at once if its sheet
-    /// closed with nothing done.
-    @Test func aNewShareLeavesAnotherSharesCopiesInUse() throws {
+    /// Another window's share whose sheet is still open keeps its copies,
+    /// also after an activity was cancelled back to the sheet. Once the
+    /// sheet is gone they stay a while if something was done with them,
+    /// and go at once if not.
+    @MainActor @Test func aNewShareLeavesAnotherSharesCopiesInUse() throws {
         let dir = try folder(["DSC5.HIF": bytes(10, seed: 1), "DSC6.HIF": bytes(10, seed: 2), "DSC8.HIF": bytes(10, seed: 3)])
         defer { try? FileManager.default.removeItem(at: dir) }
         let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
-        let first = try ShareCopies.make([try file("DSC5.HIF", in: dir)], in: dir, using: LocalFileSystem())
-        let second = try ShareCopies.make([try file("DSC6.HIF", in: dir)], in: dir, using: LocalFileSystem())
+        let share = { (name: String, now: Date) in try ShareCopies.make([try self.file(name, in: dir)], in: dir, using: LocalFileSystem(), now: now) }
+        let t = Date()
+        let first = try share("DSC5.HIF", t)
+        defer { ShareCopies.remove(first) }
+        let second = try share("DSC6.HIF", t)
+        defer { ShareCopies.remove(second) }
         #expect(exists(first[0]), "its sheet is still open")
-        #expect(exists(second[0]))
 
-        // Copied: kept after the sheet, until the next share.
-        ShareCopies.finished(first, used: true)
-        #expect(exists(first[0]))
-        // A late "nothing done" for the same sheet doesn't take them.
-        ShareCopies.finished(first, used: false)
-        #expect(exists(first[0]))
-        let third = try ShareCopies.make([try file("DSC8.HIF", in: dir)], in: dir, using: LocalFileSystem())
-        #expect(!exists(first[0]), "gone with the next share")
-        #expect(exists(second[0]) && exists(third[0]), "still in use")
-
-        // Closed with nothing done: gone at once.
-        ShareCopies.finished(second, used: false)
-        #expect(!exists(second[0].deletingLastPathComponent()))
+        // Save to Files, cancelled: back on the first sheet, still open.
+        let sheet = ShareCopies.Sheet(first)
+        sheet.activityEnded(.copyToPasteboard, completed: false)
+        let third = try share("DSC8.HIF", t)
         ShareCopies.remove(third)
+        #expect(exists(first[0]), "the sheet is still open")
+
+        // Copied, then the sheet went: kept a while, whatever other windows share.
+        sheet.activityEnded(.copyToPasteboard, completed: true)
+        sheet.gone(now: t)
+        let fourth = try share("DSC8.HIF", t.addingTimeInterval(60))
+        ShareCopies.remove(fourth)
+        #expect(exists(first[0]), "kept a while after Copy")
+        let fifth = try share("DSC8.HIF", t.addingTimeInterval(ShareCopies.keepUsed + 1))
+        ShareCopies.remove(fifth)
+        #expect(!exists(first[0]), "gone with a later share")
+        #expect(exists(second[0]), "still in use")
+
+        // Closed with nothing done: gone at once (a later "gone" changes nothing).
+        let other = ShareCopies.Sheet(second)
+        other.activityEnded(nil, completed: false)
+        #expect(!exists(second[0].deletingLastPathComponent()))
+        other.gone()
         #expect(shareFolderIsEmpty())
     }
 

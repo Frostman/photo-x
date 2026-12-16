@@ -12,7 +12,8 @@ import UIKit
 /// sheet is open, whatever other windows share meanwhile. When the sheet
 /// closes they go at once if nothing was done with them; after Copy, an
 /// extension and the like (which can read the file after the sheet is
-/// gone) they stay until the next share or the next launch.
+/// gone) they stay at least `keepUsed`, then go with a later share or the
+/// next launch.
 enum ShareCopies {
     enum Choice: Hashable, CaseIterable {
         case compressed, raw, both
@@ -21,8 +22,17 @@ enum ShareCopies {
     /// Where the copies go: `<tmp>/Share/<uuid>/`, one folder per share.
     static var root: URL { FileManager.default.temporaryDirectory.appending(path: "Share", directoryHint: .isDirectory) }
 
-    /// The share folders in use (copying, or their sheet is open), by name.
-    private static let live = Mutex<Set<String>>([])
+    /// Share folders by name: those in use (copying, or their sheet is
+    /// open), and when each used one's sheet closed.
+    private struct Folders {
+        var live: Set<String> = []
+        var used: [String: Date] = [:]
+    }
+
+    private static let shares = Mutex(Folders())
+
+    /// How long copies stay after something was done with them.
+    static let keepUsed: TimeInterval = 10 * 60
 
     /// What a photo offers: both files, or just the one it has.
     static func choices(for photo: Photo) -> [Choice] {
@@ -59,25 +69,27 @@ enum ShareCopies {
     /// Copies `files` from `folder` into a new folder under `root`, under
     /// their own names, and returns the copies (in use until `finished` or
     /// `remove`). Earlier shares' copies no share uses any more are deleted
-    /// first. Reads only: nothing is written
+    /// first (used ones once `keepUsed` has passed). Reads only: nothing is written
     /// anywhere but `root`. A copy that doesn't come out the size the file
     /// had when indexed is an error (the card changed under us).
     static func make(_ files: [PhotoFile], in folder: URL, using fs: any FileSystem,
-                     chunk: Int = 4 << 20) throws -> [URL] {
+                     chunk: Int = 4 << 20, now: Date = Date()) throws -> [URL] {
         let id = UUID().uuidString
         let dir = root.appending(path: id, directoryHint: .isDirectory)
         // In use before anything else, so another window's share never
         // deletes it; then the finished shares' copies go.
-        live.withLock { live in
-            live.insert(id)
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where !live.contains(name) {
+        shares.withLock { f in
+            f.live.insert(id)
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where !f.live.contains(name) {
+                if let closed = f.used[name], now.timeIntervalSince(closed) < keepUsed { continue }
                 try? FileManager.default.removeItem(at: root.appending(path: name, directoryHint: .isDirectory))
+                f.used[name] = nil
             }
         }
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch {
-            _ = live.withLock { $0.remove(id) }
+            _ = shares.withLock { $0.live.remove(id) }
             throw error
         }
         do {
@@ -108,7 +120,7 @@ enum ShareCopies {
             }
         } catch {
             try? FileManager.default.removeItem(at: dir)
-            _ = live.withLock { $0.remove(id) }
+            _ = shares.withLock { $0.live.remove(id) }
             throw error
         }
     }
@@ -119,14 +131,18 @@ enum ShareCopies {
         await BlockingIO.run { Result { try make(files, in: folder, using: fs) } }
     }
 
-    /// The share's sheet closed. `used`: something was done with the copies
-    /// (Copy, an extension…), which can read them later, so they stay until
-    /// the next share or launch. Otherwise they go now (unless an earlier
-    /// call said they were used).
-    static func finished(_ copies: [URL], used: Bool) {
-        live.withLock { live in
-            for dir in folders(of: copies) where live.remove(dir.lastPathComponent) != nil && !used {
-                try? FileManager.default.removeItem(at: dir)
+    /// The share's sheet is gone. `used`: something was done with the
+    /// copies (Copy, an extension…), which can read them later, so they stay
+    /// at least `keepUsed`. Otherwise they go now. Only the first call for
+    /// a share counts.
+    static func finished(_ copies: [URL], used: Bool, now: Date = Date()) {
+        shares.withLock { f in
+            for dir in folders(of: copies) where f.live.remove(dir.lastPathComponent) != nil {
+                if used {
+                    f.used[dir.lastPathComponent] = now
+                } else {
+                    try? FileManager.default.removeItem(at: dir)
+                }
             }
         }
     }
@@ -134,11 +150,35 @@ enum ShareCopies {
     /// Deletes one share's copies (a share that never reached the sheet):
     /// the folder holding them, and only if it is under `root`.
     static func remove(_ copies: [URL]) {
-        live.withLock { live in
+        shares.withLock { f in
             for dir in folders(of: copies) {
                 try? FileManager.default.removeItem(at: dir)
-                live.remove(dir.lastPathComponent)
+                f.live.remove(dir.lastPathComponent)
+                f.used[dir.lastPathComponent] = nil
             }
+        }
+    }
+
+    /// One share sheet's copies. The sheet's handler can run more than once
+    /// (an activity cancelled returns to the sheet), so whether anything was
+    /// done is gathered, and the copies are let go only once the sheet
+    /// itself is gone.
+    @MainActor final class Sheet {
+        let copies: [URL]
+        private var used = false
+
+        init(_ copies: [URL]) { self.copies = copies }
+
+        /// The sheet's handler. No activity and not completed: the sheet was
+        /// closed with nothing chosen, so it's gone too.
+        func activityEnded(_ activity: UIActivity.ActivityType?, completed: Bool) {
+            if completed || activity != nil { used = true }
+            if activity == nil, !completed { gone() }
+        }
+
+        /// The sheet is off screen for good.
+        func gone(now: Date = Date()) {
+            ShareCopies.finished(copies, used: used, now: now)
         }
     }
 
@@ -148,9 +188,9 @@ enum ShareCopies {
 
     /// Every share's copies: at launch (an earlier run's).
     static func removeAll() {
-        live.withLock { live in
+        shares.withLock { f in
             try? FileManager.default.removeItem(at: root)
-            live.removeAll()
+            f = Folders()
         }
     }
 
@@ -243,10 +283,7 @@ struct ShareButton: View {
                     sharing.wrappedValue = false
                     return
                 }
-                guard let view = anchor.view, present(copies, from: view, onClose: { used in
-                    ShareCopies.finished(copies, used: used)
-                    sharing.wrappedValue = false
-                }) else {
+                guard let view = anchor.view, present(copies, from: view, onClose: { sharing.wrappedValue = false }) else {
                     ShareCopies.remove(copies)
                     sharing.wrappedValue = false
                     problem = "The share sheet couldn't open. Try again."
@@ -263,19 +300,37 @@ struct ShareButton: View {
 
     /// Presents the system share sheet over whatever is on screen. False
     /// when it can't (no window, or something on top is closing).
-    /// `onClose` hears whether something was done with the copies.
-    private func present(_ copies: [URL], from view: UIView, onClose: @escaping @MainActor (Bool) -> Void) -> Bool {
+    /// The copies stay in use until the sheet itself is gone (`ShareCopies.Sheet`).
+    private func present(_ copies: [URL], from view: UIView, onClose: @escaping @MainActor () -> Void) -> Bool {
         guard var top = view.window?.rootViewController else { return false }
         while let next = top.presentedViewController { top = next }
         guard !top.isBeingDismissed, !top.isBeingPresented else { return false }
-        let sheet = UIActivityViewController(activityItems: copies, applicationActivities: nil)
+        let sheet = ShareSheet(activityItems: copies, applicationActivities: nil)
+        let session = ShareCopies.Sheet(copies)
         sheet.popoverPresentationController?.sourceView = view
         sheet.popoverPresentationController?.sourceRect = view.bounds
         sheet.completionWithItemsHandler = { activity, completed, _, _ in
-            MainActor.assumeIsolated { onClose(completed || activity != nil) }
+            MainActor.assumeIsolated {
+                session.activityEnded(activity, completed: completed)
+                onClose()
+            }
         }
+        sheet.onGone = { session.gone() }
         top.present(sheet, animated: true)
         return true
+    }
+
+    /// The share sheet, saying when it's dismissed (not when an activity's
+    /// own screen covers it).
+    private final class ShareSheet: UIActivityViewController {
+        var onGone: (@MainActor () -> Void)?
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            guard isBeingDismissed || presentingViewController == nil else { return }
+            onGone?()
+            onGone = nil
+        }
     }
 
     /// The button's UIKit view, where the share sheet's popover points on iPad.
