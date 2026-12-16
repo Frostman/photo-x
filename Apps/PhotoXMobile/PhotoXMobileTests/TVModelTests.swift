@@ -247,4 +247,33 @@ struct TVModelTests {
         #expect(tv.photoID == photos[1].id && tv.image == nil && tv.failed, "not the photo before")
         #expect(tv.caption == TVModel.caption(name: photos[1].id, position: 1, count: 3, isShown: true))
     }
+
+    /// Zoomed in on the phone, the photo's place changes (a filter): the
+    /// TV's caption follows.
+    @Test func theCaptionFollowsWhileZoomedIn() async throws {
+        let dir = try folder(count: 3)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        final class Shown { var list: [Int]? }
+        let shown = Shown()
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[1].id, fs: LocalFileSystem(), screenPixels: 400,
+                                shown: { shown.list })
+        defer { model.close() }
+        let tv = TVModel()
+        try await settle(model)
+        _ = ViewerView.sendToTV(model, tv)
+        #expect(tv.caption == TVModel.caption(name: photos[1].id, position: 1, count: 3, isShown: true))
+
+        model.needFullSize()
+        try await settle(model)
+        #expect(model.shown?.fullSize == true)
+        _ = ViewerView.sendToTV(model, tv)
+        let token = tv.captionToken
+        // Filtered out while zoomed in.
+        shown.list = [0, 2]
+        _ = ViewerView.sendToTV(model, tv)
+        #expect(tv.caption == TVModel.caption(name: photos[1].id, position: 1, count: 2, isShown: false))
+        #expect(tv.photoID == photos[1].id && tv.image != nil)
+        #expect(tv.captionToken == token + 1, "the new caption shows again")
+    }
 }

@@ -646,6 +646,11 @@ struct ViewerView: View {
         // keeping one past the viewer's bounded cache.
         if shown.fullSize {
             tv.showDetail(image, photoID: shown.photoID, currentID: model.current.id, raw: shown.raw)
+            // The TV already shows this photo: its caption follows its place
+            // (a filter may have changed it).
+            if let onTV = tv.image, tv.photoID == shown.photoID {
+                tv.show(onTV, photoID: shown.photoID, currentID: model.current.id, caption: caption, raw: tv.imageRAW)
+            }
             // The TV's own image must be this one's kind (its RAW, cropped
             // differently, lies over a HIF/JPG badly), and there may be none
             // yet (the TV joined while zoomed in): one made from it, at the
