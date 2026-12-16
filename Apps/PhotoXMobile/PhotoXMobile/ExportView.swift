@@ -55,7 +55,7 @@ struct ExportView: View {
                     Button("Replace \(n == 1 ? "it" : "those \(n)")", role: .destructive) { model.start(.replace) }
                 }
             } else {
-                Button("Export") { model.start(.replace) }
+                Button("Export") { model.start(.keep) }   // it showed nothing to replace
             }
             Button("Cancel", role: .cancel) {}
         } message: {

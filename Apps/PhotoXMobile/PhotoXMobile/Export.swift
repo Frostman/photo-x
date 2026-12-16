@@ -205,8 +205,17 @@ final class ExportModel {
                 sidecarProblem = nil
                 sidecars = found
                 rebuild()
+                if let choice = waiting {
+                    if blocked == nil {
+                        waiting = nil
+                        start(choice)
+                    } else if !briefly {
+                        waiting = nil
+                    }
+                }
             case .failed(let problem):
                 sidecarProblem = problem
+                waiting = nil
             case .cancelled:
                 break
             }
@@ -226,6 +235,7 @@ final class ExportModel {
     func choose(_ url: URL) {
         guard !isRunning else { return }
         releaseTarget()
+        waiting = nil
         if url.startAccessingSecurityScopedResource() { accessed = url }
         target = url
         targetLocation = FolderLocation.of(url)
@@ -424,10 +434,24 @@ final class ExportModel {
         }
     }
 
+    /// A choice tapped in the confirm alert while a score change was being
+    /// saved or the sidecars looked up again: it starts once they're done.
+    private var waiting: Differing?
+
+    /// Export into a folder waits only for a save or a sidecar lookup.
+    private var briefly: Bool {
+        destination == .folder && !isDemo && (saving || (sidecars == nil && sidecarProblem == nil))
+    }
+
     /// `.replace`: the differing files the confirm alert showed go over
     /// the ones there; any other differing file is kept.
     func start(_ differing: Differing) {
-        guard blocked == nil, !isRunning else { return }
+        guard !isRunning else { return }
+        if blocked != nil, briefly {
+            waiting = differing
+            return
+        }
+        guard blocked == nil else { return }
         switch destination {
         case .folder: startCopy(differing)
         case .photos: startAdding()

@@ -88,11 +88,31 @@ struct ExportModelTests {
             try await until { model.isDone }
             #expect(f.contents("DSC00001.xmp") == before, "kept: the alert didn't offer to replace it")
             #expect(f.contents("DSC00002.HIF") == f.contents("DSC00002.HIF", in: f.source) || !replacing)
-            if case .copied(let outcome) = model.run {
-                #expect(outcome.failure == nil && outcome.skipped == ["DSC00001.xmp"])
-            }
+            guard case .copied(let outcome) = model.run else { Issue.record("not copied"); continue }
+            #expect(outcome.failure == nil && outcome.skipped == ["DSC00001.xmp"])
             model.close()
         }
+    }
+
+    /// A score lands while the confirm alert is up: the sidecars are looked
+    /// up again, and the choice the user then taps waits for that instead
+    /// of being dropped.
+    @Test func aChoiceTappedWhileTheSidecarsAreLookedUpAgainStarts() async throws {
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        try f.write("notes.txt", 5, in: f.target)
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        #expect(model.needsConfirmation)
+        model.askToConfirm()
+        model.scoresChanged(scores: [:], unsaved: [], saving: false)
+        #expect(model.blocked != nil, "looking the sidecars up again")
+        model.start(.keep)
+        try await until { model.isDone }
+        guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
+        #expect(outcome.failure == nil && outcome.copied == 1)
+        model.close()
     }
 
     /// Room for the new file, not for replacing the one that differs too
