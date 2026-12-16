@@ -536,6 +536,12 @@ struct ViewerView: View {
             viewSize = $0
             model.screenChanged(pixels: Int(max($0.width, $0.height) * displayScale))
         }
+        // A TV shows the photo too: decoded for its size, the photo before
+        // kept on it until this one is ready.
+        .onChange(of: tvKey, initial: true) { showOnTV() }
+        .onChange(of: app.tv.decodePixels, initial: true) { _, now in
+            if now > 0 { model.screenChanged(pixels: now) }
+        }
         .onChange(of: model.zoom) { _, now in
             model.zoomChanged(to: now, autoRAW: app.settings.switchToRAWAbove100,
                               perPoint: app.settings.hundredPercentPerPoint)
@@ -560,6 +566,24 @@ struct ViewerView: View {
     /// "embedded JPG".
     private var standardName: String {
         model.current.photo.compressed.map { Self.typeName($0.name) } ?? "embedded JPG"
+    }
+
+    /// Changes when the TV should get a new image: a new decode (the same
+    /// photo sharper too), or the photo's place in the shown photos.
+    private var tvKey: String {
+        let image = model.image.map { "\(ObjectIdentifier($0).hashValue)" } ?? "-"
+        let place = model.shownPlace
+        return "\(image) \(String(describing: model.shown)) \(place.position) \(place.count) \(place.isShown)"
+    }
+
+    private func showOnTV() {
+        // Screen size only: a full-size decode (zoomed in) would be held
+        // by the TV outside the viewer's bounded cache.
+        guard let image = model.image, let shown = model.shown, !shown.fullSize else { return }
+        let place = model.shownPlace
+        app.tv.show(image, photoID: shown.photoID, currentID: model.current.id,
+                    caption: TVModel.caption(name: model.current.id, position: place.position,
+                                             count: place.count, isShown: place.isShown))
     }
 
     private func setDetails(_ open: Bool) {
@@ -779,6 +803,9 @@ struct ViewerView: View {
                 .accessibilityValue(app.detailsOpen ? "open" : "closed")
                 ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
                             isCurrent: { [model] id in model.current.id == id }, demo: app.isDemo)
+                // Only while a TV is connected: the grid's button says how
+                // to connect one, and the row stays as narrow as it was.
+                if app.tv.available { TVButton(tv: app.tv) }
             }
             Group {
                 if stacked {

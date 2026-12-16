@@ -57,6 +57,10 @@ struct TestSnapshot: Codable, Equatable {
     var unsavedElsewhere: Int?
     /// The guided tour: "1.2" (chapter.step), "done:1" at a chapter's end.
     var demoStep: String?
+    /// A TV: connected, photos on it chosen, showing PhotoX's picture.
+    var tvAvailable: Bool?
+    var tvOn: Bool?
+    var tvPresenting: Bool?
     /// Labs: results kept, whether a benchmark runs, the newest run's counts.
     var labsRuns: Int
     var labsOpens: Int
@@ -151,6 +155,9 @@ struct TestSnapshot: Codable, Equatable {
         labsLastError = model.labs.contents.runs.first?.error
         unsavedElsewhere = model.unsavedElsewhere.count
         demoStep = model.tour?.stateID
+        tvAvailable = model.tv.available
+        tvOn = model.tv.on
+        tvPresenting = model.tv.presenting
         switch model.screen {
         case .start(let message):
             screen = "start"

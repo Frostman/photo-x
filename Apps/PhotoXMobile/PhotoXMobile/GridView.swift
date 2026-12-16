@@ -93,6 +93,10 @@ struct GridView: View {
                     .padding(.bottom, 16)
                 }
                 .scrollPosition(id: $topID, anchor: .top)
+                // A TV's grid keeps to where this one is scrolled.
+                .onChange(of: topID, initial: true) { _, top in
+                    model.tv.gridTop = top ?? model.lastViewed.flatMap(model.gridTile(for:))
+                }
                 .onAppear {
                     // Back from the viewer (the grid is built anew): the photo
                     // it showed last is in the middle, outlined.
@@ -203,6 +207,7 @@ struct GridView: View {
                 .tourTarget(.exportButton)
         }
         let shootButtons = HStack(spacing: 8) {
+            TVButton(tv: model.tv)
             Button("Settings", systemImage: "gearshape") { showingSettings = true }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
@@ -230,7 +235,7 @@ struct GridView: View {
             if typeSize.isAccessibilitySize {
                 // Large text: the buttons get their own row.
                 chip
-                // Two rows when five buttons don't fit across.
+                // Two rows when six buttons don't fit across.
                 ViewThatFits(in: .horizontal) {
                     HStack { Spacer(); close }
                     VStack(alignment: .trailing, spacing: 8) {
@@ -240,11 +245,17 @@ struct GridView: View {
                 }
                 stats
             } else {
-                // One row when it fits, else the stats under the chip.
+                // One row when it fits, else the stats under the chip, else
+                // (a narrow phone) the buttons on a row of their own.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { chip; stats; Spacer(minLength: 0); close }
                     VStack(alignment: .leading, spacing: 8) {
                         HStack { chip; Spacer(); close }
+                        stats
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        chip
+                        HStack { Spacer(); close }
                         stats
                     }
                 }

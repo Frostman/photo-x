@@ -512,7 +512,7 @@ final class ExportModel {
         // Counted across windows: one export ending doesn't let the screen
         // sleep while another still runs.
         Self.running += on ? 1 : -1
-        UIApplication.shared.isIdleTimerDisabled = Self.running > 0
+        KeepAwake.set(ObjectIdentifier(ExportModel.self), Self.running > 0)
         Self.exporting.removeAll { $0.model == nil || $0.model === self }
         if on { Self.exporting.append(WeakExport(model: self)) }
         if on {

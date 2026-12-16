@@ -21,6 +21,9 @@ struct RootView: View {
                 }
             }
             .demoTourLayer(model)
+            // While a shoot is open a TV shows it: the grid, or the photo
+            // the phone shows.
+            .tvAccessory(model.tv) { model.tvContent() }
         }
     }
 }

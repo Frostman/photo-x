@@ -233,6 +233,8 @@ final class WindowModel {
     var lastViewed: String?
     /// The open viewer, over the grid.
     private(set) var viewer: ViewerModel?
+    /// A connected TV: the open shoot's photo shows on it.
+    let tv = TVModel()
     /// The viewer's key responder, for the menu bar's viewer items.
     @ObservationIgnored weak var viewerKeys: KeyResponderView?
     /// What every window shares.
@@ -317,6 +319,7 @@ final class WindowModel {
         // A viewer never outlives its shoot (it reads the open shoot's filter).
         viewer?.close()
         viewer = nil
+        tv.clear()
         filterBarOpen = false
         burstsCollapsed = false
         generation += 1
@@ -528,8 +531,10 @@ final class WindowModel {
     func openViewer(at id: String, screenPixels: Int) {
         guard case .shoot(let shoot) = screen else { return }
         lastViewed = id
+        tv.willShow(id)
+        // A TV picture bigger than this screen: photos decoded for it.
         viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, bursts: shoot.bursts, startAt: id, fs: fileSystem,
-                             screenPixels: screenPixels, shown: { [weak self] in self?.shownPositions })
+                             screenPixels: max(screenPixels, tv.decodePixels), shown: { [weak self] in self?.shownPositions })
     }
 
     /// The open shoot's grid thumbnails (a new cache with each shoot).
@@ -637,6 +642,8 @@ final class WindowModel {
         lastViewed = nil
         viewer?.close()
         viewer = nil
+        tv.clear()
+        tv.ended()
         thumbnails = ThumbnailCache()
         openElsewhere = nil
         screen = .start(message: nil)
