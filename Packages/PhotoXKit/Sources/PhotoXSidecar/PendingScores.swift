@@ -23,8 +23,10 @@ public struct PhotoCheck: Sendable, Hashable, Codable {
     /// another photo with its name.
     public static let unknownSize: Int64 = -1
 
-    /// False when the photo couldn't be fully identified (`unknownSize`).
-    public var isKnown: Bool { imageSize >= 0 }
+    /// False when the photo couldn't be fully identified (`unknownSize`). A
+    /// size of 0 isn't a known size either: earlier builds recorded 0 when
+    /// the lookup failed, and a photo file is never empty.
+    public var isKnown: Bool { imageSize > 0 }
 
     /// Whether this and `other` are the same photo; nil when that can't be
     /// told. Two known checks are the same when equal. With a size unknown,
@@ -47,12 +49,6 @@ public struct PendingScore: Sendable, Equatable, Codable {
     /// this photo: replay writes only while the disk still holds these.
     public var baseline: SidecarFields
     public var updated: Date
-
-    /// `photo`, with a recorded size of 0 taken as unknown: earlier builds
-    /// recorded 0 when the size couldn't be read.
-    public var recordedPhoto: PhotoCheck {
-        photo.imageSize > 0 ? photo : PhotoCheck(captureTime: photo.captureTime, imageSize: PhotoCheck.unknownSize)
-    }
 
     public init(location: SidecarLocation, photo: PhotoCheck, intent: SidecarIntent, baseline: SidecarFields, updated: Date) {
         self.location = location
@@ -81,7 +77,7 @@ public struct PendingScore: Sendable, Equatable, Codable {
     /// `photo`: the photo now at this name (nil: no such photo).
     public func replay(photo current: PhotoCheck?, onDisk: SidecarFields) -> Replay {
         guard let current else { return .differentPhoto }
-        switch recordedPhoto.sameAs(current) {
+        switch photo.sameAs(current) {
         case nil: return .unidentified
         case false?: return .differentPhoto
         case true?: break

@@ -967,11 +967,12 @@ final class WindowModel {
     }
 
     /// What identifies a photo for the journal: capture time and main file
-    /// size (`unknownSize` when either couldn't be read).
+    /// size (`unknownSize` when either couldn't be read; a size of 0 counts
+    /// as unknown too: `PhotoCheck.isKnown`).
     static func check(_ photo: IndexedPhoto) -> PhotoCheck {
         let main = photo.photo.raw ?? photo.photo.compressed
         return PhotoCheck(captureTime: photo.metadata?.captureTime,
-                          imageSize: photo.unidentified ? PhotoCheck.unknownSize : main?.fingerprint.size ?? 0)
+                          imageSize: photo.unidentified ? PhotoCheck.unknownSize : main?.fingerprint.size ?? PhotoCheck.unknownSize)
     }
 
     static func photoID(_ location: SidecarLocation) -> String {

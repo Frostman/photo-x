@@ -313,7 +313,8 @@ enum TestLaunch {
                 fm.createFile(atPath: dir.appendingPathComponent("\(stem).JPG").path, contents: data)
             } else {
                 for ext in ["ARW", "HIF"] {
-                    fm.createFile(atPath: dir.appendingPathComponent("\(stem).\(ext)").path, contents: Data())
+                    // Not empty: an empty photo file can't be told apart (`PhotoCheck.isKnown`).
+                    fm.createFile(atPath: dir.appendingPathComponent("\(stem).\(ext)").path, contents: Data("PhotoX test \(ext)".utf8))
                 }
             }
             let rating: (String, String?)? = mixedScores ? mixedScore(i) : i <= sidecars ? ("2", nil) : nil

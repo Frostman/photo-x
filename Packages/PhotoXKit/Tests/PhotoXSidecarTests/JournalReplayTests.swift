@@ -303,6 +303,25 @@ struct JournalReplayTests {
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 
+    /// An earlier build's record with size 0 (its lookup had failed),
+    /// matched by capture time at replay: the next tap on the photo (now
+    /// with its real size) joins it, and both are written.
+    @Test func aSizeZeroRecordMatchedByCaptureTimeTakesTheNextTap() async throws {
+        let t = CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 1)
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs, photo: PhotoCheck(captureTime: t, imageSize: 0))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let now = PhotoCheck(captureTime: t, imageSize: 100)
+        let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (now, Self.green4)])
+        #expect(kept == SidecarWriteQueue.ReplayLeftovers())
+        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: now)
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+        #expect(!PhotoCheck(captureTime: t, imageSize: 0).isKnown, "a size of 0 is never a known size")
+    }
+
     /// In one session: a change for another photo under a name whose
     /// earlier change isn't written yet (a reshot frame after the card was
     /// formatted) is refused, not merged into the earlier photo's change.
