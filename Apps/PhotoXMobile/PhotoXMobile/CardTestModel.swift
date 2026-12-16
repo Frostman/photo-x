@@ -168,7 +168,7 @@ final class CardTestModel {
     /// A test photo whose write failed, conflicts or left a temp file.
     private func problem(_ app: WindowModel, _ ids: [String]) -> String? {
         guard ids.contains(where: app.photoNeedsAttention) else { return nil }
-        return "A write didn’t go through (see the banner). Replug the card or reconnect the share, reopen the folder, then Restore here."
+        return "A write didn’t go through (see the banner). Replug the card or reconnect the share, then Restore here."
     }
 
     /// Ends the run with `why`, unless it already ended another way.
@@ -202,6 +202,7 @@ final class CardTestModel {
             return
         }
         // Writes stopped by a pulled card wait for a retry; the card is back.
+        // Each write checks it's still the same photo first.
         await app.queue.retryWaiting()
         var notHere = 0
         var locations: [SidecarLocation] = []
@@ -226,7 +227,7 @@ final class CardTestModel {
         let unconfirmed = await app.queue.unconfirmed
         let waiting = locations.filter { unconfirmed[$0] != nil }.count
         guard waiting == 0 else {
-            state = .failed("Not every rating is back yet (\(waiting) waiting). Resolve them in the banner, or replug the card, then tap Restore again.")
+            state = .failed("Not every rating is back yet (\(waiting) waiting). Replug the card, or resolve them in the banner (open the folder again where it says so), then tap Restore again.")
             return
         }
         guard case .shoot(let still) = app.screen, still.folder == shoot.folder else {

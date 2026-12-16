@@ -299,9 +299,8 @@ struct CardTestModelTests {
         guard case .failed = model.cardTest.state else { Issue.record("expected waiting, got \(model.cardTest.state)"); return }
         #expect(model.cardTest.unrestored != nil)
 
-        // The card is back and the folder opened again: Restore finishes.
+        // The card is back: Restore retries and finishes.
         fs.pulled = false
-        await model.open(f.dir)
         await model.cardTest.restore(model)
         #expect(model.cardTest.state == .restored(3))
         #expect(try await ratings(f.dir) == before)
