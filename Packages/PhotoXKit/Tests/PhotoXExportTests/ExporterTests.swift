@@ -117,6 +117,26 @@ struct ExporterTests {
         #expect(second.copied == 0 && second.identical == 4)
     }
 
+    /// The page read the target before Export was tapped: a file it found
+    /// identical is looked at again. Gone since: copied. Changed since:
+    /// left alone (never replaced unasked).
+    @Test func anIdenticalFileGoneOrChangedSinceTheCheckIsLookedAtAgain() throws {
+        let s = try Scratch()
+        let files = [try s.file("DSC00001.HIF", bytes: 100), try s.file("DSC00002.HIF", bytes: 100), try s.file("DSC00003.HIF", bytes: 100)]
+        let first = Exporter.run(files, from: s.source, to: s.target, read: fs, write: fs)
+        #expect(first.copied == 3)
+        let check = TargetCheck(planned: files, existing: try Exporter.list(s.target, using: fs).files)
+        #expect(check.identical.count == 3)
+        try FileManager.default.removeItem(at: s.target.appending(path: "DSC00001.HIF"))
+        try s.file("DSC00002.HIF", bytes: 40, in: s.target, seed: 5)
+        let theirs = s.contents("DSC00002.HIF")
+        let outcome = Exporter.run(files, from: s.source, to: s.target, identical: check.identicalNames, read: fs, write: fs)
+        #expect(outcome.failure == nil && outcome.copied == 1 && outcome.identical == 1 && outcome.skipped == ["DSC00002.HIF"])
+        #expect(s.contents("DSC00001.HIF") == s.contents("DSC00001.HIF", in: s.source), "copied again")
+        #expect(s.contents("DSC00002.HIF") == theirs, "kept as it is now")
+        #expect(s.names() == ["DSC00001.HIF", "DSC00002.HIF", "DSC00003.HIF"])
+    }
+
     @Test func aDifferentFileIsKeptOrReplacedAsChosen() throws {
         let s = try Scratch()
         let a = try s.file("DSC00001.HIF", bytes: 100)

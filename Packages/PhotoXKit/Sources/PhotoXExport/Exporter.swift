@@ -79,7 +79,7 @@ public enum Exporter {
     }
 
     /// Copies `files` from `source` into `target`, except names in
-    /// `identical` (already there) and `keep` (different files the user
+    /// `identical` (already there, if they still are) and `keep` (different files the user
     /// keeps); names in `replace` go over the file there. Names compare
     /// ignoring case. `shouldStop` is asked before each file and between
     /// chunks; a stop removes the file in hand and ends there. The first
@@ -89,20 +89,35 @@ public enum Exporter {
                            read: any FileSystem, write: any ExportFileSystem, chunk: Int = 4 << 20,
                            progress: (Progress) -> Void = { _ in }, shouldStop: () -> Bool = { false }) -> Outcome {
         var outcome = Outcome()
-        var queue: [PhotoFile] = []
-        for file in files {
-            let key = file.name.lowercased()
-            if identical.contains(key) {
-                outcome.identical += 1
-            } else if keep.contains(key) {
-                outcome.skipped.append(file.name)
-            } else {
-                queue.append(file)
-            }
-        }
-        var state = Progress(filesTotal: queue.count, bytesTotal: queue.reduce(0) { $0 + $1.fingerprint.size })
-        progress(state)
+        var state = Progress()
         do {
+            // The target was read before Export was tapped: a file found
+            // identical then is looked at again (by its name there, in any
+            // case). One gone since is copied; one changed since is left
+            // alone (it's never replaced unasked).
+            var names: Set<String> = [], there: [String: String] = [:]
+            if files.contains(where: { identical.contains($0.name.lowercased()) }) {
+                names = Set(try write.names(in: target))
+                for name in names { there[name.lowercased()] = name }
+            }
+            func stillIdentical(_ file: PhotoFile, _ key: String) -> Bool {
+                guard identical.contains(key), let name = names.contains(file.name) ? file.name : there[key],
+                      let theirs = try? write.fingerprint(of: target.appending(path: name, directoryHint: .notDirectory)) else { return false }
+                return TargetCheck.same(file.fingerprint, theirs)
+            }
+            var queue: [PhotoFile] = []
+            for file in files {
+                let key = file.name.lowercased()
+                if stillIdentical(file, key) {
+                    outcome.identical += 1
+                } else if keep.contains(key) {
+                    outcome.skipped.append(file.name)
+                } else {
+                    queue.append(file)
+                }
+            }
+            state = Progress(filesTotal: queue.count, bytesTotal: queue.reduce(0) { $0 + $1.fingerprint.size })
+            progress(state)
             try write.withExportFolder(target, from: source) { folder in
                 let free = try folder.availableBytes()
                 guard state.bytesTotal <= free else {
