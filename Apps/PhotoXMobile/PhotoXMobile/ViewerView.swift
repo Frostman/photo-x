@@ -1656,10 +1656,11 @@ struct UnsavedList: View {
             case .written:
                 EmptyView()
             case .failed(let error, _) where SidecarWriteQueue.canForget(status, pending: shoot.pending[id] ?? SidecarIntent()):
-                // Discarded after a save that may have landed: what's on disk is unknown.
-                Label("\(name): change discarded, but its sidecar couldn’t be checked", systemImage: "exclamationmark.triangle")
+                // Nothing to save, but a step on its sidecar failed: most often
+                // the check after a Discard (a save that may have landed).
+                Label("\(name): nothing to save, but its sidecar couldn’t be checked", systemImage: "exclamationmark.triangle")
                 Text(error.description).font(.caption).foregroundStyle(.secondary)
-                Text("Retry all checks it again: it may hold the discarded change. If it won’t be back, forget it: the photo keeps the score shown.")
+                Text("If you discarded a change, the sidecar may still hold it. Retry all checks again. If the card, drive or share won’t be back, forget it: the photo keeps the score shown.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Forget") { app.resolve(id, .forget) }
             case .failed(let error, let intended):
