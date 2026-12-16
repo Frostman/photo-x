@@ -46,9 +46,10 @@ public actor SidecarWriteQueue {
         case changedElsewhere(onDisk: SidecarFields, intended: SidecarFields)
         /// An interrupted write's temp file needs Apply or Discard first.
         case leftover(LeftoverTemp, intended: SidecarFields)
-        /// A write has run longer than `slowAfter` (the card or share isn't
+        /// A write ran longer than `slowAfter` (the card, drive or share isn't
         /// answering). It keeps running and may still land; writes for other
-        /// photos wait behind it.
+        /// photos wait behind it. Reported, through retries too, until a
+        /// write of this photo succeeds (or a failure needs the user).
         case slow(intended: SidecarFields)
     }
 
@@ -110,7 +111,8 @@ public actor SidecarWriteQueue {
         /// What an attempt that failed after its rename may have put on
         /// disk: finding exactly that is our own write, not a conflict.
         var mayHaveLanded: SidecarFields?
-        /// The write in flight has run longer than `slowAfter`.
+        /// A write ran longer than `slowAfter`; reported until a write of
+        /// this photo succeeds or the user resolves it.
         var slow = false
     }
 
@@ -218,6 +220,7 @@ public actor SidecarWriteQueue {
             state.pending = SidecarIntent()
             if case .keepDisk(let onDisk) = resolution { state.baseline = onDisk }
             state.blocked = nil
+            state.slow = false
             state.attempts = 0
             state.retryAt = nil
             if resolution == .discardChange, state.mayHaveLanded != nil {
@@ -235,9 +238,11 @@ public actor SidecarWriteQueue {
         case .writeMine(let onDisk):
             state.baseline = onDisk
             state.blocked = nil
+            state.slow = false
         case .discardLeftover, .applyLeftover:
             guard case .leftover = state.blocked else { return false }
             state.blocked = nil
+            state.slow = false
             state.leftoverAction = resolution
         }
         state.attempts = 0
@@ -570,7 +575,6 @@ public actor SidecarWriteQueue {
                     }
                 }
                 state.inFlight = false
-                state.slow = false
                 state.blocked = .failed(failure)
                 photos[location] = state
                 emit(location)
@@ -608,9 +612,9 @@ public actor SidecarWriteQueue {
         }
         state = photos[location]!
         state.inFlight = false
-        state.slow = false
         switch result {
         case .success(.written(let fields, _)), .success(.unchanged(let fields)):
+            state.slow = false
             state.baseline = fields
             state.pending = Self.remaining(state.pending, after: intent, onDisk: fields)
             state.attempts = 0
@@ -674,7 +678,7 @@ public actor SidecarWriteQueue {
 
     private static func status(of s: PhotoState) -> Status {
         let intended = s.pending.applied(to: s.baseline)
-        if s.inFlight, s.slow { return .slow(intended: intended) }
+        if s.slow, s.blocked == nil { return .slow(intended: intended) }
         switch s.blocked {
         case .failed(let e)?: return .failed(e, intended: intended)
         case .changedElsewhere(let onDisk)?: return .changedElsewhere(onDisk: onDisk, intended: intended)
