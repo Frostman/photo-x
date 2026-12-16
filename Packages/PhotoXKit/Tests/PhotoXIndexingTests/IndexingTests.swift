@@ -102,9 +102,6 @@ final class DownloadingPhotosFileSystem: FileSystem {
 struct IndexerTests {
     static let folder = URL(fileURLWithPath: "/card/DCIM/100MSDCF")
 
-    /// The image file indexing reads is looked up after that read, so a
-    /// download the read triggers (a new modification time) is what a
-    /// sidecar write later checks against.
     /// A RAW+HIF pair: the header comes from the HIF, but writes check the
     /// RAW; it's looked up after the read too.
     @Test func theRAWOfAPairIsLookedUpAfterTheHeaderRead() async throws {
@@ -117,6 +114,9 @@ struct IndexerTests {
         #expect(photo.photo.compressed?.fingerprint.modificationTimeNanos == 1_800_000_000_000_000_000)
     }
 
+    /// The image file indexing reads is looked up after that read, so a
+    /// download the read triggers (a new modification time) is what a
+    /// sidecar write later checks against.
     @Test func theImageFileIsLookedUpAfterItsHeaderRead() async throws {
         let card = MemoryFileSystem()
         card.add(Self.folder.appending(path: "DSC00001.HIF").path, data: Data(repeating: 0, count: 32))
