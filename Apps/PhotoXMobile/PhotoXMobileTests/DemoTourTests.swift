@@ -156,6 +156,49 @@ struct DemoTourTests {
         #expect(tour.hint?.text == "This one is rejected already")
     }
 
+    /// 3.4 on a photo that already has the color a tap sets: the hint
+    /// says so; a real change still finishes the step.
+    @Test func theLabelStepOnAPhotoThatHasTheColorAlready() {
+        let tour = Self.atChapterThree(Self.scored(5, []))
+        tour.observe(Self.scored(5, [.star]))
+        tour.observe(Self.scored(5, [.star, .rating(5)]))
+        var o = Self.scored(5, [.star, .rating(5), .reject])
+        o.score = Score(label: .green, isRejected: true)
+        tour.observe(o)
+        #expect(tour.stateID == "3.4")
+        #expect(tour.hint?.text == "This one is Green already" && tour.hint?.detour == true && tour.hint?.target == .labelButton)
+        o.tapLabel = .red
+        tour.observe(o)
+        #expect(tour.hint?.text == "Hold the dot for a color" && tour.hint?.detour == false, "a tap sets Red")
+        o.scored.record(.label)
+        tour.observe(o)
+        #expect(tour.stateID == "done:3")
+    }
+
+    /// 6.2 and 6.3 on a photo that is rated or rejected already: the hint
+    /// says so; a real change still finishes the step.
+    @Test func theKeyStepsOnAPhotoThatHasItAlready() {
+        let tour = Self.atChapterThree(O())
+        var o = Self.throughChapterFour(tour)
+        o.filterBarOpen = true; tour.observe(o)
+        o.fiveStars = true; tour.observe(o)
+        o.exportOpen = true; tour.observe(o)
+        o.exportOpen = false; tour.observe(o)
+        tour.nextChapter()
+        o.inViewer = true; o.photo = 3; tour.observe(o)
+        o.photo = 4; o.score = Score(rating: Rating(5)!); tour.observe(o)
+        #expect(tour.stateID == "6.2")
+        #expect(tour.hint?.text == "This one has 5★ already" && tour.hint?.detour == true && tour.hint?.gesture == .key)
+        o.scored.record(.rating(3)); o.score = Score(rating: Rating(3)!); tour.observe(o)
+        #expect(tour.stateID == "6.3")
+        o.score = Score(isRejected: true); tour.observe(o)
+        #expect(tour.hint?.text == "This one is rejected already" && tour.hint?.key == "→" && tour.hint?.detour == true)
+        o.photo = 5; o.score = Score(); tour.observe(o)
+        #expect(tour.hint?.text == "Press R to reject" && tour.hint?.detour == false)
+        o.scored.record(.reject); tour.observe(o)
+        #expect(tour.stateID == "6.4")
+    }
+
     /// A score change made before the step began doesn't count for it.
     @Test func aScoreFromBeforeTheStepDoesntCount() {
         let tour = Self.atChapterThree(Self.scored(1, [.star]))

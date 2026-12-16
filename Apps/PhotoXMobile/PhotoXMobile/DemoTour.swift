@@ -35,6 +35,8 @@ final class DemoTour {
         /// The viewer's photo's score, and the stars a tap on ★ sets.
         var score: Score?
         var tapStars = 3
+        /// The color a tap on the label dot sets.
+        var tapLabel = ColorLabel.green
         /// "Reject N other frames" is under way (frame by frame).
         var rejectingRest = false
         /// Photos the grid shows (Export needs one).
@@ -252,7 +254,12 @@ final class DemoTour {
                  undo: { now in now.score?.isRejected == true ? another("This one is rejected already") : nil }),
             Step(id: "3.4", hint: "Hold the dot for a color", why: "A tap sets the color it shows; the list has them all.",
                  key: "⇧1–5", gesture: .hold, target: .labelButton, place: .viewer,
-                 done: { start, now in now.scored.since(start.scored) { $0 == .label } }),
+                 done: { start, now in now.scored.since(start.scored) { $0 == .label } },
+                 undo: { now in
+                     guard now.score?.label == now.tapLabel else { return nil }
+                     return Hint(text: "This one is \(now.tapLabel.rawValue.capitalized) already", why: "Hold the dot and pick another color.",
+                                 key: "⇧1–5", gesture: .hold, target: .labelButton, detour: true)
+                 }),
         ], intro: "Stars, rejects and color labels."),
         Chapter(title: "Bursts", steps: [
             Step(id: "4.1", hint: "Drag the filmstrip to a burst", why: "Blue bars mark bursts, like the bird taking off.",
@@ -294,10 +301,21 @@ final class DemoTour {
                  done: { start, now in now.photo != nil && now.photo != start.photo }),
             Step(id: "6.2", hint: "Press 1–5 to rate", why: "0 clears; ⇧1–5 sets a color.",
                  key: "1–5", gesture: .key, target: .photo, place: .viewer,
-                 done: { start, now in now.scored.since(start.scored) { isRating($0) } }),
+                 done: { start, now in now.scored.since(start.scored) { isRating($0) } },
+                 undo: { now in
+                     guard let stars = now.score?.rating.stars, stars > 0 else { return nil }
+                     return Hint(text: "This one has \(stars)★ already", why: "Press another number.", key: "1–5",
+                                 gesture: .key, target: .photo, detour: true)
+                 }),
             Step(id: "6.3", hint: "Press R to reject", why: "G rejects the rest of a burst.",
                  key: "R", gesture: .key, target: .photo, place: .viewer,
-                 done: { start, now in now.scored.since(start.scored) { $0 == .reject } }),
+                 done: { start, now in now.scored.since(start.scored) { $0 == .reject } },
+                 undo: { now in
+                     now.score?.isRejected == true
+                         ? Hint(text: "This one is rejected already", why: "Press → for another photo.", key: "→",
+                                gesture: .key, target: .photo, detour: true)
+                         : nil
+                 }),
             Step(id: "6.4", hint: "Press I for details", why: "A shows the autofocus points; Space zooms to 100%.",
                  key: "I", gesture: .key, target: .photo, place: .viewer,
                  done: { start, now in !start.detailsOpen && now.detailsOpen },

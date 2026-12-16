@@ -450,6 +450,7 @@ final class WindowModel {
                           filterBarOpen: filterBarOpen, fiveStars: filter.kinds.contains(.stars(5)),
                           exportOpen: export != nil, scored: tourScored,
                           score: viewer.map { currentScore($0.current.id) }, tapStars: settings.defaultRating.stars,
+                          tapLabel: settings.defaultLabel,
                           rejectingRest: rejectingRest, shown: shownPositions?.count ?? 0)
     }
 
