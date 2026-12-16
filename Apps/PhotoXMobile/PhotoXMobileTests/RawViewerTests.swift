@@ -1,6 +1,7 @@
 import Foundation
 import PhotoXFiles
 import PhotoXIndexing
+import PhotoXModel
 import Testing
 @testable import PhotoXMobile
 
@@ -92,5 +93,46 @@ struct RawViewerTests {
         model.zoomChanged(to: 1.0, autoRAW: true, perPoint: false)
         #expect(model.variant == .raw, "a real crossing afterwards still switches")
         try await settle(model)
+    }
+
+    /// A HIF smaller than its RAW (shot at M or S size): 100% is the
+    /// shown image's pixels, the RAW's once it shows. The jump in the
+    /// number when the image changes never fires the switch to RAW again,
+    /// and nothing switches back.
+    @Test(.enabled(if: hasSample, "needs the local sample/ shoot"))
+    func hundredPercentIsTheShownImages() async throws {
+        var photos = try await Indexer.index(Self.sample, using: LocalFileSystem()).photos
+        let i = try #require(photos.firstIndex { $0.photo.stem == "DSC04176" })
+        // As if its HIF were S size; the RAW stays 8640 wide.
+        photos[i].metadata?.pixelSize = PixelSize(width: 4320, height: 2880)
+        let model = ViewerModel(folder: Self.sample, photos: photos, startAt: photos[i].id, fs: LocalFileSystem(), screenPixels: 800)
+        try await settle(model)
+        #expect(model.photoWidth == 4320, "the HIF shows")
+
+        // Up to 100% of the HIF: the RAW comes in.
+        model.zoomChanged(to: 0.2, autoRAW: true)
+        model.zoomChanged(to: 1.0, autoRAW: true)
+        #expect(model.variant == .raw)
+        try await settle(model)
+        #expect(model.showsRAW, "\(model.rawProblem ?? "")")
+        #expect(model.photoWidth == 8640, "100% is the RAW's pixels while it shows")
+        // The same zoom measured by the RAW is 50%, then out to fit: still RAW.
+        model.zoomChanged(to: 0.5, autoRAW: true)
+        model.zoomChanged(to: 0.1, autoRAW: true)
+        #expect(model.variant == .raw && model.showsRAW, "never back on its own")
+
+        // Back to the HIF by hand, zoomed in: the number jumps from 50% to
+        // 100% with no gesture. A new start, not a crossing.
+        model.zoomChanged(to: 0.5, autoRAW: true)
+        model.toggleRAW()
+        #expect(!model.showsRAW && model.photoWidth == 4320)
+        model.zoomChanged(to: 1.0, autoRAW: true)
+        #expect(model.variant == .standard, "no second switch to RAW")
+        // A real crossing afterwards still switches.
+        model.zoomChanged(to: 0.9, autoRAW: true)
+        model.zoomChanged(to: 1.1, autoRAW: true)
+        #expect(model.variant == .raw)
+        try await settle(model)
+        model.close()
     }
 }

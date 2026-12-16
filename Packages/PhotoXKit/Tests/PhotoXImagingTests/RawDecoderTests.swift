@@ -24,6 +24,19 @@ struct RawDecoderTests {
         if stem == "DSC08866" { #expect(image.height > image.width) } else { #expect(image.width > image.height) }
     }
 
+    /// A screen-size decode tells the full size, upright: what a full-size
+    /// decode makes (100% while the RAW shows is measured by it).
+    @Test(.enabled(if: hasSample, "needs the local sample/ shoot"), arguments: ["DSC04176", "DSC08866"])
+    func aSmallDecodeTellsTheFullSize(stem: String) throws {
+        let url = Self.sample.appending(path: "\(stem).ARW")
+        let data = try LocalFileSystem().read(url, offset: 0, length: 512 << 20)
+        let small = try RawDecoder.decodeSized(data, maxPixelSize: 800)
+        let full = try RawDecoder.decodeSized(data)
+        #expect(max(small.image.width, small.image.height) <= 800)
+        #expect(small.fullSize == CGSize(width: full.image.width, height: full.image.height), "\(stem): \(small.fullSize)")
+        #expect(full.fullSize == small.fullSize)
+    }
+
     /// A lone ARW shows its largest embedded JPEG, which has no orientation
     /// of its own: a portrait frame must still come out upright, the same
     /// shape as its RAW decode (the viewer swaps one for the other in place).

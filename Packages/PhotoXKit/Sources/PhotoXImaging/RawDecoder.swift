@@ -16,6 +16,13 @@ public enum RawDecoder {
     /// `createCGImage` defers the work to the first draw, which would run
     /// it on the main thread.
     public static func decode(_ data: Data, kind: Kind = .arw, maxPixelSize: Int? = nil) throws(ImageDecoder.Failure) -> CGImage {
+        try decodeSized(data, kind: kind, maxPixelSize: maxPixelSize).image
+    }
+
+    /// `decode`, and the size a full-size decode makes, upright: what 100%
+    /// is measured by while the RAW shows (its HIF/JPG may be smaller).
+    public static func decodeSized(_ data: Data, kind: Kind = .arw,
+                                   maxPixelSize: Int? = nil) throws(ImageDecoder.Failure) -> (image: CGImage, fullSize: CGSize) {
         guard let filter = CIRAWFilter(imageData: data, identifierHint: kind.typeIdentifier) else {
             throw ImageDecoder.Failure(reason: "this RAW file can’t be decoded on this device (camera not supported?)")
         }
@@ -37,7 +44,9 @@ public enum RawDecoder {
         }
         context.render(output, toBitmap: pixels, rowBytes: width * 4, bounds: extent, format: .RGBA8, colorSpace: space)
         guard let image = bitmap.makeImage() else { throw ImageDecoder.Failure(reason: "the RAW decode failed") }
-        return image
+        // The native size is the sensor's way round: turned as the output is.
+        let turned = (extent.width > extent.height) != (native.width > native.height)
+        return (image, turned ? CGSize(width: native.height, height: native.width) : native)
     }
 
     /// The RAW format, which Core Image has to be told: a DNG given the

@@ -22,6 +22,12 @@ public enum ImageLoader {
         try RawDecoder.decode(readRAW(photo, in: folder, using: fs), kind: rawKind(photo), maxPixelSize: maxPixelSize)
     }
 
+    /// `loadRAW`, and the RAW's full size, upright (see `RawDecoder.decodeSized`).
+    public static func loadRAWSized(_ photo: Photo, in folder: URL, using fs: some FileSystem,
+                                    maxPixelSize: Int?) throws -> (image: CGImage, fullSize: CGSize) {
+        try RawDecoder.decodeSized(readRAW(photo, in: folder, using: fs), kind: rawKind(photo), maxPixelSize: maxPixelSize)
+    }
+
     /// Whether `photo` has a RAW this device decodes: any DNG (it describes
     /// itself), an ARW only from a body Core Image knows (`cameraModel`,
     /// the photo's EXIF model).

@@ -68,6 +68,11 @@ final class ViewerModel {
     /// and the "100% is" mode it was measured in.
     private var lastZoom: Double?
     private var lastZoomPerPoint = false
+    /// The width 100% was measured by in that report (`photoWidth`).
+    private var lastZoomWidth: CGFloat = 0
+    /// The RAW's full width, upright, from its decode (`photoWidth` while
+    /// it shows).
+    private var rawWidth: (photoID: String, width: CGFloat)?
     /// Set when the viewer closes: nothing more is loaded.
     private var closed = false
     /// iOS's low-memory warning, observed while the viewer is open.
@@ -152,8 +157,11 @@ final class ViewerModel {
     /// RAW asked for, not on screen yet.
     var rawLoading: Bool { variant == .raw && !showsRAW }
 
-    /// The photo's full width in pixels, upright (0 when unknown).
+    /// The full width in pixels, upright, of the image shown (0 when
+    /// unknown): the RAW's while it shows (its HIF/JPG may be smaller, shot
+    /// at M or S size), else the photo's.
     var photoWidth: CGFloat {
+        if let shown, shown.raw, let rawWidth, rawWidth.photoID == shown.photoID { return rawWidth.width }
         guard let size = current.metadata?.pixelSize else { return 0 }
         switch current.metadata?.displayOrientation ?? .up {
         case .left, .right, .leftMirrored, .rightMirrored: return CGFloat(size.height)
@@ -302,16 +310,19 @@ final class ViewerModel {
     }
 
     /// The zoom changed (the image view reports it). `perPoint`: the "100%
-    /// is" mode it's measured in; a report after that mode changed is a new
-    /// start, never a crossing (the number jumps with no zoom gesture).
+    /// is" mode it's measured in; a report after that mode changed, or
+    /// measured by another width (the RAW came in, or back to the HIF/JPG),
+    /// is a new start, never a crossing (the number jumps with no zoom
+    /// gesture).
     func zoomChanged(to now: Double, autoRAW: Bool, perPoint: Bool = false) {
         // 0: no image yet (a new photo); its first real report is a start.
         guard now > 0 else {
             lastZoom = nil
             return
         }
-        defer { lastZoom = now; lastZoomPerPoint = perPoint }
-        guard let previous = lastZoom, perPoint == lastZoomPerPoint,
+        let width = photoWidth
+        defer { lastZoom = now; lastZoomPerPoint = perPoint; lastZoomWidth = width }
+        guard let previous = lastZoom, perPoint == lastZoomPerPoint, width == lastZoomWidth,
               Self.switchesToRAW(previous: previous, now: now, showingStandard: variant == .standard && rawProblem == nil,
                                  setting: autoRAW, hasRAW: hasRAW) else { return }
         variant = .raw
@@ -411,26 +422,35 @@ final class ViewerModel {
         Task.detached(priority: .userInitiated) { [weak self] in
             // Off Swift's pool: a read stuck on a dropped share holds a
             // Dispatch thread, not one the sidecar write queue needs.
-            let result: Result<CGImage, any Error> = await BlockingIO.run {
+            let result: Result<Decoded, any Error> = await BlockingIO.run {
                 Result {
                     if key.raw {
-                        return try ImageLoader.loadRAW(photo.photo, in: folder, using: fs, maxPixelSize: maxSize)
+                        let raw = try ImageLoader.loadRAWSized(photo.photo, in: folder, using: fs, maxPixelSize: maxSize)
+                        return Decoded(image: raw.image, rawWidth: raw.fullSize.width)
                     }
                     // A lone ARW shows its largest embedded JPEG.
-                    return try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs,
-                                                orientation: photo.metadata?.displayOrientation ?? .up, in: folder,
-                                                using: fs, maxPixelSize: maxSize)
+                    return Decoded(image: try ImageLoader.load(photo.photo, embeddedJPEGs: photo.embeddedJPEGs,
+                                                               orientation: photo.metadata?.displayOrientation ?? .up, in: folder,
+                                                               using: fs, maxPixelSize: maxSize))
                 }
             }
             await MainActor.run { self?.finish(key, result, name: file.name) }
         }
     }
 
-    private func finish(_ key: Key, _ result: Result<CGImage, any Error>, name: String) {
+    /// A decoded image, and for a RAW its full width, upright.
+    private struct Decoded {
+        var image: CGImage
+        var rawWidth: CGFloat?
+    }
+
+    private func finish(_ key: Key, _ result: Result<Decoded, any Error>, name: String) {
         loading.remove(key)
         let isCurrent = current.id == key.photoID
         switch result {
-        case .success(let loaded):
+        case .success(let decoded):
+            let loaded = decoded.image
+            if isCurrent, let width = decoded.rawWidth { rawWidth = (key.photoID, width) }
             // Kept only while still wanted (a held arrow may be far past it).
             if wanted.contains(key) || (isCurrent && key == Key(photoID: key.photoID, fullSize: false)) {
                 cache.insert(loaded, for: key)
@@ -1108,8 +1128,10 @@ struct ZoomableImage: UIViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.set(image, in: scroll)
         context.coordinator.drawOverlay(scale: scroll.zoomScale)
-        if context.coordinator.perPoint != perPoint {
+        if context.coordinator.perPoint != perPoint || context.coordinator.photoWidth != photoWidth {
+            // 100% moved (its mode, or the RAW came in): new limits, the zoom reported again.
             context.coordinator.perPoint = perPoint
+            context.coordinator.photoWidth = photoWidth
             context.coordinator.layout(scroll, resetZoom: false)
         }
         if context.coordinator.zoomToggles != zoomToggles {
@@ -1194,8 +1216,9 @@ struct ZoomableImage: UIViewRepresentable {
 
         /// The parent's `zoomToggles` already acted on.
         var zoomToggles: Int
-        /// The 100% mode the zoom limits were set for.
+        /// The 100% mode and photo width the zoom limits were set for.
         var perPoint: Bool
+        var photoWidth: CGFloat
         /// The ⌘-scroll's translation already applied.
         private var scrollZoomApplied: CGFloat = 0
 
@@ -1203,6 +1226,7 @@ struct ZoomableImage: UIViewRepresentable {
             self.parent = parent
             zoomToggles = parent.zoomToggles
             perPoint = parent.perPoint
+            photoWidth = parent.photoWidth
         }
 
         /// Photo pixels across the image view's (unzoomed) width.
