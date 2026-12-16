@@ -83,10 +83,15 @@ struct PhotoKitLibrary: PhotosLibrary, PhotosAlbums {
         return [.accessRestricted, .accessUserDenied, .changeNotSupported, .requestNotSupportedForAsset].contains(error.code)
     }
 
-    /// The album was gone before the change, or the change failed as a
-    /// whole. Only "no asset" after a change that went through is unclear.
+    /// Only what can't have reached Photos: the album was gone before the
+    /// change, or Photos refused the change itself (no access, not
+    /// supported, a bad photo, no space). Anything else (a dropped
+    /// connection, an interrupted or unclear change) may have added it.
     func addedNothing(_ error: any Error) -> Bool {
-        !(error is NotCreated)
+        if error is AlbumGone { return true }
+        guard let error = error as? PHPhotosError else { return false }
+        return [.accessRestricted, .accessUserDenied, .changeNotSupported, .requestNotSupportedForAsset,
+                .invalidResource, .notEnoughSpace].contains(error.code)
     }
 
     /// `.HIF` is HEIF; the data carries no file extension to go by.
