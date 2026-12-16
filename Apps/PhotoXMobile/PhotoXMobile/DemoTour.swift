@@ -216,7 +216,10 @@ final class DemoTour {
                  restartsAt: { now in
                      guard let zoom = now.zoomPercent, zoom > 0 else { return nil }
                      return zoom < 100
-                 }),
+                 },
+                 // At fit and 100% or more (a big external display): a
+                 // double-tap can't zoom further, the photo is there already.
+                 doneIfThere: { now in !now.zoomedIn && (now.zoomPercent ?? 0) >= 100 }),
         ], intro: "Open a photo, navigate, zoom in."),
         Chapter(title: "Details and focus", steps: [
             Step(id: "2.1", hint: "Swipe up for details", why: "The camera’s settings, and both files when there’s a RAW too.",

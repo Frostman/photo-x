@@ -344,30 +344,48 @@ struct DemoTourTests {
     @Test func aStepAlreadyTrueWhenItBeginsDoesntSkipItself() {
         let tour = Self.started()
         tour.observe(Self.grid)
-        tour.observe(Self.viewer(0, zoom: 100))
-        tour.observe(Self.viewer(1, zoom: 100))
+        tour.observe(Self.viewer(0, zoom: 100, zoomedIn: true))
+        tour.observe(Self.viewer(1, zoom: 100, zoomedIn: true))
         #expect(tour.stateID == "1.3", "already at 100%")
-        tour.observe(Self.viewer(1, zoom: 100))
+        tour.observe(Self.viewer(1, zoom: 100, zoomedIn: true))
         #expect(tour.stateID == "1.3")
         tour.observe(Self.viewer(1, zoom: 37))
         #expect(tour.stateID == "1.3", "back to fit isn't the step")
         // Zoomed out, the step starts afresh: zooming in again finishes it.
-        tour.observe(Self.viewer(1, zoom: 100))
+        tour.observe(Self.viewer(1, zoom: 100, zoomedIn: true))
         #expect(tour.stateID == "done:1")
     }
 
     /// A photo still loading reports no zoom: that's no start, so its
-    /// first fit (here at 120%, a huge screen) doesn't finish the step.
+    /// first fit doesn't finish the step.
     @Test func aPhotoStillLoadingIsNoStart() {
         let tour = Self.started()
         tour.observe(Self.grid)
         tour.observe(Self.viewer(0, zoom: 0))
         tour.observe(Self.viewer(1, zoom: 0))
         #expect(tour.stateID == "1.3")
-        tour.observe(Self.viewer(1, zoom: 120))
+        tour.observe(Self.viewer(1, zoom: 37))
         #expect(tour.stateID == "1.3")
-        tour.observe(Self.viewer(1, zoom: 60))
-        tour.observe(Self.viewer(1, zoom: 100))
+        tour.observe(Self.viewer(1, zoom: 100, zoomedIn: true))
         #expect(tour.stateID == "done:1")
+    }
+
+    /// A screen that shows the photo at 100% or more at fit (a big external
+    /// display): a double-tap can't zoom further, so 1.3 is done there.
+    /// Zoomed in past 100% on a smaller screen it still isn't.
+    @Test func aScreenAt100PercentOrMoreAtFitFinishesTheZoomStep() {
+        let tour = Self.started()
+        tour.observe(Self.grid)
+        tour.observe(Self.viewer(0, zoom: 0))
+        tour.observe(Self.viewer(1, zoom: 0))
+        #expect(tour.stateID == "1.3", "still loading: no start")
+        tour.observe(Self.viewer(1, zoom: 120))
+        #expect(tour.stateID == "done:1")
+
+        let small = Self.started()
+        small.observe(Self.grid)
+        small.observe(Self.viewer(0))
+        small.observe(Self.viewer(1, zoom: 150, zoomedIn: true))
+        #expect(small.stateID == "1.3", "zoomed in before the step: zoom out first")
     }
 }
