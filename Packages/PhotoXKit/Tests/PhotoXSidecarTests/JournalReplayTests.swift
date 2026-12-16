@@ -421,37 +421,81 @@ struct JournalReplayTests {
         #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Blue"))
     }
 
-    /// With the card out, Discard still settles the photo; once the card is
-    /// back, a change over what landed is written, not a conflict. If the
-    /// folder is opened again first, its fresh read is what the photo shows.
+    /// With the card out, Discard can't check what the sidecar holds: the
+    /// photo waits, shown as failed (not settled over the old value), and
+    /// Retry checks it once the card is back. A change over what landed is
+    /// then written, not a conflict. Reopening the folder keeps it waiting.
     @Test(arguments: [false, true])
-    func discardingWithTheCardOutStillSettles(reopened: Bool) async throws {
+    func discardingWithTheCardOutWaitsToCheckTheSidecar(reopened: Bool) async throws {
         let fs = W.card()
         fs.failNext(.sync, code: EIO)
         let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let shown = Mutex<SidecarFields?>(nil)
+        let watcher = Task {
+            for await e in q.events where e.location == W.location() {
+                shown.withLock { $0 = e.pending.applied(to: e.baseline) }
+            }
+        }
+        defer { watcher.cancel() }
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await q.idle()
         fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
         #expect(await q.resolve(W.location(), .discardChange))
         await q.idle()
-        #expect(await q.statuses.isEmpty, "settled")
-        #expect(await q.unconfirmed.isEmpty)
+        guard case .failed(.wrongVolume, _)? = await q.statuses[W.location()] else {
+            Issue.record("expected to wait for the card"); return
+        }
+        #expect(await q.unconfirmed.isEmpty, "the change itself is discarded")
         fs.setVolume(W.volume, for: W.folder.path)
-        let landed = SidecarFields(rating: "5", label: "Green")
         if reopened {
             await q.forgetSettled(in: W.folder, on: W.volume)
-            let gate = fs.hold(.rename)
-            try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: landed)
-            await gate.reached()
-            #expect(await q.statuses[W.location()] == .pending(intended: SidecarFields(rating: "5", label: "Blue")),
-                    "shown over the fresh read")
-            gate.release()
-        } else {
-            try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: Self.green4)
+            guard case .failed? = await q.statuses[W.location()] else { Issue.record("still waiting after a reopen"); return }
         }
+        await q.retryWaiting()
+        await q.idle()
+        #expect(await q.statuses.isEmpty, "checked: settled")
+        let landed = SidecarFields(rating: "5", label: "Green")
+        for _ in 0 ..< 200 where shown.withLock({ $0 }) != landed { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(shown.withLock { $0 } == landed, "shows what's on disk")
+        try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: landed)
         await q.idle()
         #expect(await q.statuses.isEmpty, "no false conflict")
         #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Blue"))
+    }
+
+    enum Landing { case landed, notLanded, changedElsewhere }
+
+    /// A newer change made after Discard, while the worker is about to read
+    /// the sidecar: written over our own write if it landed, over the old
+    /// value if not; a third value is a conflict, nothing written.
+    @Test(arguments: [Landing.landed, .notLanded, .changedElsewhere])
+    func aChangeDuringDiscardsReadIsWrittenOverWhatsThere(_ landing: Landing) async throws {
+        let fs = W.card()
+        if landing == .notLanded { fs.failNext(.rename, code: EIO) } else { fs.failNext(.sync, code: EIO) }
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        guard case .failed? = await q.statuses[W.location()] else { Issue.record("expected a failure"); return }
+        let other = Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">1<").utf8)
+        if landing == .changedElsewhere { fs.add(W.folder.appending(path: "DSC00001.xmp").path, data: other) }
+        let gate = fs.hold(.read)
+        #expect(await q.resolve(W.location(), .discardChange))
+        await gate.reached()
+        try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: Self.green4)
+        gate.release()
+        await q.idle()
+        switch landing {
+        case .landed:
+            #expect(await q.statuses.isEmpty)
+            #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Blue"))
+        case .notLanded:
+            #expect(await q.statuses.isEmpty)
+            #expect(try W.fields(fs) == SidecarFields(rating: "4", label: "Blue"))
+        case .changedElsewhere:
+            #expect(await q.statuses[W.location()] == .changedElsewhere(onDisk: SidecarFields(rating: "1", label: "Green"),
+                                                                        intended: SidecarFields(rating: "4", label: "Blue")))
+            #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == other, "nothing written")
+        }
     }
 }
 

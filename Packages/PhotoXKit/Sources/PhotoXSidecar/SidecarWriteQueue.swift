@@ -82,7 +82,8 @@ public actor SidecarWriteQueue {
         case writeMine(onDisk: SidecarFields)
         /// Forget the pending changes; the photo keeps what the queue knows
         /// to be on disk. After a write that may have landed, the worker
-        /// first reads what the sidecar holds and the photo keeps that.
+        /// first reads what the sidecar holds and the photo keeps that; if
+        /// it can't be read, the photo waits (failed) for `retryWaiting()`.
         case discardChange
         /// Leftover: remove the temp file, then write the pending changes.
         case discardLeftover
@@ -486,14 +487,26 @@ public actor SidecarWriteQueue {
                 Result { try SidecarWriter.fields(at: location, using: fs) }
             }
             state = photos[location]!
-            // With nothing pending the photo shows what's there. A newer
-            // change takes only our own write (or no change) as its base:
-            // anything else is the writer's conflict to report. Unread, the
-            // write may still have landed: `mayHaveLanded` stays.
-            if case .success(let onDisk) = read,
-               state.pending.isEmpty || onDisk == state.mayHaveLanded || onDisk == state.baseline {
-                state.baseline = onDisk
-                state.mayHaveLanded = nil
+            switch read {
+            case .success(let onDisk):
+                // With nothing pending the photo shows what's there. A newer
+                // change takes only our own write (or no change) as its base:
+                // anything else is the writer's conflict to report.
+                if state.pending.isEmpty || onDisk == state.mayHaveLanded || onDisk == state.baseline {
+                    state.baseline = onDisk
+                    state.mayHaveLanded = nil
+                }
+            case .failure(let error):
+                // Unread (card out): the photo can't show what's there, so it
+                // waits, shown as failed, and `retryWaiting()` reads again. Any
+                // newer change waits with it.
+                state.leftoverAction = .discardChange
+                state.inFlight = false
+                state.blocked = .failed(error as? SidecarWriteError
+                    ?? .io(FileSystemError(.read, name: location.sidecarName, code: EIO)))
+                photos[location] = state
+                emit(location)
+                return
             }
             if state.pending.isEmpty {
                 state.inFlight = false

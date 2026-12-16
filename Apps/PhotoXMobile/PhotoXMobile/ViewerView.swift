@@ -1652,6 +1652,11 @@ struct UnsavedList: View {
                 Text("Keep it connected. Other scores wait until it answers.").font(.caption).foregroundStyle(.secondary)
             case .written:
                 EmptyView()
+            case .failed(let error, _) where shoot.pending[id]?.isEmpty ?? true:
+                // Discarded after a save that may have landed: what's on disk is unknown.
+                Label("\(name): change discarded, but its sidecar couldn’t be checked", systemImage: "exclamationmark.triangle")
+                Text(error.description).font(.caption).foregroundStyle(.secondary)
+                Text("Retry all checks it again: it may hold the discarded change.").font(.caption).foregroundStyle(.secondary)
             case .failed(let error, let intended):
                 Label("\(name): \(Tile.accessibilityText(score: intended.score)) not saved", systemImage: "exclamationmark.triangle")
                 Text(error.description).font(.caption).foregroundStyle(.secondary)
