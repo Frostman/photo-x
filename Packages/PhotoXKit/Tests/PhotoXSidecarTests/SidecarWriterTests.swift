@@ -67,15 +67,32 @@ struct SidecarWriterTests {
                                         at: Self.location(), using: fs, now: Self.now, mainFile: other)
             }
             #expect(fs.counts.writeSteps == ["stat \(other.name)"], "only looked")
-            #expect(SidecarWriteError.notTheSamePhoto.description
-                     == "not written: this photo’s file changed since the folder was opened, or couldn’t be read")
             #expect(fs.contents(Self.folder.appending(path: "DSC00001.xmp").path) == Self.oldSidecar)
         }
+        #expect(SidecarWriteError.notTheSamePhoto.description
+                 == "not written: this photo’s file changed since the folder was opened, or couldn’t be read")
         let fs = Self.card()
         let r = try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"),
                                         at: Self.location(), using: fs, now: Self.now, mainFile: arw)
         #expect(r == .written(SidecarFields(rating: "5", label: "Green"), sync: .full))
         #expect(fs.counts.writeSteps.first == "stat DSC00001.ARW")
+    }
+
+    /// The time tolerance's edge: 2 s apart is the same file, a nanosecond
+    /// more isn't.
+    @Test(arguments: [(Int64(2_000_000_000), true), (Int64(2_000_000_001), false)])
+    func theTimeToleranceEndsAtTwoSeconds(apart: Int64, writes: Bool) throws {
+        let fs = Self.card()
+        let mainFile = FileFingerprint(name: "DSC00001.ARW", size: 100, modificationTimeNanos: 1_700_000_000_000_000_000 + apart)
+        let write = {
+            try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"),
+                                    at: Self.location(), using: fs, now: Self.now, mainFile: mainFile)
+        }
+        if writes {
+            #expect(try write() == .written(SidecarFields(rating: "5", label: "Green"), sync: .full))
+        } else {
+            #expect(throws: SidecarWriteError.notTheSamePhoto) { try write() }
+        }
     }
 
     /// A share or provider that reports the time a second off is still the

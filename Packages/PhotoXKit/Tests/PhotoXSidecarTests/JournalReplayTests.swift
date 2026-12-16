@@ -409,6 +409,33 @@ struct JournalReplayTests {
         #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
     }
 
+    /// Opening the folder again leaves a conflict or a leftover waiting for
+    /// the user; only failures are retried.
+    @Test(arguments: [false, true])
+    func aConflictOrLeftoverStaysAcrossAReopen(leftover: Bool) async throws {
+        let fs = W.card()
+        if leftover {
+            fs.add(W.folder.appending(path: ".DSC00001.xmp.photox-next").path,
+                   data: Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">3<").utf8))
+        }
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: try journalURL()), retryDelays: [])
+        // A conflict: the app showed 2★, the sidecar holds 4★ Green.
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: leftover ? Self.green4 : SidecarFields(rating: "2"),
+                            photo: Self.photo, mainFile: .file(Self.arw))
+        await q.idle()
+        let before = try #require(await q.statuses[W.location()])
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, Self.green4)],
+                              mainFiles: ["DSC00001.xmp": Self.arw])
+        await q.idle()
+        #expect(await q.statuses[W.location()] == before, "still waiting for the user")
+        if leftover {
+            guard case .leftover = before else { Issue.record("expected a leftover"); return }
+        } else {
+            guard case .changedElsewhere = before else { Issue.record("expected a conflict"); return }
+        }
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
+    }
+
     /// A failure other than the folder being gone (an I/O error as the card
     /// went), the frame reshot, Retry all: nothing written.
     @Test func anIOErrorThenAReshootIsNotWritten() async throws {

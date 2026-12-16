@@ -25,8 +25,9 @@ public protocol SidecarQueueHost: Sendable {
 ///   from its own results), passed to `SidecarWriter` as `expected`.
 /// - **blocked:** a conflict (the sidecar changed elsewhere), a leftover
 ///   temp file, or a failure. Nothing is written for that photo until the
-///   user decides (`resolve`), or, for a failure, `retryWaiting()`. New
-///   changes still merge into `pending` meanwhile.
+///   user decides (`resolve`), or, for a failure, `retryWaiting()` or the
+///   folder being opened again (`replayJournal`). New changes still merge
+///   into `pending` meanwhile.
 ///
 /// With a journal, every change is saved there before it's queued (and the
 /// change is refused if that fails); confirmed fields leave it. A change is
@@ -40,8 +41,10 @@ public actor SidecarWriteQueue {
     public enum Status: Sendable, Equatable {
         case pending(intended: SidecarFields)
         case written(SidecarFields)
-        /// Retries used up, a permanent error, or the folder gone or on
-        /// another card. `retryWaiting()` tries again.
+        /// Retries used up, a permanent error, the folder gone or on another
+        /// card, or the photo's file changed (`notTheSamePhoto`). Opening the
+        /// folder again tries again; so does `retryWaiting()`, except after
+        /// `notTheSamePhoto`.
         case failed(SidecarWriteError, intended: SidecarFields)
         /// The sidecar changed outside PhotoX; nothing written.
         case changedElsewhere(onDisk: SidecarFields, intended: SidecarFields)
@@ -105,8 +108,9 @@ public actor SidecarWriteQueue {
     public enum MainFile: Sendable, Equatable {
         /// Not checked (callers that don't identify photos: tools, tests).
         case unchecked
-        /// Written only while the file is still there with this size and
-        /// modification time.
+        /// Written only while the file is still there with this size and,
+        /// give or take `FileFingerprint.timeTolerance`, this modification
+        /// time.
         case file(FileFingerprint)
         /// Its size couldn't be read: never written until opening the
         /// folder again finds it (fails closed).
