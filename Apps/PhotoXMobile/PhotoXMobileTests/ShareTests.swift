@@ -5,7 +5,7 @@ import Testing
 @testable import PhotoXMobile
 
 /// Sharing hands out copies in the app's own temporary folder; the
-/// originals are only read. Serialized: every share clears the share folder.
+/// originals are only read. Serialized: the tests look at the whole share folder.
 @Suite(.serialized)
 struct ShareTests {
     /// A scratch folder standing in for a card, with `files` (name → bytes).
@@ -89,17 +89,36 @@ struct ShareTests {
         let dir = try folder(["DSC4.HIF": data])
         defer { try? FileManager.default.removeItem(at: dir) }
         let copies = try ShareCopies.make([try file("DSC4.HIF", in: dir)], in: dir, using: LocalFileSystem(), chunk: 1000)
+        defer { ShareCopies.remove(copies) }
         #expect(try Data(contentsOf: copies[0]) == data)
     }
 
-    @Test func aNewShareReplacesTheLastOnesCopies() throws {
-        let dir = try folder(["DSC5.HIF": bytes(10, seed: 1), "DSC6.HIF": bytes(10, seed: 2)])
+    /// Another window's share whose sheet is still open keeps its copies;
+    /// a finished share's go with the next share, or at once if its sheet
+    /// closed with nothing done.
+    @Test func aNewShareLeavesAnotherSharesCopiesInUse() throws {
+        let dir = try folder(["DSC5.HIF": bytes(10, seed: 1), "DSC6.HIF": bytes(10, seed: 2), "DSC8.HIF": bytes(10, seed: 3)])
         defer { try? FileManager.default.removeItem(at: dir) }
+        let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
         let first = try ShareCopies.make([try file("DSC5.HIF", in: dir)], in: dir, using: LocalFileSystem())
         let second = try ShareCopies.make([try file("DSC6.HIF", in: dir)], in: dir, using: LocalFileSystem())
-        #expect(!FileManager.default.fileExists(atPath: first[0].path), "kept only until the next share")
-        #expect(FileManager.default.fileExists(atPath: second[0].path))
-        ShareCopies.removeAll()
+        #expect(exists(first[0]), "its sheet is still open")
+        #expect(exists(second[0]))
+
+        // Copied: kept after the sheet, until the next share.
+        ShareCopies.finished(first, used: true)
+        #expect(exists(first[0]))
+        // A late "nothing done" for the same sheet doesn't take them.
+        ShareCopies.finished(first, used: false)
+        #expect(exists(first[0]))
+        let third = try ShareCopies.make([try file("DSC8.HIF", in: dir)], in: dir, using: LocalFileSystem())
+        #expect(!exists(first[0]), "gone with the next share")
+        #expect(exists(second[0]) && exists(third[0]), "still in use")
+
+        // Closed with nothing done: gone at once.
+        ShareCopies.finished(second, used: false)
+        #expect(!exists(second[0].deletingLastPathComponent()))
+        ShareCopies.remove(third)
         #expect(shareFolderIsEmpty())
     }
 
