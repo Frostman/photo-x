@@ -480,7 +480,7 @@ final class ExportModel {
     /// `.replace`: the differing files the confirm alert showed go over
     /// the ones there; any other differing file is kept.
     func start(_ differing: Differing) {
-        guard !isRunning else { return }
+        guard !isRunning, !closed else { return }
         if blocked != nil, briefly {
             waiting = differing
             return
@@ -598,6 +598,7 @@ final class ExportModel {
     /// under way stops.
     func close() {
         guard !isRunning else { return }
+        closed = true
         generation += 1
         // A lookup under way stops, and its answer is dropped.
         lookups += 1
@@ -605,6 +606,10 @@ final class ExportModel {
         waiting = nil
         releaseTarget()
     }
+
+    /// The page closed: it never starts (its folder's access and claim
+    /// are given up).
+    private(set) var closed = false
 
     /// While exporting the screen stays on; leaving the app asks iOS for
     /// time to finish the file in hand. When that time is up the run stops,

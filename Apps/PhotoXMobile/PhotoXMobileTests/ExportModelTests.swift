@@ -179,6 +179,21 @@ struct ExportModelTests {
         }
     }
 
+    /// A closed page never starts: its folder's access and claim are given
+    /// up (an alert shown late can't start a copy).
+    @Test func aClosedPageNeverStarts() async throws {
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        #expect(model.blocked == nil)
+        model.close()
+        model.start(.keep)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(model.run == .idle && f.names().isEmpty)
+    }
+
     /// Scores that couldn't be saved after the alert opened: its choice
     /// doesn't start; the alert asks again, with its warning.
     @Test func aChoiceAfterNewUnsavedScoresAsksAgain() async throws {
