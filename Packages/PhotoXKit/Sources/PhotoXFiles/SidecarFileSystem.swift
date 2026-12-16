@@ -1,4 +1,5 @@
 import Foundation
+import PhotoXModel
 
 /// The volume a folder lives on: a card's or drive's volume UUID, or for a
 /// network share without one, its mount source. Taken when a shoot is
@@ -88,6 +89,12 @@ public protocol SidecarFolder: AnyObject {
     func remove(_ name: String) throws
     /// Flushes the folder itself, so a rename is on the device.
     func sync() throws -> SyncLevel
+    /// Size and modification time of `name` in this folder (any plain file
+    /// name: the photo's own image file too), nil when there's no such
+    /// file. Strictly read-only: one attribute lookup on the open folder,
+    /// nothing opened or changed. Before each write it tells whether the
+    /// photo is still the one the folder showed (CLAUDE.md invariant 5).
+    func fingerprint(of name: String) throws -> FileFingerprint?
 }
 
 /// The write side of the file system. Only the sidecar writer uses it.

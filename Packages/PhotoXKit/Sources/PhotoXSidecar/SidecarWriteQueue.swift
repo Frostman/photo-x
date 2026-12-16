@@ -1,5 +1,6 @@
 import Foundation
 import PhotoXFiles
+import PhotoXModel
 
 /// What the queue needs from the app: folder access and background time.
 public protocol SidecarQueueHost: Sendable {
@@ -99,6 +100,19 @@ public actor SidecarWriteQueue {
         case applyLeftover
     }
 
+    /// The photo's image file as the folder showed it, checked before each
+    /// write of its sidecar (`SidecarWriter.write(mainFile:)`).
+    public enum MainFile: Sendable, Equatable {
+        /// Not checked (callers that don't identify photos: tools, tests).
+        case unchecked
+        /// Written only while the file is still there with this size and
+        /// modification time.
+        case file(FileFingerprint)
+        /// Its size couldn't be read: never written until opening the
+        /// folder again finds it (fails closed).
+        case unknown
+    }
+
     private enum Blocked: Equatable {
         case failed(SidecarWriteError)
         case changedElsewhere(onDisk: SidecarFields)
@@ -119,10 +133,12 @@ public actor SidecarWriteQueue {
         /// What an attempt that failed after its rename may have put on
         /// disk: finding exactly that is our own write, not a conflict.
         var mayHaveLanded: SidecarFields?
-        /// Its last write found the folder gone or on another card: the photo
-        /// under the name may have changed meanwhile (reshot), so it isn't
-        /// retried until opening the folder again finds the same photo
-        /// (`replayJournal`).
+        /// Its image file as the folder showed it (memory only, never in the
+        /// journal).
+        var mainFile = MainFile.unchecked
+        /// Its last write found another photo under the name (or couldn't
+        /// check: `notTheSamePhoto`), so it isn't retried until opening the
+        /// folder again finds the same photo (`replayJournal`).
         var recheck = false
         /// A write ran longer than `slowAfter`; reported (`Status.slow`) until
         /// a write of this photo succeeds, it's blocked, or the user retries.
@@ -183,7 +199,7 @@ public actor SidecarWriteQueue {
     /// Also throws (`EEXIST`) when an unsaved change under this name is
     /// another photo's (`photo`), or may be.
     public func enqueue(_ intent: SidecarIntent, at location: SidecarLocation, shownOnDisk: SidecarFields,
-                        photo: PhotoCheck? = nil) throws(PendingScoresJournal.Failure) {
+                        photo: PhotoCheck? = nil, mainFile: MainFile = .unchecked) throws(PendingScoresJournal.Failure) {
         guard !intent.isEmpty else { return }
         var state = photos[location] ?? PhotoState(baseline: shownOnDisk, photo: photo)
         // Another photo under this name (e.g. reshot after a format) never
@@ -214,6 +230,7 @@ public actor SidecarWriteQueue {
             try journal.record(intent, at: location, photo: check, baseline: state.baseline, now: now())
         }
         state.photo = state.photo ?? photo
+        if state.mainFile == .unchecked { state.mainFile = mainFile }
         state.pending = state.pending.merged(with: intent)
         photos[location] = state
         if !order.contains(location) { order.append(location) }
@@ -295,9 +312,17 @@ public actor SidecarWriteQueue {
     /// rest are queued against the baseline they were made on, so the
     /// writer's checks decide (written, or a conflict for the user).
     /// Returns the records it couldn't queue (`ReplayLeftovers`).
+    /// `mainFiles`: each photo's image file as just indexed, by sidecar
+    /// name (missing: its size couldn't be read); nil when the caller
+    /// doesn't identify files (`MainFile.unchecked`).
     @discardableResult
     public func replayJournal(in folder: URL, on volume: VolumeIdentity,
-                              current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)]) -> ReplayLeftovers {
+                              current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)],
+                              mainFiles: [String: FileFingerprint]? = nil) -> ReplayLeftovers {
+        func mainFile(_ name: String) -> MainFile {
+            guard let mainFiles else { return .unchecked }
+            return mainFiles[name].map { .file($0) } ?? .unknown
+        }
         // Without a journal nothing could keep a change that's let go.
         guard let journal else { return ReplayLeftovers() }
         // Photos the queue holds here from earlier in the session (their
@@ -306,18 +331,23 @@ public actor SidecarWriteQueue {
             guard let photo = state.photo else { continue }
             let now = current[location.sidecarName]
             if let now, photo.sameAs(now.photo) == true {
-                guard state.recheck else { continue }
-                // Checked: written again (Retry all held it for this).
+                // The same photo: its file as just indexed is what writes check.
                 var checked = state
-                checked.recheck = false
-                if case .failed(.wrongVolume)? = checked.blocked {
+                if mainFiles != nil { checked.mainFile = mainFile(location.sidecarName) }
+                if checked.recheck {
+                    // Checked: written again (Retry all held it for this).
+                    checked.recheck = false
+                }
+                if case .failed(.notTheSamePhoto)? = checked.blocked {
                     checked.blocked = nil
                     checked.attempts = 0
                     checked.retryAt = nil
                     if !order.contains(location) { order.append(location) }
                 }
-                photos[location] = checked
-                emit(location)
+                if checked.mainFile != state.mainFile || checked.blocked != state.blocked || checked.recheck != state.recheck {
+                    photos[location] = checked
+                    emit(location)
+                }
                 continue
             }
             // Another photo, none, or can't tell: let it go. Its change stays
@@ -345,7 +375,9 @@ public actor SidecarWriteQueue {
             case .done:
                 try? journal.remove(record.location)
             case .write, .changedElsewhere:
-                photos[location] = PhotoState(baseline: record.baseline, photo: record.photo, pending: record.intent)
+                var taken = PhotoState(baseline: record.baseline, photo: record.photo, pending: record.intent)
+                taken.mainFile = mainFile(record.location.sidecarName)
+                photos[location] = taken
                 if !order.contains(location) { order.append(location) }
                 emit(location)
             case .differentPhoto:
@@ -443,8 +475,9 @@ public actor SidecarWriteQueue {
 
     /// Tries every failed photo again (call when the folder is back).
     /// Conflicts and leftovers stay until resolved, and so do writes that
-    /// found the folder gone (`recheck`): those wait for the folder to be
-    /// opened again.
+    /// found another photo under the name (`recheck`): those wait for the
+    /// folder to be opened again. Every write checks the photo is still the
+    /// one the folder showed, so a pulled and replaced card is safe.
     public func retryWaiting() {
         for (location, var state) in photos {
             guard case .failed? = state.blocked, !state.recheck else { continue }
@@ -677,8 +710,22 @@ public actor SidecarWriteQueue {
         var expected = baseline
         let landed = state.mayHaveLanded
         let time = now()
+        let file: FileFingerprint?
+        switch state.mainFile {
+        case .unchecked: file = nil
+        case .file(let f): file = f
+        case .unknown:
+            // Can't check it's still the same photo: never written (fails closed).
+            state.inFlight = false
+            state.blocked = .failed(.notTheSamePhoto)
+            state.recheck = true
+            state.slow = false
+            photos[location] = state
+            emit(location)
+            return
+        }
         var result: Result<SidecarWriteResult, any Error> = await BlockingIO.run(on: io) {
-            Result { try SidecarWriter.write(intent, expected: baseline, at: location, using: fs, now: time) }
+            Result { try SidecarWriter.write(intent, expected: baseline, at: location, using: fs, now: time, mainFile: file) }
         }
         // Our own earlier attempt landed after all: write again from there.
         var ownWriteLanded = false
@@ -687,7 +734,7 @@ public actor SidecarWriteQueue {
             ownWriteLanded = true
             let retryExpected = expected
             result = await BlockingIO.run(on: io) {
-                Result { try SidecarWriter.write(intent, expected: retryExpected, at: location, using: fs, now: time) }
+                Result { try SidecarWriter.write(intent, expected: retryExpected, at: location, using: fs, now: time, mainFile: file) }
             }
         }
         state = photos[location]!
@@ -725,9 +772,8 @@ public actor SidecarWriteQueue {
                 break
             }
             let writeError = error as? SidecarWriteError ?? .io(FileSystemError(.write, name: location.sidecarName, code: EIO))
-            // The folder gone (card out or swapped): another photo may have
-            // this name when it's back.
-            if writeError == .wrongVolume, state.photo != nil { state.recheck = true }
+            // Another photo under the name: only a reopen of the folder checks it again.
+            if writeError == .notTheSamePhoto { state.recheck = true }
             if writeError.isRetryable, state.attempts < retryDelays.count {
                 state.retryAt = clock.now + retryDelays[state.attempts]
                 state.attempts += 1

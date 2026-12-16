@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PhotoXModel
 
 extension LocalFileSystem: SidecarFileSystem {
     public func volumeIdentity(of folder: URL) throws(FileSystemError) -> VolumeIdentity? {
@@ -133,6 +134,22 @@ final class LocalSidecarFolder: SidecarFolder {
 
     func sync() throws(FileSystemError) -> SyncLevel {
         try Self.flush(fd, name: ".")
+    }
+
+    /// One `fstatat` on the folder's handle: reads attributes only. Follows
+    /// a link as indexing's `stat` does, so the two agree.
+    func fingerprint(of name: String) throws(FileSystemError) -> FileFingerprint? {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+            throw FileSystemError(.attributes, name: name, code: EINVAL)
+        }
+        var s = stat()
+        guard fstatat(fd, name, &s, 0) == 0 else {
+            let e = errno
+            if e == ENOENT { return nil }
+            throw FileSystemError(.attributes, name: name, code: e)
+        }
+        let nanos = Int64(s.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(s.st_mtimespec.tv_nsec)
+        return FileFingerprint(name: name, size: Int64(s.st_size), modificationTimeNanos: nanos)
     }
 
     private static func retrying(_ call: () -> Int32) -> Int32 {

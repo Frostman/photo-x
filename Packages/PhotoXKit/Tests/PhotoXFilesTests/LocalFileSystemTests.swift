@@ -40,6 +40,21 @@ struct LocalFileSystemTests {
         #expect(abs(fp.modificationTimeNanos - 1_764_000_000_250_000_000) < 1_000_000)
     }
 
+    /// The write side's look at the photo's own file: the same size and
+    /// time as indexing's lookup, nil when gone, nothing outside the folder.
+    @Test func anOpenFolderLooksUpAFileAsIndexingDoes() throws {
+        let dir = try makeFolder(["DSC00001.ARW": Data(count: 321)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let volume = try #require(try fs.volumeIdentity(of: dir))
+        let indexed = try fs.fingerprint(of: dir.appendingPathComponent("DSC00001.ARW"))
+        try fs.withFolder(dir, on: volume) { (folder: any SidecarFolder) throws -> Void in
+            #expect(try folder.fingerprint(of: "DSC00001.ARW") == indexed)
+            #expect(try folder.fingerprint(of: "DSC00002.ARW") == nil)
+            #expect(throws: FileSystemError.self) { try folder.fingerprint(of: "../DSC00001.ARW") }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["DSC00001.ARW"], "nothing added")
+    }
+
     @Test func readsRangesAndStopsAtEndOfFile() throws {
         let bytes = Data((0 ..< 1000).map { UInt8($0 % 251) })
         let dir = try makeFolder(["a.HIF": bytes])

@@ -281,6 +281,19 @@ public final class MemoryFileSystem: SidecarFileSystem, @unchecked Sendable {
         return value
     }
 
+    fileprivate func statInFolder(_ name: String, folder: String) throws -> FileFingerprint? {
+        let ci = caseInsensitive
+        let result: Result<FileFingerprint?, FileSystemError> = state.withLock { s in
+            s.counts.writeSteps.append("stat \(name)")
+            if let error = s.failures[folder] { return .failure(error) }
+            let path = folder + "/" + name
+            if let error = s.failures[path] { return .failure(error) }
+            guard let key = Self.key(path, in: s, caseInsensitive: ci), let f = s.files[key] else { return .success(nil) }
+            return .success(FileFingerprint(name: name, size: Int64(f.data.count), modificationTimeNanos: f.modificationTimeNanos))
+        }
+        return try result.get()
+    }
+
     fileprivate func syncFolder(_ folder: String) throws -> SyncLevel {
         let level: SyncLevel = fullSyncSupported ? .full : .fsyncOnly
         runHook(.sync)
@@ -379,5 +392,10 @@ private final class MemorySidecarFolder: SidecarFolder {
 
     func sync() throws -> SyncLevel {
         try fs.syncFolder(folder)
+    }
+
+    /// Read-only: logged as "stat <name>", never a hook or a fault.
+    func fingerprint(of name: String) throws -> FileFingerprint? {
+        try fs.statInFolder(name, folder: folder)
     }
 }

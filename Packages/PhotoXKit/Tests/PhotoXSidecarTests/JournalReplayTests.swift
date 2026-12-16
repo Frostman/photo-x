@@ -322,61 +322,138 @@ struct JournalReplayTests {
         #expect(!PhotoCheck(captureTime: t, imageSize: 0).isKnown, "a size of 0 is never a known size")
     }
 
-    /// The card was pulled with a change unwritten (and the frame reshot
-    /// under the same name meanwhile). Retry all doesn't write it: the
-    /// photo under the name may have changed. Opening the folder again
-    /// checks: another photo now, so the change is left for the user, as
-    /// after a relaunch, and the photo shows what's on disk.
-    @Test func aReshotFrameNeverGetsTheOldPhotosChange() async throws {
+    /// DSC00001.ARW as `W.card()` has it.
+    static let arw = FileFingerprint(name: "DSC00001.ARW", size: 100, modificationTimeNanos: 1_700_000_000_000_000_000)
+
+    /// The frame deleted and reshot under the same name: another file, with
+    /// the same size (an uncompressed RAW) or not.
+    private func reshoot(_ fs: MemoryFileSystem, sameSize: Bool = false) {
+        fs.add(W.folder.appending(path: "DSC00001.ARW").path, data: Data(repeating: 2, count: sameSize ? 100 : 120),
+               modificationTimeNanos: 1_700_000_000_000_000_000 + 1_000_000_000)
+    }
+
+    private func creates(_ fs: MemoryFileSystem) -> Int { fs.counts.writeSteps.filter { $0.hasPrefix("create") }.count }
+
+    /// The card was pulled with a change unwritten, the frame reshot under
+    /// the same name, the card put back with the app still open. Try again
+    /// checks the photo before writing: another file now, so nothing is
+    /// written, and Retry all leaves it. Opening the folder again lets it
+    /// go: listed for the user as after a relaunch, the photo showing
+    /// what's on disk.
+    @Test(arguments: [false, true])
+    func aReshotFrameNeverGetsTheOldPhotosChange(sameSize: Bool) async throws {
         let url = try journalURL()
         let fs = W.card()
         let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
         fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
-        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo, mainFile: .file(Self.arw))
         await q.idle()
         guard case .failed(.wrongVolume, _)? = await q.statuses[W.location()] else { Issue.record("expected the card gone"); return }
+        reshoot(fs, sameSize: sameSize)
         fs.setVolume(W.volume, for: W.folder.path)
 
-        // (b) Retry all, the folder not opened again: nothing written.
         await q.retryWaiting()
         await q.idle()
-        guard case .failed(.wrongVolume, _)? = await q.statuses[W.location()] else { Issue.record("still waits for a reopen"); return }
+        guard case .failed(.notTheSamePhoto, _)? = await q.statuses[W.location()] else { Issue.record("expected another photo"); return }
         #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
+        #expect(creates(fs) == 0)
+        await q.retryWaiting()
+        await q.idle()
+        #expect(creates(fs) == 0, "Retry all leaves it for a reopen")
 
-        // (a) The folder opened again: another photo under the name.
         let log = SidecarWriteQueueTests.StatusLog(q, W.location())
-        let reshot = PhotoCheck(captureTime: nil, imageSize: 999)
+        let reshot = PhotoCheck(captureTime: CaptureTime(year: 2026, month: 12, day: 6, hour: 9, minute: 0, second: 0),
+                                imageSize: sameSize ? 100 : 120)
         let left = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (reshot, Self.green4)])
         await q.idle()
         #expect(left.differentPhoto.map(\.location) == [W.location()])
         #expect(await q.statuses.isEmpty, "the queue let it go")
-        #expect(await q.unconfirmed.isEmpty)
         await log.wait(for: ["written"])
         #expect(log.statuses.last == .written(Self.green4), "the photo shows what's on disk")
         #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
         #expect(try PendingScoresJournal(url: url).records[W.location()]?.intent == W.five, "kept for the user")
-        // A tap on the new photo is refused until the user decides.
-        await #expect(throws: PendingScoresJournal.Failure.self) {
-            try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: reshot)
-        }
     }
 
-    /// The same photo when the folder is opened again: the change waiting
-    /// on the card is written.
-    @Test func theSamePhotoAfterAReopenIsWritten() async throws {
+    /// Pulled by accident and put back: Try again writes it (the photo
+    /// checked first).
+    @Test func tryAgainAfterAPullWritesTheSamePhoto() async throws {
         let url = try journalURL()
         let fs = W.card()
         let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
         fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
-        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo, mainFile: .file(Self.arw))
         await q.idle()
         fs.setVolume(W.volume, for: W.folder.path)
-        let left = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, Self.green4)])
+        await q.retryWaiting()
+        await q.idle()
+        #expect(await q.statuses.isEmpty)
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
+        #expect(fs.counts.writeSteps.contains("stat DSC00001.ARW"), "checked")
+    }
+
+    /// A failure other than the folder being gone (an I/O error as the card
+    /// went), the frame reshot, Retry all: nothing written.
+    @Test func anIOErrorThenAReshootIsNotWritten() async throws {
+        let fs = W.card()
+        fs.failNext(.create, code: EIO)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: try journalURL()), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo, mainFile: .file(Self.arw))
+        await q.idle()
+        guard case .failed(.io, _)? = await q.statuses[W.location()] else { Issue.record("expected an I/O failure"); return }
+        reshoot(fs)
+        await q.retryWaiting()
+        await q.idle()
+        guard case .failed(.notTheSamePhoto, _)? = await q.statuses[W.location()] else { Issue.record("expected another photo"); return }
+        #expect(creates(fs) == 1, "only the first, failed attempt")
+    }
+
+    /// A tap from a screen whose index is older than a reshoot (never queued
+    /// before): nothing written.
+    @Test func aTapFromAStaleIndexOntoAReshotFrameIsNotWritten() async throws {
+        let fs = W.card()
+        reshoot(fs, sameSize: true)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: try journalURL()), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo, mainFile: .file(Self.arw))
+        await q.idle()
+        guard case .failed(.notTheSamePhoto, _)? = await q.statuses[W.location()] else { Issue.record("expected another photo"); return }
+        #expect(creates(fs) == 0)
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar)
+    }
+
+    /// A photo whose image file's size couldn't be read is never written
+    /// (fails closed); opening the folder again with the file readable and
+    /// the same photo there writes it.
+    @Test func aPhotoWhoseFileCouldntBeReadWaitsForAReopen() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo, mainFile: .unknown)
+        await q.idle()
+        guard case .failed(.notTheSamePhoto, _)? = await q.statuses[W.location()] else { Issue.record("expected held"); return }
+        #expect(fs.counts.writeSteps.isEmpty, "not even looked at")
+        let left = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, Self.green4)],
+                                         mainFiles: ["DSC00001.xmp": Self.arw])
         await q.idle()
         #expect(left == SidecarWriteQueue.ReplayLeftovers())
         #expect(await q.statuses.isEmpty)
         #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
+    /// Taken on from the journal at a reopen: checked against the file as
+    /// just indexed.
+    @Test func aChangeTakenOnFromTheJournalIsChecked() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs)
+        reshoot(fs, sameSize: true)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        // The index read the photo before the reshoot.
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, Self.green4)],
+                              mainFiles: ["DSC00001.xmp": Self.arw])
+        await q.idle()
+        guard case .failed(.notTheSamePhoto, _)? = await q.statuses[W.location()] else { Issue.record("expected another photo"); return }
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar)
     }
 
     /// A photo whose name is gone when the folder is opened again: its

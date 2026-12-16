@@ -51,6 +51,30 @@ struct SidecarWriterTests {
         #expect(try Self.fields(fs) == SidecarFields(rating: "5", label: "Green"), "durable after a pull")
     }
 
+    /// With the photo's image file given, the write first checks it's still
+    /// there with that size and modification time (one read-only lookup);
+    /// otherwise nothing is touched.
+    @Test func writesOnlyOverTheSamePhoto() throws {
+        let arw = FileFingerprint(name: "DSC00001.ARW", size: 100, modificationTimeNanos: 1_700_000_000_000_000_000)
+        let changed = [FileFingerprint(name: "DSC00001.ARW", size: 101, modificationTimeNanos: arw.modificationTimeNanos),
+                       FileFingerprint(name: "DSC00001.ARW", size: 100, modificationTimeNanos: arw.modificationTimeNanos + 1),
+                       FileFingerprint(name: "DSC00001.HIF", size: 100, modificationTimeNanos: arw.modificationTimeNanos)]
+        for other in changed {
+            let fs = Self.card()
+            #expect(throws: SidecarWriteError.notTheSamePhoto) {
+                try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"),
+                                        at: Self.location(), using: fs, now: Self.now, mainFile: other)
+            }
+            #expect(fs.counts.writeSteps == ["stat \(other.name)"], "only looked")
+            #expect(fs.contents(Self.folder.appending(path: "DSC00001.xmp").path) == Self.oldSidecar)
+        }
+        let fs = Self.card()
+        let r = try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"),
+                                        at: Self.location(), using: fs, now: Self.now, mainFile: arw)
+        #expect(r == .written(SidecarFields(rating: "5", label: "Green"), sync: .full))
+        #expect(fs.counts.writeSteps.first == "stat DSC00001.ARW")
+    }
+
     @Test(arguments: [true, false])
     func createsANewSidecar(exclusiveRename: Bool) throws {
         let fs = Self.card(sidecar: nil, exclusiveRename: exclusiveRename)

@@ -1665,9 +1665,9 @@ struct UnsavedList: View {
             case .failed(let error, let intended):
                 Label("\(name): \(Tile.accessibilityText(score: intended.score)) not saved", systemImage: "exclamationmark.triangle")
                 Text(error.description).font(.caption).foregroundStyle(.secondary)
-                if error == .wrongVolume {
-                    // Retry all leaves it: another photo may have the name when it's back.
-                    Text("Open this folder again once it’s back: PhotoX checks it’s still the same photo, then saves it.")
+                if error == .notTheSamePhoto {
+                    // Retry all leaves it: only a reopen checks the photo again.
+                    Text("Retry all can’t save it. Open this folder again: if it’s still the same photo, PhotoX saves it; if not, the change is listed for you to discard.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button("Discard my change", role: .destructive) { app.resolve(id, .discardChange) }

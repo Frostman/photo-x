@@ -399,10 +399,12 @@ final class WindowModel {
             guard let volume, !readOnlyFolders.contains(url.standardizedFileURL.path) else { return }
             // Unsaved changes from an earlier session.
             var current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)] = [:]
+            var mainFiles: [String: FileFingerprint] = [:]
             for photo in index.photos {
                 current[photo.photo.sidecarName] = (Self.check(photo), photo.sidecar.fields)
+                if case .file(let file) = Self.mainFile(photo) { mainFiles[photo.photo.sidecarName] = file }
             }
-            let left = await queue.replayJournal(in: url, on: volume, current: current)
+            let left = await queue.replayJournal(in: url, on: volume, current: current, mainFiles: mainFiles)
             guard mine == generation, case .shoot(var shoot) = screen else { return }
             shoot.strayChanges = left.differentPhoto
             shoot.waitingForUnreadable = left.unreadableSidecar
@@ -880,7 +882,7 @@ final class WindowModel {
         let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
         let check = Self.check(photo)
         do {
-            try await queue.enqueue(intent, at: location, shownOnDisk: onDisk, photo: check)
+            try await queue.enqueue(intent, at: location, shownOnDisk: onDisk, photo: check, mainFile: Self.mainFile(photo))
         } catch where error.code == EEXIST {
             return refuse(Self.earlierChangeBlocks)
         } catch {
@@ -979,6 +981,14 @@ final class WindowModel {
         let main = photo.photo.raw ?? photo.photo.compressed
         return PhotoCheck(captureTime: photo.metadata?.captureTime,
                           imageSize: photo.unidentified ? PhotoCheck.unknownSize : main?.fingerprint.size ?? PhotoCheck.unknownSize)
+    }
+
+    /// The photo's image file as indexed (RAW, else HIF/JPG), which every
+    /// write of its sidecar checks is still there unchanged; unknown when
+    /// its size couldn't be read (then nothing is written until a reopen).
+    static func mainFile(_ photo: IndexedPhoto) -> SidecarWriteQueue.MainFile {
+        guard let file = (photo.photo.raw ?? photo.photo.compressed)?.fingerprint, file.size > 0 else { return .unknown }
+        return .file(file)
     }
 
     static func photoID(_ location: SidecarLocation) -> String {
@@ -1117,9 +1127,9 @@ final class WindowModel {
             case .written: break
             // Waiting behind a write that isn't answering: keep it connected.
             case .pending: if stalled { entry.stuck = true }
-            // Folder gone: written again only once it's opened again (the
-            // photo is checked then), so Try again can't help.
-            case .failed(.wrongVolume, _): entry.stuck = true; entry.needsChoice = true
+            // Another photo under the name (or not checked): only opening
+            // the folder again helps, not Try again.
+            case .failed(.notTheSamePhoto, _): entry.stuck = true; entry.needsChoice = true
             case .failed: entry.stuck = true; entry.failed = true; entry.needsChoice = true
             case .slow: entry.stuck = true
             default: entry.stuck = true; entry.needsChoice = true

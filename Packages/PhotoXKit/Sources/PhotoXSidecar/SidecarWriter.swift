@@ -1,5 +1,6 @@
 import Foundation
 import PhotoXFiles
+import PhotoXModel
 
 /// Where a photo's sidecar is: the folder, the volume the shoot was opened
 /// on, and the sidecar's file name (the existing one, in its case, or
@@ -55,6 +56,11 @@ public enum SidecarWriteError: Error, Sendable, Equatable, CustomStringConvertib
     case io(FileSystemError)
     /// The sidecar read back different bytes from those written.
     case readBackMismatch
+    /// The photo's image file isn't the one the folder showed (another
+    /// size or modification time: reshot or replaced), is gone, or
+    /// couldn't be identified: nothing written. Opening the folder again
+    /// checks it.
+    case notTheSamePhoto
     /// The rename happened, but the folder flush or read-back failed: the
     /// new sidecar may be on disk.
     case notConfirmed(FileSystemError)
@@ -63,7 +69,7 @@ public enum SidecarWriteError: Error, Sendable, Equatable, CustomStringConvertib
         switch self {
         case .io(let e): !Self.permanentErrnos.contains(e.code)
         case .readBackMismatch, .notConfirmed: true
-        case .refused, .wrongVolume: false
+        case .refused, .wrongVolume, .notTheSamePhoto: false
         }
     }
 
@@ -76,6 +82,7 @@ public enum SidecarWriteError: Error, Sendable, Equatable, CustomStringConvertib
         case .wrongVolume: "the folder is gone or on a different card"
         case .io(let e): "\(e)"
         case .readBackMismatch: "written, but it read back differently"
+        case .notTheSamePhoto: "not written: the photo under this name isn’t the one the folder showed (or couldn’t be checked)"
         case .notConfirmed(let e): "written, but not confirmed on disk (\(e))"
         }
     }
@@ -94,10 +101,24 @@ public enum SidecarWriteError: Error, Sendable, Equatable, CustomStringConvertib
 /// meanwhile); flush the folder; read back and compare.
 public enum SidecarWriter {
     /// Throws `SidecarWriteError` (test doubles may throw others).
+    /// `mainFile`: the photo's image file as indexing found it; when given,
+    /// nothing is written unless it's still there with that size and
+    /// modification time (`notTheSamePhoto`).
     public static func write(_ intent: SidecarIntent, expected: SidecarFields, at location: SidecarLocation,
-                             using fs: some SidecarFileSystem, now: Date = .now) throws -> SidecarWriteResult {
+                             using fs: some SidecarFileSystem, now: Date = .now,
+                             mainFile: FileFingerprint? = nil) throws -> SidecarWriteResult {
         guard SidecarName.isSidecar(location.sidecarName) else { throw SidecarWriteError.refused("not a sidecar name") }
         return try inFolder(location, fs) { folder in
+            if let mainFile {
+                // Still the photo the folder showed? One read-only lookup. A
+                // reshot or replaced frame differs in size or modification
+                // time. A time shifted by a remount (FAT time zones) only
+                // holds the write too: reopening the folder sorts it out.
+                let now = try folder.fingerprint(of: mainFile.name)
+                guard let now, now.size == mainFile.size, now.modificationTimeNanos == mainFile.modificationTimeNanos else {
+                    throw SidecarWriteError.notTheSamePhoto
+                }
+            }
             let name = location.sidecarName
             let temp = location.tempName
             if try folder.exists(temp) { return .leftover(try leftover(folder, location)) }
