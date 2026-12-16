@@ -193,6 +193,12 @@ struct ExportModelTests {
         try await until { model.sidecars != nil }
         model.start(.keep)
         #expect(model.run == .idle && model.reconfirm == 1)
+        // Asked again (it warns of them now): the choice there exports.
+        model.askToConfirm()
+        model.start(.keep)
+        try await until { model.isDone }
+        guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
+        #expect(outcome.failure == nil && outcome.copied == 1)
         model.close()
     }
 

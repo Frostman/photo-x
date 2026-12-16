@@ -154,7 +154,7 @@ struct ShareTests {
     @MainActor @Test func aSheetSaysItClosedOnce() throws {
         let dir = try folder(["DSC5.HIF": bytes(10, seed: 1)])
         defer { try? FileManager.default.removeItem(at: dir) }
-        for order in ["gone first", "handler first", "handler twice"] {
+        for order in ["gone first", "handler first", "handler twice", "cancelled, then gone"] {
             let copies = try ShareCopies.make([try file("DSC5.HIF", in: dir)], in: dir, using: LocalFileSystem())
             defer { ShareCopies.remove(copies) }
             let sheet = ShareCopies.Sheet(copies)
@@ -166,10 +166,18 @@ struct ShareTests {
             case "handler first":
                 if sheet.activityEnded(.copyToPasteboard, completed: true) { closes += 1 }
                 if sheet.gone() { closes += 1 }
-            default:
+            case "handler twice":
                 if sheet.activityEnded(nil, completed: false) { closes += 1 }
                 if sheet.activityEnded(nil, completed: false) { closes += 1 }
                 if sheet.gone() { closes += 1 }
+            default:
+                // Save to Files cancelled back to the sheet, then the sheet
+                // dismissed with no handler call: the copies count as used
+                // (kept a while), and the close is told by the dismissal.
+                if sheet.activityEnded(UIActivity.ActivityType("com.apple.CloudDocsUI.AddToiCloudDrive"), completed: false) { closes += 1 }
+                #expect(closes == 0)
+                if sheet.gone() { closes += 1 }
+                #expect(FileManager.default.fileExists(atPath: copies[0].path), "kept a while")
             }
             #expect(closes == 1, "\(order)")
         }
