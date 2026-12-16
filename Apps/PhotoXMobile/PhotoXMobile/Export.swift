@@ -54,6 +54,9 @@ final class ExportModel {
     /// and whether any of those is still being saved (not failed).
     private(set) var unsaved: [String]
     private(set) var saving: Bool
+    /// A write the app is waiting on runs too long: a card, drive or share
+    /// isn't answering (`saving` then waits on it).
+    var writesStalled = false
 
     var destination = Destination.folder {
         didSet { if destination != oldValue { rebuild() } }
@@ -352,9 +355,11 @@ final class ExportModel {
     /// (D6), so made-up "Sony" files never land in a real folder or Photos.
     var isDemo = false
 
+    static let notAnswering = "A card, drive or share isn’t answering, so score changes aren’t saved yet. Export waits until they are."
+
     var blocked: String? {
         if isDemo { return "This is where the demo stops. With your own photos, Export copies them here." }
-        if saving { return "Saving score changes first…" }
+        if saving { return writesStalled ? Self.notAnswering : "Saving score changes first…" }
         switch destination {
         case .photos:
             if claims?.photosBusyElsewhere == true { return "Another window is adding photos to Photos. Export when it’s done." }

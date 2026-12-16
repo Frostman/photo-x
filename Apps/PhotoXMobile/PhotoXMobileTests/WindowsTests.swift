@@ -203,6 +203,62 @@ struct WindowsTests {
         await opening.value
     }
 
+    /// Writes through the local file system; while held, the next write
+    /// waits until `release()` (a card or share that stopped answering).
+    final class HeldWrites: SidecarFileSystem {
+        let base = LocalFileSystem()
+        private let held = Mutex(false)
+        private let gate = DispatchSemaphore(value: 0)
+        func hold() { held.withLock { $0 = true } }
+        func release() {
+            held.withLock { $0 = false }
+            gate.signal()
+        }
+        func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+        func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+        func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            try base.read(file, offset: offset, length: length)
+        }
+        func volumeIdentity(of folder: URL) throws(FileSystemError) -> VolumeIdentity? { try base.volumeIdentity(of: folder) }
+        func withFolder<T>(_ folder: URL, on volume: VolumeIdentity, _ body: (any SidecarFolder) throws -> T) throws -> T {
+            if held.withLock({ $0 }) { gate.wait() }
+            return try base.withFolder(folder, on: volume, body)
+        }
+    }
+
+    /// A write the card, drive or share doesn't answer: it and the scores
+    /// waiting behind it count as unsaved (in other windows too), it isn't
+    /// a failure, and Export waits saying why. All clears once it lands.
+    @Test func aSlowWriteAndTheScoresBehindItAreShown() async throws {
+        let f = try folders()
+        defer { f.remove() }
+        let writes = HeldWrites()
+        let app = AppModel(writeFS: writes, journalURL: f.journal, labsURL: nil, cardTestURL: nil, slowWritesAfter: .milliseconds(100))
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        await one.open(f.a)
+        await two.open(f.b)
+        one.openExport()
+        let export = try #require(one.export)
+        writes.hold()
+        #expect(await one.score(.setRating(Rating(5)!), photo: "dsc00001"))
+        #expect(await one.score(.setRating(Rating(3)!), photo: "dsc00002"))
+        await waitUntil { if case .slow? = one.status("dsc00001") { true } else { false } }
+        guard case .shoot(let shoot) = one.screen else { Issue.record("expected a shoot"); return }
+        #expect(shoot.problems == 1, "the slow write")
+        #expect(one.unsavedCount == 2, "and the score waiting behind it")
+        #expect(!one.photoNeedsAttention("dsc00001"), "slow isn't failed")
+        #expect(export.blocked == ExportModel.notAnswering)
+        #expect(two.unsavedElsewhere.map(\.count) == [2] && two.unsavedElsewhere.first?.stuck == true)
+        #expect(two.unsavedCount == 2)
+
+        writes.release()
+        await app.queue.idle()
+        await waitUntil { one.unsavedCount == 0 && two.unsavedCount == 0 }
+        #expect(export.blocked != ExportModel.notAnswering)
+        #expect(try await rating(f.a, "DSC00001") == "5")
+        #expect(try await rating(f.a, "DSC00002") == "3")
+    }
+
     /// The same folder by another path (here a symbolic link) is the same
     /// folder: two windows would write the same sidecars.
     @Test func theSameFolderByAnotherPathIsRefused() async throws {

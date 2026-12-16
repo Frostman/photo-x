@@ -168,7 +168,7 @@ struct ExportView: View {
                 }
                 if !model.unsaved.isEmpty, !toPhotos {
                     let n = model.unsaved.count
-                    Note(text: model.saving ? "Saving score changes…"
+                    Note(text: model.saving ? (model.writesStalled ? "Waiting: a card, drive or share isn’t answering…" : "Saving score changes…")
                             : "\(n) \(n == 1 ? "photo has" : "photos have") score changes not saved",
                          tint: .orange, open: $unsavedOpen, id: "export.unsaved") {
                         NameList(title: "Their .xmp may be older", names: model.unsaved)

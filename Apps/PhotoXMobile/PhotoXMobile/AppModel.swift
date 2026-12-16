@@ -57,7 +57,8 @@ final class AppModel {
          exportFS: any ExportFileSystem = LocalFileSystem(),
          photosLibrary: any PhotosLibrary = PhotoKitLibrary(), photosAlbums: any PhotosAlbums = PhotoKitLibrary(),
          photosRecordURL: URL = ExportModel.recordURL, journalURL: URL = AppModel.defaultJournalURL, labsURL: URL? = LabsModel.defaultHistoryURL,
-         cardTestURL: URL? = CardTestModel.defaultURL, defaults: UserDefaults = .standard) {
+         cardTestURL: URL? = CardTestModel.defaultURL, defaults: UserDefaults = .standard,
+         slowWritesAfter: Duration = .seconds(10)) {
         self.fileSystem = fileSystem
         labs = LabsModel(historyURL: labsURL)
         cardTest = CardTestModel(url: cardTestURL)
@@ -78,7 +79,7 @@ final class AppModel {
         } catch {
             scoringUnavailable = "Scores can’t be saved on this device right now (\(error)). Rating is off."
         }
-        queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(), journal: journal)
+        queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(), journal: journal, slowAfter: slowWritesAfter)
         let events = queue.events
         Task { [weak self] in
             for await event in events { self?.handle(event) }

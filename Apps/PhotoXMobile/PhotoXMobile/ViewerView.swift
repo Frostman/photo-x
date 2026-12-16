@@ -1540,8 +1540,8 @@ struct UnsavedBanner: View {
     var body: some View {
         // This shoot's problems, plus those left in folders closed earlier
         // (another card may be about to be pulled).
-        if case .shoot(let shoot) = app.screen, shoot.problems + app.stuckElsewhere > 0 {
-            let n = shoot.problems + app.stuckElsewhere
+        if case .shoot = app.screen, app.unsavedCount > 0 {
+            let n = app.unsavedCount
             Button { showing = true } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
@@ -1639,10 +1639,17 @@ struct UnsavedList: View {
         VStack(alignment: .leading, spacing: 6) {
             switch status {
             case .pending:
-                Label("\(name): saving…", systemImage: "arrow.triangle.2.circlepath")
+                if app.writesStalled {
+                    Label("\(name): waiting, a card, drive or share isn’t answering", systemImage: "hourglass")
+                } else {
+                    Label("\(name): saving…", systemImage: "arrow.triangle.2.circlepath")
+                }
             case .slow:
-                Label("\(name): still saving, the card isn’t answering", systemImage: "hourglass")
-                Text("Keep the card in. Other scores wait until this one is saved.").font(.caption).foregroundStyle(.secondary)
+                // Nothing pending: it's reading the sidecar (after a Discard or a leftover choice).
+                Label(shoot.pending[id]?.isEmpty ?? true ? "\(name): checking its sidecar, the card, drive or share isn’t answering"
+                                                         : "\(name): still saving, the card, drive or share isn’t answering",
+                      systemImage: "hourglass")
+                Text("Keep it connected. Other scores wait until it answers.").font(.caption).foregroundStyle(.secondary)
             case .written:
                 EmptyView()
             case .failed(let error, let intended):

@@ -562,6 +562,7 @@ final class WindowModel {
                              photosLibrary: photosLibrary, photosAlbums: photosAlbums, record: photosRecord)
         export?.claims = self
         export?.isDemo = isDemo
+        export?.writesStalled = writesStalled
     }
 
     /// The export's photos' scores as shown, those not on disk yet, and
@@ -996,12 +997,28 @@ final class WindowModel {
         return shoot.statuses[id]
     }
 
-    /// The photo has a change that failed, conflicts or waits for a decision.
+    /// The photo has a change that failed, conflicts or waits for a
+    /// decision. A slow write isn't one of those: it's still running.
     func photoNeedsAttention(_ id: String) -> Bool {
         switch status(id) {
-        case nil, .pending?, .written?: false
+        case nil, .pending?, .written?, .slow?: false
         default: true
         }
+    }
+
+    /// A write somewhere has run too long (`.slow`): the card, drive or share
+    /// isn't answering, and every other write waits behind it.
+    var writesStalled: Bool {
+        unsettled.values.contains { if case .slow = $0 { true } else { false } }
+    }
+
+    /// Photos the unsaved banner counts: the open shoot's problems, its
+    /// scores waiting behind a write that isn't answering, and those in
+    /// other folders that need the user.
+    var unsavedCount: Int {
+        guard case .shoot(let shoot) = screen else { return 0 }
+        let waiting = writesStalled ? shoot.statuses.values.count { if case .pending = $0 { true } else { false } } : 0
+        return shoot.problems + waiting + stuckElsewhere
     }
 
     func retryUnsaved() { app.retryUnsaved() }
@@ -1060,7 +1077,8 @@ final class WindowModel {
     struct UnsavedFolder: Equatable {
         var name: String
         var count: Int
-        /// Any needs the user: failed, conflict or leftover.
+        /// Any needs the user: failed, conflict or leftover, or waiting on a
+        /// card, drive or share that isn’t answering.
         var stuck: Bool
         /// Any failed: "Try again" can help.
         var failed: Bool
@@ -1074,6 +1092,7 @@ final class WindowModel {
         var open: (URL, VolumeIdentity?)?
         if case .shoot(let shoot) = screen { open = (shoot.folder, shoot.volume) }
         var byFolder: [SidecarLocation: UnsavedFolder] = [:]
+        let stalled = writesStalled
         for (location, status) in unsettled {
             if let open, location.folder == open.0, location.volume == open.1 { continue }
             if location.folder == opening { continue }
@@ -1083,7 +1102,9 @@ final class WindowModel {
                                                        openElsewhere: elsewhere)
             entry.count += 1
             switch status {
-            case .pending, .written: break
+            case .written: break
+            // Waiting behind a write that isn't answering: keep it connected.
+            case .pending: if stalled { entry.stuck = true }
             case .failed: entry.stuck = true; entry.failed = true
             default: entry.stuck = true
             }
@@ -1099,6 +1120,8 @@ final class WindowModel {
 
     /// A queue event (`AppModel` already noted it in `unsettled`).
     func handle(_ event: SidecarWriteQueue.Event) {
+        // A write anywhere that isn't answering holds this folder's too.
+        if let export, export.writesStalled != writesStalled { export.writesStalled = writesStalled }
         guard case .shoot(var shoot) = screen, event.location.folder == shoot.folder,
               event.location.volume == shoot.volume else { return }
         Self.apply(event, to: &shoot)
