@@ -160,6 +160,18 @@ public enum SidecarWriter {
         }
     }
 
+    /// What the sidecar holds now (empty when there is none). Read-only.
+    public static func fields(at location: SidecarLocation, using fs: some SidecarFileSystem) throws -> SidecarFields {
+        try inFolder(location, fs) { folder in
+            guard let data = try folder.read(location.sidecarName) else { return .empty }
+            do {
+                return try SidecarEditor.read(data)
+            } catch let refusal as SidecarEditor.Refusal {
+                throw SidecarWriteError.refused(refusal.description)
+            }
+        }
+    }
+
     /// The user chose Discard: removes the leftover temp file, nothing else.
     public static func discardLeftover(at location: SidecarLocation, using fs: some SidecarFileSystem) throws {
         try inFolder(location, fs) { folder in

@@ -80,7 +80,8 @@ public actor SidecarWriteQueue {
         /// Write the pending changes over what's on disk now (`onDisk`).
         case writeMine(onDisk: SidecarFields)
         /// Forget the pending changes; the photo keeps what the queue knows
-        /// to be on disk.
+        /// to be on disk. After a write that may have landed, the worker
+        /// first reads what the sidecar holds and the photo keeps that.
         case discardChange
         /// Leftover: remove the temp file, then write the pending changes.
         case discardLeftover
@@ -103,7 +104,8 @@ public actor SidecarWriteQueue {
         var blocked: Blocked?
         var attempts = 0
         var retryAt: ContinuousClock.Instant?
-        /// A leftover resolution the worker carries out before writing.
+        /// A resolution the worker carries out before writing: a leftover's,
+        /// or `.discardChange`'s read of the sidecar.
         var leftoverAction: Resolution?
         /// What an attempt that failed after its rename may have put on
         /// disk: finding exactly that is our own write, not a conflict.
@@ -196,11 +198,17 @@ public actor SidecarWriteQueue {
             state.blocked = nil
             state.attempts = 0
             state.retryAt = nil
-            state.mayHaveLanded = nil
+            if resolution == .discardChange, state.mayHaveLanded != nil {
+                // The failed write may be on disk: the worker reads what is.
+                state.leftoverAction = .discardChange
+            } else {
+                state.mayHaveLanded = nil
+            }
             photos[location] = state
             emit(location)
             forgetIfDone(location)
             updateAccess()
+            startIfIdle()
             return true
         case .writeMine(let onDisk):
             state.baseline = onDisk
@@ -271,7 +279,7 @@ public actor SidecarWriteQueue {
     /// their state.
     public func forgetSettled(in folder: URL, on volume: VolumeIdentity) {
         for (location, s) in photos where location.folder == folder && location.volume == volume
-            && s.pending.isEmpty && s.blocked == nil && !s.inFlight && s.leftoverAction == nil && s.mayHaveLanded == nil {
+            && s.pending.isEmpty && s.blocked == nil && !s.inFlight && s.leftoverAction == nil {
             photos[location] = nil
             order.removeAll { $0 == location }
         }
@@ -445,8 +453,33 @@ public actor SidecarWriteQueue {
         photos[location] = state
         let fs = self.fs
 
-        // A leftover decision first, through the same serial path.
-        if let action {
+        if action == .discardChange {
+            // Discarded after a write that may have landed: what's there now?
+            let read: Result<SidecarFields, any Error> = await BlockingIO.run(on: io) {
+                Result { try SidecarWriter.fields(at: location, using: fs) }
+            }
+            state = photos[location]!
+            // With nothing pending the photo shows what's there. A newer
+            // change takes only our own write (or no change) as its base:
+            // anything else is the writer's conflict to report. Unread, the
+            // write may still have landed: `mayHaveLanded` stays.
+            if case .success(let onDisk) = read,
+               state.pending.isEmpty || onDisk == state.mayHaveLanded || onDisk == state.baseline {
+                state.baseline = onDisk
+                state.mayHaveLanded = nil
+            }
+            if state.pending.isEmpty {
+                state.inFlight = false
+                state.slow = false
+                photos[location] = state
+                emit(location)
+                forgetIfDone(location)
+                return
+            }
+            photos[location] = state
+            emit(location)
+        } else if let action {
+            // A leftover decision first, through the same serial path.
             // Read the leftover; for Apply, journal what it meant (under
             // anything newer) before the temp file goes; then remove it.
             let found: Result<LeftoverTemp?, any Error> = await BlockingIO.run(on: io) {
