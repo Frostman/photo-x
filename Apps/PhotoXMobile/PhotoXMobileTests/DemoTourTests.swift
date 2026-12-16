@@ -166,7 +166,8 @@ struct DemoTourTests {
         o.score = Score(label: .green, isRejected: true)
         tour.observe(o)
         #expect(tour.stateID == "3.4")
-        #expect(tour.hint?.text == "This one is Green already" && tour.hint?.detour == true && tour.hint?.target == .labelButton)
+        #expect(tour.hint?.text == "This one is Green already" && tour.hint?.detour == false && tour.hint?.target == .labelButton,
+                "still the step: its count shows")
         o.tapLabel = .red
         tour.observe(o)
         #expect(tour.hint?.text == "Hold the dot for a color" && tour.hint?.detour == false, "a tap sets Red")

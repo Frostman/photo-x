@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PhotoXModel
+import PhotoXSidecar
 
 /// The guided tour over the demo shoot (style B: hints, nothing dims). A
 /// step is done when the app's own state changes the way the step asks,
@@ -274,8 +275,8 @@ final class DemoTour {
                  done: { start, now in now.scored.since(start.scored) { $0 == .label } },
                  undo: { now in
                      guard now.score?.label == now.tapLabel else { return nil }
-                     return Hint(text: "This one is \(now.tapLabel.rawValue.capitalized) already", why: "Hold the dot and pick another color.",
-                                 key: "⇧1–5", gesture: .hold, target: .labelButton, detour: true)
+                     return Hint(text: "This one is \(SidecarFields.labelName(now.tapLabel)) already", why: "Hold the dot and pick another color.",
+                                 key: "⇧1–5", gesture: .hold, target: .labelButton, detour: false)
                  }),
         ], intro: "Stars, rejects and color labels."),
         Chapter(title: "Bursts", steps: [
