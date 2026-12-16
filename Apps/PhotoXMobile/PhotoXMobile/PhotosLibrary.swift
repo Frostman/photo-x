@@ -83,6 +83,12 @@ struct PhotoKitLibrary: PhotosLibrary, PhotosAlbums {
         return [.accessRestricted, .accessUserDenied, .changeNotSupported, .requestNotSupportedForAsset].contains(error.code)
     }
 
+    /// The album was gone before the change, or the change failed as a
+    /// whole. Only "no asset" after a change that went through is unclear.
+    func addedNothing(_ error: any Error) -> Bool {
+        !(error is NotCreated)
+    }
+
     /// `.HIF` is HEIF; the data carries no file extension to go by.
     static func contentType(_ name: String) -> UTType {
         switch (name as NSString).pathExtension.lowercased() {
@@ -203,6 +209,7 @@ final class FakePhotos: PhotosLibrary, PhotosAlbums {
     }
 
     func refusedScore(_ error: any Error) -> Bool { false }
+    func addedNothing(_ error: any Error) -> Bool { false }
     func requestAccess(full: Bool) async -> Bool { true }
     func fullAccess() -> PHAuthorizationStatus { .authorized }
     func albums() async -> [PhotosAlbum] { state.withLock { $0.albums } }

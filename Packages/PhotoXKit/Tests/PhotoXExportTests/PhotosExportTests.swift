@@ -15,6 +15,7 @@ final class SilentLibrary: PhotosLibrary {
         return "late"
     }
     func refusedScore(_ error: any Error) -> Bool { false }
+    func addedNothing(_ error: any Error) -> Bool { false }
 }
 
 final class FakeLibrary: PhotosLibrary {
@@ -27,19 +28,22 @@ final class FakeLibrary: PhotosLibrary {
     }
 
     struct Refused: Error {}
+    /// Photos refused the photo: nothing was added.
     struct Broken: Error {}
+    /// Photos may have added it (it said yes, but gave no asset).
+    struct Unclear: Error {}
 
-    private let state = Mutex<(added: [Added], refuseScore: Bool, failOn: String?)>(([], false, nil))
+    private let state = Mutex<(added: [Added], refuseScore: Bool, failOn: String?, unclear: Bool)>(([], false, nil, false))
 
-    init(refuseScore: Bool = false, failOn: String? = nil) {
-        state.withLock { $0.refuseScore = refuseScore; $0.failOn = failOn }
+    init(refuseScore: Bool = false, failOn: String? = nil, unclear: Bool = false) {
+        state.withLock { $0.refuseScore = refuseScore; $0.failOn = failOn; $0.unclear = unclear }
     }
 
     var added: [Added] { state.withLock { $0.added } }
 
     func add(_ data: Data, name: String, stars: Int, keywords: [String], withScore: Bool, album: String?) async throws -> String {
         try state.withLock { s in
-            if s.failOn == name { throw Broken() }
+            if s.failOn == name { if s.unclear { throw Unclear() } else { throw Broken() } }
             if withScore, s.refuseScore { throw Refused() }
             s.added.append(Added(name: name, bytes: data.count, stars: withScore ? stars : 0, keywords: withScore ? keywords : [], album: album))
             return "asset-\(s.added.count)"
@@ -47,6 +51,7 @@ final class FakeLibrary: PhotosLibrary {
     }
 
     func refusedScore(_ error: any Error) -> Bool { error is Refused }
+    func addedNothing(_ error: any Error) -> Bool { error is Broken || error is Refused }
 }
 
 struct PhotosExportTests {
@@ -169,6 +174,42 @@ struct PhotosExportTests {
         let gone = await PhotosExporter.run([changed], from: s.source, album: nil, record: PhotosRecord(url: s.root.appending(path: "r3")),
                                             library: FakeLibrary(), read: fs)
         #expect(gone.added == 0 && gone.failure?.contains("changed since the folder was opened") == true)
+    }
+
+    /// Photos refused a photo (nothing was added): it isn't "maybe in
+    /// Photos", so the next export adds it. A photo Photos may have taken,
+    /// or one already noted before, stays as it was.
+    @Test func aPhotoPhotosRefusedIsNotMaybeThere() async throws {
+        let s = try Scratch()
+        let items = [try item(s, "DSC00001.HIF"), try item(s, "DSC00002.HIF")]
+        let url = s.root.appending(path: "r")
+        let record = PhotosRecord(url: url)
+        let failed = await PhotosExporter.run(items, from: s.source, album: nil, record: record,
+                                              library: FakeLibrary(failOn: "DSC00002.HIF"), read: fs)
+        #expect(failed.added == 1 && failed.failure?.contains("DSC00002.HIF") == true)
+        #expect(record.state(items[1].key) == nil && PhotosRecord(url: url).state(items[1].key) == nil)
+        let library = FakeLibrary()
+        let next = await PhotosExporter.run(items, from: s.source, album: nil, record: PhotosRecord(url: url), library: library, read: fs)
+        #expect(next.added == 1 && next.alreadyThere == 1 && library.added.map(\.name) == ["DSC00002.HIF"])
+
+        // Sent before, sent again (deleted in Photos), refused: still sent.
+        _ = await PhotosExporter.run([items[0]], from: s.source, album: nil, addAgain: true, record: PhotosRecord(url: url),
+                                     library: FakeLibrary(failOn: "DSC00001.HIF"), read: fs)
+        #expect(PhotosRecord(url: url).state(items[0].key) == .sent)
+
+        // Maybe there from an earlier run: stays maybe.
+        let other = try item(s, "DSC00003.HIF")
+        try PhotosRecord(url: url).sending(other.key)
+        _ = await PhotosExporter.run([other], from: s.source, album: nil, addAgain: true, record: PhotosRecord(url: url),
+                                     library: FakeLibrary(failOn: "DSC00003.HIF"), read: fs)
+        #expect(PhotosRecord(url: url).state(other.key) == .maybe)
+
+        // Photos may have added it: maybe.
+        let unclear = try item(s, "DSC00004.HIF")
+        let record2 = PhotosRecord(url: url)
+        _ = await PhotosExporter.run([unclear], from: s.source, album: nil, record: record2,
+                                     library: FakeLibrary(failOn: "DSC00004.HIF", unclear: true), read: fs)
+        #expect(record2.state(unclear.key) == .maybe && PhotosRecord(url: url).state(unclear.key) == .maybe)
     }
 
     /// Photos doesn't answer: Stop still stops at once, and the photo

@@ -68,7 +68,9 @@ public struct PhotosPlan: Sendable, Equatable {
 /// to Photos a "sending" line goes in (`key<TAB>~`), after it the asset's
 /// identifier (`key<TAB>identifier`). A photo left at "sending" (PhotoX was
 /// stopped in between) may or may not be in Photos: it's skipped like the
-/// sent ones, and listed apart. A line cut short by a crash is ignored.
+/// sent ones, and listed apart. When Photos refuses a photo (nothing was
+/// added), `key<TAB>-` takes that "sending" line back. A line cut short by
+/// a crash is ignored.
 public final class PhotosRecord: @unchecked Sendable {
     public enum State: Sendable, Equatable {
         case sent
@@ -103,6 +105,8 @@ public final class PhotosRecord: @unchecked Sendable {
             let key = String(parts[0])
             if parts[1] == "~" {
                 if entries[key] == nil { entries[key] = .maybe }
+            } else if parts[1] == "-" {
+                if entries[key] == .maybe { entries[key] = nil }
             } else {
                 entries[key] = .sent
             }
@@ -115,11 +119,30 @@ public final class PhotosRecord: @unchecked Sendable {
 
     public func contains(_ key: String) -> Bool { state(key) != nil }
 
-    /// Notes that a photo is about to go to Photos, on disk first.
-    public func sending(_ key: String) throws {
+    /// Notes that a photo is about to go to Photos, on disk first. True
+    /// when that made it "maybe" (it wasn't noted before).
+    @discardableResult
+    public func sending(_ key: String) throws -> Bool {
         try lock.withLock {
-            if entries[key] == nil { entries[key] = .maybe }
-            try append(key, "~")
+            let new = entries[key] == nil
+            if new { entries[key] = .maybe }
+            do {
+                try append(key, "~")
+            } catch {
+                if new { entries[key] = nil }
+                throw error
+            }
+            return new
+        }
+    }
+
+    /// Photos refused a photo that `sending` made "maybe" (nothing was
+    /// added): it's not sent after all, on disk first.
+    public func refused(_ key: String) throws {
+        try lock.withLock {
+            guard entries[key] == .maybe else { return }
+            try append(key, "-")
+            entries[key] = nil
         }
     }
 
@@ -165,6 +188,10 @@ public protocol PhotosLibrary: Sendable {
     /// Whether `error` means Photos refused the stars or keywords (then
     /// the photo goes again without them).
     func refusedScore(_ error: any Error) -> Bool
+
+    /// Whether `error` (from `add`) means nothing was added: then the photo
+    /// isn't noted as maybe in Photos. Any other error leaves it "maybe".
+    func addedNothing(_ error: any Error) -> Bool
 }
 
 public enum PhotosExporter {
@@ -231,8 +258,9 @@ public enum PhotosExporter {
                     throw Exporter.ExportError(description: "\(item.file.name) changed since the folder was opened. Open the folder again to export it.")
                 }
                 let wantsScore = withScore && (item.stars > 0 || !item.keywords.isEmpty)
+                let marked: Bool
                 do {
-                    try record.sending(item.key)
+                    marked = try record.sending(item.key)
                 } catch {
                     outcome.failure = "Couldn’t note on this device what goes to Photos (\(error.localizedDescription)), so nothing more was added."
                     break
@@ -255,14 +283,21 @@ public enum PhotosExporter {
                 }
                 var id: String?
                 do {
-                    id = try await add(withScore: wantsScore)
-                } catch let refused where wantsScore && library.refusedScore(refused) {
-                    id = try await add(withScore: false)
-                    if id != nil {
-                        // Only once it went in without them: Photos won't take scores.
-                        withScore = false
-                        outcome.scoreRefused = true
+                    do {
+                        id = try await add(withScore: wantsScore)
+                    } catch let refused where wantsScore && library.refusedScore(refused) {
+                        id = try await add(withScore: false)
+                        if id != nil {
+                            // Only once it went in without them: Photos won't take scores.
+                            withScore = false
+                            outcome.scoreRefused = true
+                        }
                     }
+                } catch {
+                    // Photos refused it: not maybe there, so the next export
+                    // adds it (unless it was noted before this run).
+                    if marked, library.addedNothing(error) { try? record.refused(item.key) }
+                    throw error
                 }
                 guard let id else { break }
                 outcome.added += 1
