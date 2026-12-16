@@ -453,11 +453,11 @@ struct ExportView: View {
                 if model.waiting != nil {
                     HStack {
                         Text("Exports once that’s done.").font(.caption)
+                            .accessibilityIdentifier("export.waiting")
                         Button("Cancel") { model.cancelWaiting() }
                             .font(.caption)
                             .accessibilityIdentifier("export.waitingCancel")
                     }
-                    .accessibilityIdentifier("export.waiting")
                 }
             }
         case .copying(let p):

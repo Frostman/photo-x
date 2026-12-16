@@ -21,6 +21,8 @@ final class ExportTests: XCTestCase {
         var exportIdentical: Int?
         var exportDiffering: Int?
         var exportBlocked: String?
+        var exportWaiting: Bool?
+        var exportReconfirm: Int?
         var exportState: String?
         var exportCopied: Int?
         var exportReplaced: Int?
@@ -154,6 +156,37 @@ final class ExportTests: XCTestCase {
         XCTAssertEqual(s.exportKept, 1)
         XCTAssertEqual(s.exportReplaced, 0)
         XCTAssertNil(s.exportFailure)
+    }
+
+    /// A score change lands while the confirm alert is up and is still
+    /// being saved: the choice waits, the page is locked but for the
+    /// waiting note's Cancel, and Cancel unlocks it without exporting.
+    @MainActor
+    func testAChoiceWaitsWithThePageLockedUntilCancelled() throws {
+        let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "saving"])
+        _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
+        element(app, "export.start").tap()
+        let skip = app.alerts.buttons["Skip it"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
+        var s = try waitFor(app, "the choice waits") { $0.exportWaiting == true }
+        XCTAssertEqual(s.exportState, "idle")
+        let note = element(app, "export.waiting")
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.label.contains("Exports once"), note.label)
+        let cancel = element(app, "export.waitingCancel")
+        XCTAssertTrue(cancel.exists && cancel.isEnabled)
+        let kind = app.buttons["HIF/JPG"].firstMatch
+        XCTAssertTrue(kind.exists)
+        XCTAssertFalse(kind.isEnabled, "the page is locked")
+        XCTAssertFalse(element(app, "export.start").isEnabled)
+        screenshot(app, "export-waiting")
+
+        cancel.tap()
+        s = try waitFor(app, "cancelled") { $0.exportWaiting == false }
+        XCTAssertEqual(s.exportState, "idle")
+        XCTAssertFalse(element(app, "export.waiting").exists)
+        XCTAssertTrue(kind.isEnabled, "unlocked")
     }
 
     @MainActor

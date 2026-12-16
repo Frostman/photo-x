@@ -434,7 +434,19 @@ final class ExportModel {
         confirming = check
         replaceShort = bytesShort(.replace)
         confirmingUnsaved = Set(unsaved)
+        #if DEBUG
+        if let lands = testScoreLands, let first = photos.first {
+            testScoreLands = nil
+            scoresChanged(scores: scores, unsaved: lands == "unsaved" ? unsaved + [first.photo.stem] : unsaved, saving: lands == "saving")
+        }
+        #endif
     }
+
+    #if DEBUG
+    /// UI tests (`-PhotoXExportScoreLands`): a score change lands once, as
+    /// the confirm alert opens.
+    var testScoreLands: String?
+    #endif
 
     /// Export needs a yes first: the folder has files, or scores aren't saved.
     var needsConfirmation: Bool {

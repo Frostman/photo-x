@@ -38,6 +38,9 @@ import UniformTypeIdentifiers
 ///   with a target chosen (no picker): a fresh empty folder in the app's
 ///   temp directory; one holding a copy of DSC00001.HIF (identical), a
 ///   different DSC00002.HIF and notes.txt; or the shoot's own folder.
+/// - `-PhotoXExportScoreLands saving|unsaved`: as the Export page's confirm
+///   alert opens (the first time), a score change lands: still being saved,
+///   or one that couldn't be saved (the first photo's).
 /// - `-PhotoXPhotosFake YES`: export to Photos goes to an in-memory fake
 ///   (two albums, access granted), with a fresh record of what was added.
 enum TestLaunch {
@@ -61,6 +64,7 @@ enum TestLaunch {
         var filterDays: [String] = []
         var filterBar = false
         var exportTarget: String?
+        var exportScoreLands: String?
         var photosFake = false
         /// The synthetic fixture's photos come in bursts (`burstPlan`).
         var bursts = false
@@ -104,6 +108,8 @@ enum TestLaunch {
                 options.photosFake = value == "YES" || value == "1" || value == "true"
             case "-PhotoXExportTarget":
                 options.exportTarget = value
+            case "-PhotoXExportScoreLands":
+                if value == "saving" || value == "unsaved" { options.exportScoreLands = value }
             case "-PhotoXDemoTour":
                 options.demoTour = value == "YES" || value == "1" || value == "true"
             case "-PhotoXStillHints":
@@ -272,6 +278,7 @@ enum TestLaunch {
     @MainActor
     static func applyExportTarget(to model: ExportModel) {
         guard model.target == nil, let kind = current.exportTarget, kind != "none" else { return }
+        model.testScoreLands = current.exportScoreLands
         if kind == "source" {
             model.choose(model.folder)
             return
