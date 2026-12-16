@@ -1085,6 +1085,9 @@ final class WindowModel {
         var failed: Bool
         /// Open in another window, which shows it and owns its choices.
         var openElsewhere = false
+        /// Any needs a choice in its folder (failed, conflict or leftover),
+        /// not just a card, drive or share to answer.
+        var needsChoice = false
     }
 
     /// Unsaved changes elsewhere, one entry per folder on its volume (two
@@ -1106,8 +1109,9 @@ final class WindowModel {
             case .written: break
             // Waiting behind a write that isn't answering: keep it connected.
             case .pending: if stalled { entry.stuck = true }
-            case .failed: entry.stuck = true; entry.failed = true
-            default: entry.stuck = true
+            case .failed: entry.stuck = true; entry.failed = true; entry.needsChoice = true
+            case .slow: entry.stuck = true
+            default: entry.stuck = true; entry.needsChoice = true
             }
             byFolder[key] = entry
         }

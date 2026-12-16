@@ -1584,9 +1584,9 @@ struct UnsavedList: View {
                     if !elsewhere.isEmpty {
                         Section("Other folders") {
                             ForEach(Array(elsewhere.enumerated()), id: \.offset) { _, entry in
-                                Text(entry.openElsewhere
+                                Text(entry.openElsewhere || !entry.needsChoice
                                      ? UnsavedElsewhereBanner.line(entry)
-                                     : "\(UnsavedElsewhereBanner.scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved. Keep that card in; open its folder again to see why and choose what to do.")
+                                     : "\(UnsavedElsewhereBanner.scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved. Keep its card, drive or share connected; open its folder again to see why and choose what to do.")
                                     .font(.footnote)
                             }
                         }

@@ -240,7 +240,7 @@ struct CardTestModelTests {
         #expect(model.unsavedElsewhere.isEmpty, "the open shoot shows its own banner")
 
         model.close()
-        #expect(model.unsavedElsewhere == [.init(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: true)])
+        #expect(model.unsavedElsewhere == [.init(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: true, needsChoice: true)])
         #expect(model.stuckElsewhere == 1)
 
         // The card is back: Try again writes it and the banner goes.

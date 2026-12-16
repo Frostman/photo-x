@@ -249,6 +249,12 @@ struct WindowsTests {
         #expect(!one.photoNeedsAttention("dsc00001"), "slow isn't failed")
         #expect(export.blocked == ExportModel.notAnswering)
         #expect(two.unsavedElsewhere.map(\.count) == [2] && two.unsavedElsewhere.first?.stuck == true)
+        let entry = try #require(two.unsavedElsewhere.first)
+        #expect(!entry.needsChoice, "nothing to choose: they wait for the card, drive or share")
+        #expect(!UnsavedElsewhereBanner.line(entry).contains("see why"))
+        var closed = entry
+        closed.openElsewhere = false
+        #expect(UnsavedElsewhereBanner.line(closed) == "2 scores in \(f.a.lastPathComponent) wait for a card, drive or share that isn’t answering. Keep it connected.")
         #expect(two.unsavedCount == 2)
 
         writes.release()

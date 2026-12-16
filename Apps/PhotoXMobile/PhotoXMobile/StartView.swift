@@ -401,7 +401,10 @@ struct UnsavedElsewhereBanner: View {
     static func line(_ entry: WindowModel.UnsavedFolder) -> String {
         let notSaved = "\(scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved."
         if entry.openElsewhere { return notSaved + " It’s open in another window: see there." }
-        return entry.stuck ? notSaved + " Keep the card in and open the folder again to see why."
-                           : "Saving \(scores(entry.count)) in \(entry.name)…"
+        if entry.needsChoice { return notSaved + " Keep its card, drive or share connected and open the folder again to see why." }
+        if entry.stuck {
+            return "\(scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "waits" : "wait") for a card, drive or share that isn’t answering. Keep it connected."
+        }
+        return "Saving \(scores(entry.count)) in \(entry.name)…"
     }
 }
