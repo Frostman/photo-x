@@ -579,7 +579,7 @@ struct ExportView: View {
                 let n = check.differing.count
                 parts.append("\(n) \(n == 1 ? "file with the same name differs" : "files with the same names differ").")
                 if let short = model.replaceShort {
-                    parts.append("There isn’t space to replace \(n == 1 ? "it" : "them"): that needs \(ExportModel.size(short.need)), and \(ExportModel.size(short.free)) is free.")
+                    parts.append("There isn’t space to replace \(n == 1 ? "it" : "them") as well: that export needs \(ExportModel.size(short.need)) in all, and \(ExportModel.size(short.free)) is free.")
                 }
             }
         }

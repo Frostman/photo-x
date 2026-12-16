@@ -141,6 +141,18 @@ struct ExportModelTests {
         }
     }
 
+    /// Free space that can't be read doesn't stop Export (the run checks
+    /// again, and says so if it can't).
+    @Test func unknownFreeSpaceDoesNotBlock() async throws {
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        let model = try await model(f, write: SmallDisk(free: nil))
+        model.choose(f.target)
+        try await until { model.check != nil }
+        #expect(model.targetFree == nil && model.blocked == nil)
+        model.close()
+    }
+
     /// A sidecar lookup replaced by a newer one, or left by closing the
     /// page, stops after the file in hand.
     @Test func aReplacedOrClosedLookupStops() async throws {
@@ -231,7 +243,8 @@ final class RecordingQueues: ExportFileSystem, @unchecked Sendable {
 /// The real file system with little free space.
 struct SmallDisk: ExportFileSystem {
     let base = LocalFileSystem()
-    let free: Int64
+    /// nil: it can't be read.
+    let free: Int64?
     func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
     func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
@@ -242,9 +255,12 @@ struct SmallDisk: ExportFileSystem {
 
     final class Limited: ExportFolder {
         let inner: any ExportFolder
-        let free: Int64
-        init(inner: any ExportFolder, free: Int64) { self.inner = inner; self.free = free }
-        func availableBytes() throws -> Int64 { free }
+        let free: Int64?
+        init(inner: any ExportFolder, free: Int64?) { self.inner = inner; self.free = free }
+        func availableBytes() throws -> Int64 {
+            guard let free else { throw FileSystemError(.volume, name: ".", code: EIO) }
+            return free
+        }
         func begin(_ name: String) throws -> any ExportFileWriter { try inner.begin(name) }
         func commit(_ name: String, replacing: Bool) throws -> ExportCommit { try inner.commit(name, replacing: replacing) }
         func removeTemp(for name: String) throws { try inner.removeTemp(for: name) }

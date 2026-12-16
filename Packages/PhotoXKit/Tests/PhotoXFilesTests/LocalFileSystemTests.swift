@@ -77,3 +77,13 @@ struct LocalFileSystemTests {
         }
     }
 }
+
+struct ExportFolderTests {
+    /// Free space from a volume's counts never traps, whatever it reports.
+    @Test func freeSpaceIsCapped() {
+        #expect(LocalExportFolder.bytes(blocks: 10, of: 4096) == 40_960)
+        #expect(LocalExportFolder.bytes(blocks: .max, of: 4096) == .max)
+        #expect(LocalExportFolder.bytes(blocks: UInt64(Int64.max) / 2, of: 4) == .max)
+        #expect(LocalExportFolder.bytes(blocks: 0, of: .max) == 0)
+    }
+}

@@ -186,7 +186,13 @@ final class LocalExportFolder: ExportFolder {
     func availableBytes() throws -> Int64 {
         var s = statfs()
         guard fstatfs(fd, &s) == 0 else { throw FileSystemError(.volume, name: ".", code: errno) }
-        return Int64(s.f_bavail) * Int64(s.f_bsize)
+        return Self.bytes(blocks: s.f_bavail, of: s.f_bsize)
+    }
+
+    /// `blocks` × `size`, capped (some network volumes report made-up counts).
+    static func bytes(blocks: UInt64, of size: UInt32) -> Int64 {
+        let (bytes, overflow) = Int64(clamping: blocks).multipliedReportingOverflow(by: Int64(size))
+        return overflow ? .max : bytes
     }
 
     func begin(_ name: String) throws -> any ExportFileWriter {
