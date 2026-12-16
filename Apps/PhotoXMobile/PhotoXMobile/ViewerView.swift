@@ -1655,7 +1655,7 @@ struct UnsavedList: View {
                 Text("Keep it connected. Other scores wait until it answers.").font(.caption).foregroundStyle(.secondary)
             case .written:
                 EmptyView()
-            case .failed(let error, _) where shoot.pending[id]?.isEmpty ?? true:
+            case .failed(let error, _) where SidecarWriteQueue.canForget(status, pending: shoot.pending[id] ?? SidecarIntent()):
                 // Discarded after a save that may have landed: what's on disk is unknown.
                 Label("\(name): change discarded, but its sidecar couldn’t be checked", systemImage: "exclamationmark.triangle")
                 Text(error.description).font(.caption).foregroundStyle(.secondary)

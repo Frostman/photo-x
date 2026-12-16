@@ -582,6 +582,8 @@ struct JournalReplayTests {
         let log = SidecarWriteQueueTests.StatusLog(q, W.location())
         fs.setVolume(W.volume, for: W.folder.path)
         let steps = fs.counts.writeSteps.count
+        let status = try #require(await q.statuses[W.location()])
+        #expect(SidecarWriteQueue.canForget(status, pending: SidecarIntent()), "offered")
         #expect(await q.resolve(W.location(), .forget))
         await log.wait(for: ["written"])
         #expect(log.kinds.last == "written", "the app hears it's settled")
@@ -595,13 +597,16 @@ struct JournalReplayTests {
         #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Blue"))
     }
 
-    /// Forget is only for a photo with nothing pending.
+    /// Forget is only for a photo with nothing pending, and where a screen
+    /// offers it (`canForget`) it works.
     @Test func forgetKeepsAWaitingChange() async throws {
         let fs = W.card()
         fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
         let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await q.idle()
+        let status = try #require(await q.statuses[W.location()])
+        #expect(!SidecarWriteQueue.canForget(status, pending: W.five), "not offered")
         #expect(await !q.resolve(W.location(), .forget))
         #expect(await q.unconfirmed[W.location()] == W.five)
     }
