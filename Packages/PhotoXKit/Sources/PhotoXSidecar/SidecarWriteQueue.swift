@@ -159,10 +159,17 @@ public actor SidecarWriteQueue {
     /// `shownOnDisk`: the sidecar fields the app read and showed; used only
     /// until the queue has its own knowledge of this photo. Throws when the
     /// change can't be saved to the journal: then it must not be applied.
+    /// Also throws (`EEXIST`) when an unsaved change under this name is
+    /// another photo's (`photo`), or may be.
     public func enqueue(_ intent: SidecarIntent, at location: SidecarLocation, shownOnDisk: SidecarFields,
                         photo: PhotoCheck? = nil) throws(PendingScoresJournal.Failure) {
         guard !intent.isEmpty else { return }
         var state = photos[location] ?? PhotoState(baseline: shownOnDisk, photo: photo)
+        // Another photo under this name (e.g. reshot after a format) never
+        // joins this one's unsaved change: the user settles that one first.
+        if let known = state.photo, let photo, known != photo, known.sameAs(photo) != true {
+            throw PendingScoresJournal.Failure(code: EEXIST)
+        }
         if let journal {
             // Journaled before it's queued, or not at all.
             guard var check = state.photo ?? photo else { throw PendingScoresJournal.Failure(code: EINVAL) }

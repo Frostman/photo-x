@@ -230,6 +230,37 @@ struct JournalReplayTests {
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 
+    /// In one session: a change for another photo under a name whose
+    /// earlier change isn't written yet (a reshot frame after the card was
+    /// formatted) is refused, not merged into the earlier photo's change.
+    /// The same photo, even one that couldn't be identified, merges.
+    @Test func aChangeForAnotherPhotoInTheSameSessionIsRefused() async throws {
+        let t = CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 1)
+        for (first, second, merges) in [
+            (Self.photo, PhotoCheck(captureTime: nil, imageSize: 999), false),
+            (Self.unidentified, PhotoCheck(captureTime: nil, imageSize: 999), false),
+            (Self.unidentified, Self.unidentified, true),
+            (PhotoCheck(captureTime: t, imageSize: -1), PhotoCheck(captureTime: t, imageSize: 100), true),
+        ] {
+            let url = try journalURL()
+            let fs = W.card()
+            fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+            let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+            try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: first)
+            await q.idle()
+            if merges {
+                try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: second)
+                #expect(await q.unconfirmed[W.location()] == SidecarIntent(rating: .some("5"), label: .some("Red")))
+            } else {
+                await #expect(throws: PendingScoresJournal.Failure.self) {
+                    try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: second)
+                }
+                #expect(await q.unconfirmed[W.location()] == W.five, "the earlier photo's change, alone")
+                #expect(try PendingScoresJournal(url: url).records[W.location()]?.intent == W.five)
+            }
+        }
+    }
+
     /// A change made while the photo couldn't be identified is never
     /// matched to the photo under that name later, even one that can't be
     /// identified either: it may be another photo on a reused card.
