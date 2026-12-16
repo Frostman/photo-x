@@ -163,6 +163,7 @@ struct RawViewerTests {
         #expect(model.variant == .standard)
         try await settle(model)
         #expect(!model.showsRAW, "a RAW shown while its HIF is the one asked for")
+        #expect(model.problem != nil, "the HIF's failure is said")
         model.close()
     }
 

@@ -74,10 +74,10 @@ final class TVModel {
         self.caption = caption
     }
 
-    /// The viewer's photo `id` couldn't be read: the TV says so under its
-    /// caption, rather than keep the photo before as if it were this one.
-    func showProblem(photoID id: String, currentID: String, caption: String) {
-        guard id == currentID else { return }
+    /// The viewer's photo `id` (the one on the phone) couldn't be read: the
+    /// TV says so under its caption, rather than keep the photo before as if
+    /// it were this one.
+    func showProblem(photoID id: String, caption: String) {
         if id != photoID || caption != self.caption { captionToken += 1 }
         image = nil
         imageRAW = false

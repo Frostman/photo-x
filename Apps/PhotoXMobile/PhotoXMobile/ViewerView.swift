@@ -462,7 +462,7 @@ final class ViewerModel {
         switch result {
         case .success(let decoded):
             let loaded = decoded.image
-            if isCurrent, let width = decoded.rawWidth { rawWidth = (key.photoID, width) }
+            if isCurrent, let width = decoded.rawWidth, width > 0 { rawWidth = (key.photoID, width) }
             // Decoded for a screen that has grown since: shown meanwhile but
             // not kept, so it's decoded again at the new size.
             let outgrown = maxSize.map { $0 < screenPixels } ?? false
@@ -656,7 +656,7 @@ struct ViewerView: View {
             tv.dropDetail()
             // It couldn't be read: the TV says so (while it loads, the photo
             // before stays on).
-            if model.problem != nil { tv.showProblem(photoID: model.current.id, currentID: model.current.id, caption: caption) }
+            if model.problem != nil { tv.showProblem(photoID: model.current.id, caption: caption) }
             return nil
         }
         // The full size (zoomed in) only while it's the image on the phone:

@@ -281,7 +281,7 @@ struct TVModelTests {
     /// TV doesn't say so again while it's read once more.
     @Test func reopeningAFailedPhotoClearsTheFailure() {
         let tv = TVModel()
-        tv.showProblem(photoID: "A", currentID: "A", caption: "A")
+        tv.showProblem(photoID: "A", caption: "A")
         #expect(tv.failed)
         tv.willShow("A")
         #expect(!tv.failed && tv.photoID == nil && tv.caption.isEmpty)
@@ -303,7 +303,7 @@ struct TVModelTests {
         tv.pixels = CGSize(width: 1920, height: 1080)
         tv.began()
         defer { tv.ended() }
-        tv.showProblem(photoID: photos[1].id, currentID: photos[1].id, caption: "x")
+        tv.showProblem(photoID: photos[1].id, caption: "x")
         #expect(ViewerView.sendToTV(model, tv) != nil, "an image for the TV is made")
     }
 }
