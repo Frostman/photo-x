@@ -223,6 +223,7 @@ struct RawViewerTests {
         model.zoomChanged(to: 1.0, autoRAW: true)
         #expect(model.variant == .raw, "the switch at 100% isn't blocked")
         try await settle(model)
+        #expect(model.rawProblem != nil && model.variant == .standard, "the RAW asked for this time fails, and says so")
         model.close()
     }
 
