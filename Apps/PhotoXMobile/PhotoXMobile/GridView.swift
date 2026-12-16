@@ -141,7 +141,7 @@ struct GridView: View {
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
                 .sheet(isPresented: $showingFolderInfo) { FolderInfoView(shoot: shoot).appTextSize() }
                 .fullScreenCover(isPresented: Binding { model.export != nil } set: { if !$0 { model.closeExport() } }) {
-                    if let export = model.export { ColumnBarHost { ExportView(model: export) }.appTextSize() }
+                    if let export = model.export { ColumnBarHost(reportsColumn: false) { ExportView(model: export) }.appTextSize() }
                 }
                 .accessibilityIdentifier("grid.scroll")
                 .simultaneousGesture(MagnifyGesture()

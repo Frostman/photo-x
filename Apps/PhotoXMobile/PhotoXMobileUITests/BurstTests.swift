@@ -105,9 +105,11 @@ final class BurstTests: XCTestCase {
         let app = launch()
         let button = app.descendants(matching: .any)["grid.bursts"]
         XCTAssertTrue(button.waitForExistence(timeout: 20))
-        XCTAssertEqual(button.value as? String, "expanded")
+        // (An item in the Duo's column has no value: the tiles below say it.)
+        let ownButton = app.barColumn == nil
+        if ownButton { XCTAssertEqual(button.value as? String, "expanded") }
         button.tap()
-        XCTAssertEqual(button.value as? String, "collapsed")
+        if ownButton { XCTAssertEqual(button.value as? String, "collapsed") }
         let first = app.descendants(matching: .any)["grid.tile.DSC00002"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertTrue(first.label.contains("burst of 4, collapsed"), first.label)

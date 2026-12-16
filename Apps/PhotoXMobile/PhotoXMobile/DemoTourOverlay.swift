@@ -456,6 +456,14 @@ private struct ColumnItemReader: UIViewRepresentable {
             readSoon()
         }
 
+        private var size = CGSize.zero
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.size != size else { return }
+            size = bounds.size
+            readSoon()
+        }
+
         func readSoon() {
             Task { [weak self] in
                 for delay in [0.05, 0.4, 1.0] {

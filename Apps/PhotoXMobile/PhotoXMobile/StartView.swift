@@ -15,16 +15,7 @@ struct RootView: View {
         case .shoot(let shoot):
             // One stack for both: on the iPhone Duo their buttons go in the
             // system's column (see ColumnBar.swift).
-            ColumnBarHost {
-                Group {
-                    if let viewer = model.viewer {
-                        ViewerView(model: viewer)
-                    } else {
-                        GridView(shoot: shoot)
-                    }
-                }
-                .demoTourLayer(model)
-            }
+            ColumnBarHost { ShootScreen(shoot: shoot) }
             // The viewer hides the clock. Outside the stack: inside, it would
             // take the Duo's column with it.
             .statusBarHidden(model.viewer != nil)
@@ -32,6 +23,23 @@ struct RootView: View {
             // the phone shows.
             .tvAccessory(model.tv) { model.tvContent() }
         }
+    }
+}
+
+/// The grid, or the viewer over it, with the tour's layer.
+struct ShootScreen: View {
+    @Environment(WindowModel.self) private var model
+    var shoot: WindowModel.Shoot
+
+    var body: some View {
+        Group {
+            if let viewer = model.viewer {
+                ViewerView(model: viewer)
+            } else {
+                GridView(shoot: shoot)
+            }
+        }
+        .demoTourLayer(model)
     }
 }
 

@@ -6,8 +6,8 @@ import UIKit
 // toolbar items with an icon and a title, in a NavigationStack. PhotoX puts
 // its grid's and viewer's buttons there only where the system has such a
 // bar (`toolbarVerticalEdge` isn't nil); everywhere else (iPads, other
-// iPhones, the Duo open in portrait) the stack's bars stay hidden and the
-// screens keep their own buttons, exactly as before.
+// iPhones, the Duo open in portrait) the screens keep their own buttons,
+// exactly as before.
 
 extension EnvironmentValues {
     /// The side of the screen the system's column of toolbar items is on;
@@ -15,41 +15,53 @@ extension EnvironmentValues {
     @Entry var barColumn: HorizontalEdge? = nil
 }
 
-/// A NavigationStack used only to hold the column's toolbar items. Always
-/// there (a fold or a turn mustn't rebuild what's inside it); its bars are
-/// hidden unless the system shows a column.
+/// A NavigationStack used only to hold the column's toolbar items, on a
+/// device that has shown a column (the Duo). It stays once there (a fold or
+/// a turn mustn't rebuild what's inside it), its bars hidden while there's
+/// no column. Where no column has shown (iPads, other iPhones) there is no
+/// stack at all: the screens as they always were. (Measured on iOS 27.2:
+/// in the stack, an iPad's viewer sometimes kept drawing a control a
+/// setting had just removed.)
 struct ColumnBarHost<Content: View>: View {
-    @ViewBuilder var content: Content
+    /// Records the column's side in the window's model (the grid and
+    /// viewer's host; not a page presented over them).
+    var reportsColumn = true
+    /// Built inside the stack: content made outside it and passed in
+    /// misses updates from what it observes.
+    @ViewBuilder var content: () -> Content
+    @Environment(\.toolbarVerticalEdge) private var edge
+    @Environment(WindowModel.self) private var model
     /// The window's own top inset, outside the stack.
     @State private var top: CGFloat = 0
 
     var body: some View {
-        NavigationStack { ColumnBarContent(content: content, top: top) }
-            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { top = $0 }
+        if edge != nil || model.app.columnSeen {
+            NavigationStack { ColumnBarContent(content: content, top: top, reportsColumn: reportsColumn) }
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { top = $0 }
+                .onChange(of: edge, initial: true) { if edge != nil { model.app.columnSeen = true } }
+        } else {
+            content()
+        }
     }
 }
 
 private struct ColumnBarContent<Content: View>: View {
-    let content: Content
+    let content: () -> Content
     let top: CGFloat
+    let reportsColumn: Bool
     @Environment(\.toolbarVerticalEdge) private var edge
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        Group {
-            if edge != nil {
-                // With items in it, the stack adds an empty band of top inset
-                // (24 pt): the window's own top inset instead.
-                content
-                    .ignoresSafeArea(.container, edges: .top)
-                    .safeAreaPadding(.top, top)
-            } else {
-                content
-            }
-        }
-        .environment(\.barColumn, edge)
-        .columnBarVisibility(edge)
-        .onChange(of: edge, initial: true) { model.barColumn = edge }
+        // With items in it, the stack adds an empty band of top inset (24
+        // pt): the window's own top inset instead. One branch either way, so
+        // a fold or a turn keeps what's inside (its scroll position, sheets).
+        content()
+            .ignoresSafeArea(.container, edges: edge != nil ? .top : [])
+            .safeAreaPadding(.top, edge != nil ? top : 0)
+            .environment(\.barColumn, edge)
+            .columnBarVisibility(edge)
+            .onChange(of: edge, initial: true) { if reportsColumn { model.barColumn = edge } }
     }
 }
 

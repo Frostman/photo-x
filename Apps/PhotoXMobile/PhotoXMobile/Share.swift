@@ -251,6 +251,9 @@ struct ShareButton: View {
     /// window to look in).
     var inColumn = false
     var windowAnchor: Anchor? = nil
+    /// Shows an alert (title, message) for it: in the column the item may be
+    /// in the overflow menu, where its own alerts can't show.
+    var report: ((_ title: String, _ message: String) -> Void)? = nil
     @State private var preparing = false
     @State private var demoNote = false
     @State private var problem: String?
@@ -260,7 +263,9 @@ struct ShareButton: View {
         let choices = ShareCopies.choices(for: photo)
         Group {
             if demo {
-                Button { demoNote = true } label: { label }
+                Button {
+                    if let report { report(Self.demoTitle, Self.demoMessage) } else { demoNote = true }
+                } label: { label }
             } else if choices.count > 1 {
                 Menu {
                     ForEach(choices, id: \.self) { choice in
@@ -282,15 +287,15 @@ struct ShareButton: View {
         // After the identifier, and hidden: the anchor is never a second
         // "viewer.share" element.
         .background(AnchorView(anchor: anchor).accessibilityHidden(true))
-        .alert("Couldn't share", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
+        .alert(Self.problemTitle, isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK") { problem = nil }
         } message: {
             Text(problem ?? "")
         }
-        .alert("This is where the demo stops", isPresented: $demoNote) {
+        .alert(Self.demoTitle, isPresented: $demoNote) {
             Button("OK") { demoNote = false }
         } message: {
-            Text("With your own photos, Share sends a copy to Photos, AirDrop, Files or another app.")
+            Text(Self.demoMessage)
         }
     }
 
@@ -321,40 +326,51 @@ struct ShareButton: View {
                     sharing.wrappedValue = false
                     return
                 }
-                guard let view = sourceView, present(copies, from: view, onClose: { sharing.wrappedValue = false }) else {
+                guard let (view, rect) = source, present(copies, from: view, rect: rect, onClose: { sharing.wrappedValue = false }) else {
                     ShareCopies.remove(copies)
                     sharing.wrappedValue = false
-                    problem = "The share sheet couldn't open. Try again."
+                    fail("The share sheet couldn't open. Try again.")
                     return
                 }
             case .failure(let error):
                 sharing.wrappedValue = false
-                problem = (error as? ShareCopies.CopyError)?.description ?? "Couldn't make a copy to share: \(error)"
+                fail((error as? ShareCopies.CopyError)?.description ?? "Couldn't make a copy to share: \(error)")
             }
         }
     }
 
     typealias Choice = ShareCopies.Choice
 
+    static let problemTitle = "Couldn't share"
+    static let demoTitle = "This is where the demo stops"
+    static let demoMessage = "With your own photos, Share sends a copy to Photos, AirDrop, Files or another app."
+
+    private func fail(_ text: String) {
+        if let report { report(Self.problemTitle, text) } else { problem = text }
+    }
+
     /// Where the share sheet comes from: this button, or its item in the
-    /// Duo's column (else the window's anchor, should the item's view not be found).
-    private var sourceView: UIView? {
-        guard inColumn else { return anchor.view }
-        let window = windowAnchor?.view?.window
-        return ColumnItems.view("viewer.share", in: window) ?? windowAnchor?.view
+    /// Duo's column; else (the item in the overflow menu) the viewer's top
+    /// corner beside the column.
+    private var source: (UIView, CGRect)? {
+        guard inColumn else { return anchor.view.map { ($0, $0.bounds) } }
+        guard let viewer = windowAnchor?.view else { return nil }
+        if let item = ColumnItems.view("viewer.share", in: viewer.window) { return (item, item.bounds) }
+        let edge = viewer.effectiveUserInterfaceLayoutDirection == .rightToLeft ? viewer.bounds.minX : viewer.bounds.maxX - 1
+        return (viewer, CGRect(x: edge, y: viewer.bounds.minY + 40, width: 1, height: 1))
     }
 
     /// Presents the system share sheet over whatever is on screen. False
     /// when it can't (no window, or something on top is closing).
     /// The copies stay in use until the sheet itself is gone (`ShareCopies.Sheet`).
-    private func present(_ copies: [URL], from view: UIView, onClose: @escaping @MainActor () -> Void) -> Bool {
+    private func present(_ copies: [URL], from view: UIView, rect: CGRect, onClose: @escaping @MainActor () -> Void) -> Bool {
         guard var top = view.window?.rootViewController else { return false }
         while let next = top.presentedViewController { top = next }
         guard !top.isBeingDismissed, !top.isBeingPresented else { return false }
         let sheet = ShareSheet(activityItems: copies, applicationActivities: nil)
         let session = ShareCopies.Sheet(copies)
         sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = view.bounds
+        sheet.popoverPresentationController?.sourceRect = rect
         sheet.completionWithItemsHandler = { activity, completed, _, _ in
             MainActor.assumeIsolated {
                 // Not after an activity cancelled back to the open sheet.

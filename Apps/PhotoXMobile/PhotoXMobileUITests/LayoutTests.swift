@@ -67,6 +67,16 @@ final class LayoutTests: XCTestCase {
             : CGRect(x: w.maxX - columnWidth, y: w.minY, width: columnWidth, height: w.height)
     }
 
+    /// The column shows on the Duo open in landscape, and closed; nowhere
+    /// else (iPads, other iPhones, the Duo open in portrait).
+    @MainActor
+    private func checkColumnShows(_ app: XCUIApplication, _ side: String?, _ where: String,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        let w = app.windows.firstMatch.frame
+        let expected = isDuo && (w.width > w.height || max(w.width, w.height) < 700)
+        XCTAssertEqual(side != nil, expected, "column: \(side ?? "none") (\(`where`))", file: file, line: line)
+    }
+
     /// Each control is an item in the column: there, and tappable.
     @MainActor
     private func checkInColumn(_ app: XCUIApplication, _ ids: [String], _ side: String, _ where: String,
@@ -202,7 +212,9 @@ final class LayoutTests: XCTestCase {
             checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "shoot.stats",
                                 "shoot.shown", "filter.days", "filter.kind.rejected", "filter.kind.unrated"], "grid \(name)")
             XCTAssertTrue(element(app, "grid.tile.DSC00001").isHittable, "first tile (grid \(name))")
-            if let side = try barColumn(app) {
+            let side = try barColumn(app)
+            checkColumnShows(app, side, "grid \(name)")
+            if let side {
                 // The Duo: the header's buttons are the column's items, and
                 // the thumbnails run on under it.
                 checkInColumn(app, ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.filter"], side, "grid \(name)")
@@ -248,6 +260,7 @@ final class LayoutTests: XCTestCase {
                 let window = app.windows.firstMatch.frame
                 checkControls(app, controls, "viewer \(name) \(hand)")
                 let side = try barColumn(app)
+                checkColumnShows(app, side, "viewer \(name) \(hand)")
                 let star = element(app, "rating.star").frame.midX
                 // Left-handed: on the left; else on the thumb's side, or
                 // beside the Duo's column wherever it is.
@@ -317,6 +330,7 @@ final class LayoutTests: XCTestCase {
         checkDuoIsOpen(app)
         let side = try barColumn(app)
         let name = rotate(app, nil)
+        checkColumnShows(app, side, "grid \(name)")
 
         // The setting, only where there's a column.
         element(app, "grid.settings").tap()

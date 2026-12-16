@@ -100,7 +100,9 @@ final class GridFilterTests: XCTestCase {
         app.launch()
         XCTAssertTrue(element(app, "grid.tile.DSC00001").waitForExistence(timeout: 20))
         let button = app.buttons["grid.filter"]
-        XCTAssertEqual(button.value as? String, "off, bar closed")
+        // (An item in the Duo's column has no value: the bar and snapshot say it.)
+        let ownButton = app.barColumn == nil
+        if ownButton { XCTAssertEqual(button.value as? String, "off, bar closed") }
         XCTAssertFalse(element(app, "filter.bar").exists)
         XCTAssertFalse(element(app, "shoot.shown").exists, "no shown count without a filter")
         XCTAssertEqual(element(app, "shoot.stats").label, "24 photos, 12 rated, 4 rejected, 8 unrated")
@@ -116,7 +118,7 @@ final class GridFilterTests: XCTestCase {
         XCTAssertTrue(five.isSelected)
         _ = try waitFor(app, "5★ and 3★") { $0.shown == 8 && $0.filter == "3,5" }
         XCTAssertEqual(element(app, "shoot.shown").label, "8 shown")
-        XCTAssertEqual(button.value as? String, "on, bar open")
+        if ownButton { XCTAssertEqual(button.value as? String, "on, bar open") }
         let expected: Set<String> = ["01", "04", "07", "10", "13", "16", "19", "22"]
         XCTAssertEqual(tiles(app), expected)
         screenshot(app, "filter-bar")
@@ -130,7 +132,7 @@ final class GridFilterTests: XCTestCase {
         // The bar hides; the filter stays (the button says so).
         button.tap()
         XCTAssertTrue(element(app, "filter.bar").waitForNonExistence(timeout: 5))
-        XCTAssertEqual(button.value as? String, "on, bar closed")
+        if ownButton { XCTAssertEqual(button.value as? String, "on, bar closed") }
         XCTAssertEqual(try snapshot(app).shown, 8)
 
         element(app, "grid.tile.DSC00004").tap()
@@ -159,7 +161,7 @@ final class GridFilterTests: XCTestCase {
         reset.tap()
         _ = try waitFor(app, "all shown") { $0.shown == 24 && $0.filter == "" }
         XCTAssertFalse(reset.isEnabled)
-        XCTAssertEqual(button.value as? String, "off, bar open")
+        if ownButton { XCTAssertEqual(button.value as? String, "off, bar open") }
     }
 
     /// The days list counts photos that pass the other filters; picking

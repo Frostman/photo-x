@@ -53,19 +53,22 @@ final class FilmstripTests: XCTestCase {
         let app = launch()
         let strip = open(app, "DSC00003")
         XCTAssertEqual(strip.value as? String, "photo 3 of 24")
-        let close = app.descendants(matching: .any)["viewer.close"]
+        // The bottom row's left end (Grid may be in the Duo's column).
+        let pill = app.descendants(matching: .any)["viewer.position"]
         let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? ""
         if device.contains("iPad Pro") {
-            XCTAssertGreaterThan(strip.frame.minX, close.frame.maxX, "an iPad Pro has room between the buttons")
+            XCTAssertGreaterThan(strip.frame.minX, pill.frame.maxX, "an iPad Pro has room between the buttons")
             XCTAssertEqual(strip.frame.midX, app.windows.firstMatch.frame.midX, accuracy: 1, "centred on the screen")
         }
-        if strip.frame.minX > close.frame.maxX {
-            XCTAssertEqual(strip.frame.maxY, close.frame.maxY, accuracy: 1, "between the buttons, bottoms in line")
-            let pill = app.descendants(matching: .any)["viewer.position"]
-            XCTAssertEqual(pill.frame.maxY, close.frame.maxY, accuracy: 1, "the position pill's bottom too")
-            XCTAssertEqual(app.descendants(matching: .any)["score.pill"].frame.maxY, close.frame.maxY, accuracy: 1, "and the score pill's")
+        if strip.frame.minX > pill.frame.maxX {
+            XCTAssertEqual(strip.frame.maxY, pill.frame.maxY, accuracy: 1, "between the buttons, bottoms in line")
+            XCTAssertEqual(app.descendants(matching: .any)["score.pill"].frame.maxY, pill.frame.maxY, accuracy: 1, "and the score pill's")
+            if app.barColumn == nil {
+                let close = app.descendants(matching: .any)["viewer.close"]
+                XCTAssertEqual(close.frame.maxY, pill.frame.maxY, accuracy: 1, "the buttons' bottoms too")
+            }
         } else {
-            XCTAssertLessThanOrEqual(strip.frame.maxY, close.frame.minY, "its own row above the buttons")
+            XCTAssertLessThanOrEqual(strip.frame.maxY, pill.frame.minY, "its own row above the buttons")
         }
         shot(app, "filmstrip")
         // The photo on screen is 57 pt wide (3:2 at 38 pt), then 4 + 2 pt,
@@ -114,9 +117,10 @@ final class FilmstripTests: XCTestCase {
     func testAboveTheButtons() throws {
         let app = launch(["-filmstripAbove", "YES"])
         let strip = open(app, "DSC00003")
-        let close = app.descendants(matching: .any)["viewer.close"]
-        XCTAssertLessThanOrEqual(strip.frame.maxY, close.frame.minY, "above the buttons")
-        XCTAssertLessThanOrEqual(strip.frame.minX, close.frame.minX + 1, "from the left edge")
+        // The bottom row's left end (Grid may be in the Duo's column).
+        let pill = app.descendants(matching: .any)["viewer.position"]
+        XCTAssertLessThanOrEqual(strip.frame.maxY, pill.frame.minY, "above the buttons")
+        XCTAssertLessThanOrEqual(strip.frame.minX, pill.frame.minX + 1, "from the left edge")
         let star = app.descendants(matching: .any)["rating.star"]
         XCTAssertTrue(star.exists)
         XCTAssertLessThanOrEqual(star.frame.maxY, strip.frame.minY, "the rating buttons stay clear of it")

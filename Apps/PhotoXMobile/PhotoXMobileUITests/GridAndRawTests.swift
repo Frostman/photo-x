@@ -123,7 +123,8 @@ final class GridAndRawTests: XCTestCase {
         scroll.swipeUp()
         scroll.swipeUp()
         Thread.sleep(forTimeInterval: 1)
-        let id = try XCTUnwrap(visibleTiles(app).last, "a tile in view")
+        // (Not one whose middle is under a button of the Duo's column.)
+        let id = try XCTUnwrap(visibleTiles(app).last { app.descendants(matching: .any)[$0].isHittable }, "a tile in view")
         let tile = app.descendants(matching: .any)[id]
         tile.tap()
         XCTAssertTrue(app.buttons["viewer.close"].waitForExistence(timeout: 10))

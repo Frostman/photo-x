@@ -532,6 +532,9 @@ struct ViewerView: View {
     @State private var sharing = false
     /// A view in this window: Share in the Duo's column looks for its item there.
     @State private var windowAnchor = ShareButton.Anchor()
+    /// Share's alert when it's in the Duo's column.
+    @State private var shareNote: ShareNote?
+    struct ShareNote: Equatable { var title: String; var message: String }
     @State private var jumpText = ""
     /// The photo a score key is being saved for.
     @State private var scoringKey: String?
@@ -631,6 +634,11 @@ struct ViewerView: View {
             Button("Cancel", role: .cancel) {}
         }
         .modifier(ScoringErrorAlert())
+        .alert(shareNote?.title ?? "", isPresented: Binding { shareNote != nil } set: { if !$0 { shareNote = nil } }) {
+            Button("OK") { shareNote = nil }
+        } message: {
+            Text(shareNote?.message ?? "")
+        }
         .environment(\.colorScheme, .dark)
         .toolbar { columnItems }
         .columnBarVisibility(column)
@@ -655,7 +663,8 @@ struct ViewerView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
                             isCurrent: { [model] id in model.current.id == id }, demo: app.isDemo,
-                            inColumn: true, windowAnchor: windowAnchor)
+                            inColumn: true, windowAnchor: windowAnchor,
+                            report: { shareNote = ShareNote(title: $0, message: $1) })
             }
             .visibilityPriority(.low)
             if app.tv.available {
@@ -1720,6 +1729,7 @@ struct ColumnRatingButton: View {
         .badge(marked ? Text("!") : nil)
         .accessibilityLabel("Label \(name)")
         .accessibilityIdentifier("rating.label")
+        .accessibilityValue(marked ? "unsaved" : "")
     }
 
     private var starItem: some View {
@@ -1734,6 +1744,7 @@ struct ColumnRatingButton: View {
         .badge(marked ? Text("!") : Text("\(app.defaultRating.stars)"))
         .accessibilityLabel("Star, \(app.defaultRating.stars)")
         .accessibilityIdentifier("rating.star")
+        .accessibilityValue(marked ? "unsaved" : "")
     }
 
     /// Like the button beside the column: shows what a tap sets (on a
@@ -1760,6 +1771,7 @@ struct ColumnRatingButton: View {
         .badge(marked ? Text("!") : nil)
         .accessibilityLabel(title)
         .accessibilityIdentifier("rating.reject")
+        .accessibilityValue(marked ? "unsaved" : "")
     }
 
     /// The same path as the buttons beside the column (the sidecar write queue via `score`).

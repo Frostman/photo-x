@@ -50,7 +50,8 @@ final class TVTests: XCTestCase {
         XCTAssertTrue(tile.waitForExistence(timeout: 20))
         let button = app.buttons["tv.button"]
         XCTAssertTrue(button.waitForExistence(timeout: 5), "the grid's TV button")
-        XCTAssertEqual(button.value as? String, "not connected")
+        // (An item in the Duo's column has no value.)
+        if app.barColumn == nil { XCTAssertEqual(button.value as? String, "not connected") }
         button.tap()
         let help = app.descendants(matching: .any)["tv.help"]
         XCTAssertTrue(help.waitForExistence(timeout: 5), "how to connect a TV")
