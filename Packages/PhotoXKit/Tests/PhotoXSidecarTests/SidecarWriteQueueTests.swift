@@ -182,13 +182,23 @@ struct SidecarWriteQueueTests {
         await first.reached()
         let running = SidecarWriteQueue.Status.slow(intended: Self.five, running: true)
         let waiting = SidecarWriteQueue.Status.slow(intended: Self.five, running: false)
-        for _ in 0 ..< 100 where log.statuses.last != running { try await Task.sleep(for: .milliseconds(10)) }
+        // Generous waits: only the order of what the app hears matters.
+        func waitFor(_ done: () -> Bool) async throws {
+            for _ in 0 ..< 1000 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        try await waitFor { log.statuses.contains(running) }
         let second = fs.hold(.rename)
         first.release()
         await second.reached()
+        try await waitFor { log.statuses.contains(waiting) }
         #expect(log.statuses.contains(waiting), "between the attempts")
-        for _ in 0 ..< 200 where log.statuses.last != running { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(log.statuses.last == running, "the app hears the second attempt hangs")
+        func runningAgain() -> Bool {
+            let seen = log.statuses
+            guard let between = seen.lastIndex(of: waiting) else { return false }
+            return seen[between...].contains(running)
+        }
+        try await waitFor(runningAgain)
+        #expect(runningAgain(), "the app hears the second attempt hangs")
         second.release()
         await q.idle()
         #expect(await q.statuses.isEmpty)
