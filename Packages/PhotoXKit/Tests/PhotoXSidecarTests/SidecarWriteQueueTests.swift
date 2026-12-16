@@ -79,10 +79,10 @@ struct SidecarWriteQueueTests {
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: Self.green4)
         await gate.reached()
-        for _ in 0 ..< 200 where await q.statuses[W.location()] != .slow(intended: Self.five) {
+        for _ in 0 ..< 200 where await q.statuses[W.location()] != .slow(intended: Self.five, running: true) {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(await q.statuses[W.location()] == .slow(intended: Self.five))
+        #expect(await q.statuses[W.location()] == .slow(intended: Self.five, running: true))
         #expect(await q.statuses[W.location("DSC00002.xmp")] == .pending(intended: Self.five), "waiting behind it")
         #expect(fs.counts.writeSteps.filter { $0.hasPrefix("create") }.count == 1, "the one write, still running")
         gate.release()
@@ -149,23 +149,49 @@ struct SidecarWriteQueueTests {
     }
 
     /// A slow write that then fails and is retried stays reported as slow
-    /// through the retry delay, until a write succeeds.
+    /// through the retry delay (not running: nothing waits behind it),
+    /// until a write succeeds.
     @Test func aSlowWriteStaysReportedThroughItsRetries() async throws {
         let fs = W.card()
         let gate = fs.hold(.rename)
         fs.failNext(.rename, code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.milliseconds(300)], slowAfter: .milliseconds(50))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.seconds(1)], slowAfter: .milliseconds(50))
         let log = StatusLog(q, W.location())
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await gate.reached()
         await log.wait(for: ["pending", "slow"])
         gate.release()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(await q.statuses[W.location()] == .slow(intended: Self.five), "still reported while it waits to retry")
+        let waiting = SidecarWriteQueue.Status.slow(intended: Self.five, running: false)
+        for _ in 0 ..< 80 where await q.statuses[W.location()] != waiting { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await q.statuses[W.location()] == waiting, "still reported while it waits to retry")
         await q.idle()
         await log.wait(for: ["pending", "slow", "written"])
         #expect(log.kinds == ["pending", "slow", "written"])
         #expect(try W.fields(fs) == Self.five)
+    }
+
+    /// After a slow write failed for good, Retry all starts afresh: pending,
+    /// and slow again only if the new attempt hangs too.
+    @Test func retryingASlowWriteThatFailedStartsAfresh() async throws {
+        let fs = W.card()
+        let gate = fs.hold(.rename)
+        fs.failNext(.rename, code: EROFS)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [], slowAfter: .milliseconds(50))
+        let log = StatusLog(q, W.location())
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await gate.reached()
+        await log.wait(for: ["pending", "slow"])
+        gate.release()
+        await q.idle()
+        await log.wait(for: ["pending", "slow", "failed"])
+        let again = fs.hold(.rename)
+        await q.retryWaiting()
+        await again.reached()
+        await log.wait(for: ["pending", "slow", "failed", "pending", "slow"])
+        again.release()
+        await q.idle()
+        await log.wait(for: ["pending", "slow", "failed", "pending", "slow", "written"])
+        #expect(log.kinds == ["pending", "slow", "failed", "pending", "slow", "written"])
     }
 
     /// A slow write that fails for good is reported as failed.

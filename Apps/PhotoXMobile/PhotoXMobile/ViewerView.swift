@@ -1644,6 +1644,9 @@ struct UnsavedList: View {
                 } else {
                     Label("\(name): saving…", systemImage: "arrow.triangle.2.circlepath")
                 }
+            case .slow(_, running: false):
+                Label("\(name): not saved yet, the card, drive or share stopped answering; trying again", systemImage: "hourglass")
+                Text("Keep it connected.").font(.caption).foregroundStyle(.secondary)
             case .slow:
                 // Nothing pending: it's reading the sidecar (after a Discard or a leftover choice).
                 Label(shoot.pending[id]?.isEmpty ?? true ? "\(name): checking its sidecar, the card, drive or share isn’t answering"

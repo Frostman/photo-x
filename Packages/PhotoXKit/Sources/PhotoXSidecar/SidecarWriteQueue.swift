@@ -47,10 +47,12 @@ public actor SidecarWriteQueue {
         /// An interrupted write's temp file needs Apply or Discard first.
         case leftover(LeftoverTemp, intended: SidecarFields)
         /// A write ran longer than `slowAfter` (the card, drive or share isn't
-        /// answering). It keeps running and may still land; writes for other
-        /// photos wait behind it. Reported, through retries too, until a
-        /// write of this photo succeeds (or a failure needs the user).
-        case slow(intended: SidecarFields)
+        /// answering). `running`: it's still going and may still land; writes
+        /// for other photos wait behind it. Not running: that attempt hung
+        /// and failed, and the photo waits to retry. Reported until a write
+        /// of this photo succeeds, a failure needs the user (`failed` and
+        /// the like), or the user retries (a fresh attempt).
+        case slow(intended: SidecarFields, running: Bool)
     }
 
     public struct Event: Sendable, Equatable {
@@ -117,8 +119,8 @@ public actor SidecarWriteQueue {
         /// What an attempt that failed after its rename may have put on
         /// disk: finding exactly that is our own write, not a conflict.
         var mayHaveLanded: SidecarFields?
-        /// A write ran longer than `slowAfter`; reported until a write of
-        /// this photo succeeds or the user resolves it.
+        /// A write ran longer than `slowAfter`; reported (`Status.slow`) until
+        /// a write of this photo succeeds, it's blocked, or the user retries.
         var slow = false
     }
 
@@ -400,6 +402,7 @@ public actor SidecarWriteQueue {
         for (location, var state) in photos {
             guard case .failed? = state.blocked else { continue }
             state.blocked = nil
+            state.slow = false
             state.attempts = 0
             state.retryAt = nil
             photos[location] = state
@@ -516,6 +519,7 @@ public actor SidecarWriteQueue {
                 // newer change waits with it.
                 state.leftoverAction = .discardChange
                 state.inFlight = false
+                state.slow = false
                 state.blocked = .failed(error as? SidecarWriteError
                     ?? .io(FileSystemError(.read, name: location.sidecarName, code: EIO)))
                 photos[location] = state
@@ -602,6 +606,7 @@ public actor SidecarWriteQueue {
                     }
                 }
                 state.inFlight = false
+                state.slow = false
                 state.blocked = .failed(failure)
                 photos[location] = state
                 emit(location)
@@ -679,6 +684,8 @@ public actor SidecarWriteQueue {
                 state.blocked = .failed(writeError)
             }
         }
+        // A failure, conflict or leftover is reported as that.
+        if state.blocked != nil { state.slow = false }
         photos[location] = state
         emit(location)
         forgetIfDone(location)
@@ -705,7 +712,7 @@ public actor SidecarWriteQueue {
 
     private static func status(of s: PhotoState) -> Status {
         let intended = s.pending.applied(to: s.baseline)
-        if s.slow, s.blocked == nil { return .slow(intended: intended) }
+        if s.slow, s.blocked == nil { return .slow(intended: intended, running: s.inFlight) }
         switch s.blocked {
         case .failed(let e)?: return .failed(e, intended: intended)
         case .changedElsewhere(let onDisk)?: return .changedElsewhere(onDisk: onDisk, intended: intended)

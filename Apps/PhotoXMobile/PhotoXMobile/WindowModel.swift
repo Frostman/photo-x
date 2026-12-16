@@ -999,7 +999,8 @@ final class WindowModel {
     }
 
     /// The photo has a change that failed, conflicts or waits for a
-    /// decision. A slow write isn't one of those: it's still running.
+    /// decision. A slow write isn't one of those: it's still running, or
+    /// waits to try again.
     func photoNeedsAttention(_ id: String) -> Bool {
         switch status(id) {
         case nil, .pending?, .written?, .slow?: false
@@ -1007,10 +1008,11 @@ final class WindowModel {
         }
     }
 
-    /// A write somewhere has run too long (`.slow`): the card, drive or share
-    /// isn't answering, and every other write waits behind it.
+    /// A write somewhere is running too long (`.slow`, still running): the
+    /// card, drive or share isn't answering, and every other write waits
+    /// behind it.
     var writesStalled: Bool {
-        unsettled.values.contains { if case .slow = $0 { true } else { false } }
+        unsettled.values.contains { if case .slow(_, running: true) = $0 { true } else { false } }
     }
 
     /// Photos the unsaved banner counts: the open shoot's problems, its
