@@ -152,8 +152,6 @@ struct WindowsTests {
         #expect(isShoot(two, f.a) && two.openElsewhere == nil)
     }
 
-    /// The same folder by another path (here a symbolic link) is the same
-    /// folder: two windows would write the same sidecars.
     /// Lists through the local file system; the listing of the held folder
     /// waits until `release()`.
     final class HoldingFileSystem: FileSystem {
@@ -205,6 +203,8 @@ struct WindowsTests {
         await opening.value
     }
 
+    /// The same folder by another path (here a symbolic link) is the same
+    /// folder: two windows would write the same sidecars.
     @Test func theSameFolderByAnotherPathIsRefused() async throws {
         let f = try folders()
         let link = FileManager.default.temporaryDirectory.appending(path: "WindowsTests-link-\(UUID().uuidString)")
