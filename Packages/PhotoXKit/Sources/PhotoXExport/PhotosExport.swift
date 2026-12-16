@@ -70,8 +70,9 @@ public struct PhotosPlan: Sendable, Equatable {
 /// identifier (`key<TAB>identifier`). A photo left at "sending" (PhotoX was
 /// stopped in between) may or may not be in Photos: it's skipped like the
 /// sent ones, and listed apart. When Photos refuses a photo (nothing was
-/// added), `key<TAB>-` takes that "sending" line back. A line cut short by
-/// a crash is ignored.
+/// added), `-<TAB>key` takes that "sending" line back (key second: a build
+/// from before refusals reads it as a photo named "-", and the photo stays
+/// "maybe"). A line cut short by a crash is ignored.
 public final class PhotosRecord: @unchecked Sendable {
     public enum State: Sendable, Equatable {
         case sent
@@ -104,10 +105,11 @@ public final class PhotosRecord: @unchecked Sendable {
             let parts = line.split(separator: "\t", maxSplits: 1)
             guard parts.count == 2, !parts[1].isEmpty else { continue }
             let key = String(parts[0])
-            if parts[1] == "~" {
+            if key == "-" {
+                let refused = String(parts[1])
+                if entries[refused] == .maybe { entries[refused] = nil }
+            } else if parts[1] == "~" {
                 if entries[key] == nil { entries[key] = .maybe }
-            } else if parts[1] == "-" {
-                if entries[key] == .maybe { entries[key] = nil }
             } else {
                 entries[key] = .sent
             }
@@ -153,7 +155,7 @@ public final class PhotosRecord: @unchecked Sendable {
     public func refused(_ key: String) throws {
         try lock.withLock {
             guard entries[key] == .maybe else { return }
-            try append(key, "-")
+            try append("-", key)
             entries[key] = nil
         }
     }
@@ -168,7 +170,7 @@ public final class PhotosRecord: @unchecked Sendable {
     }
 
     private func append(_ key: String, _ value: String) throws {
-        let clean = key.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
+        func clean(_ s: String) -> String { s.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ") }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: url.path) {
             FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -176,7 +178,7 @@ public final class PhotosRecord: @unchecked Sendable {
         let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
         let end = try handle.seekToEnd()
-        var line = clean + "\t" + value + "\n"
+        var line = clean(key) + "\t" + clean(value) + "\n"
         if end > 0 {
             // A line cut short by a crash: end it, so it can't swallow this one.
             try handle.seek(toOffset: end - 1)

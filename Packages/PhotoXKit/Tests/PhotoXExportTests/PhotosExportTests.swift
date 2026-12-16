@@ -243,6 +243,33 @@ struct PhotosExportTests {
         #expect(record2.state(unclear.key) == .maybe && PhotosRecord(url: url).state(unclear.key) == .maybe)
     }
 
+    /// A refusal is written as `-<TAB>key`: a build from before refusals
+    /// reads that as a "sent" photo named "-", which nothing matches, and
+    /// keeps the photo "maybe" (never "sent", which would hide it).
+    @Test func aRefusalLineIsSafeForOlderBuilds() throws {
+        let s = try Scratch()
+        let url = s.root.appending(path: "r")
+        let record = PhotosRecord(url: url)
+        try record.sending("a|1|-")
+        try record.refused("a|1|-")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
+        #expect(lines == ["a|1|-\t~", "-\ta|1|-"])
+        #expect(PhotosRecord(url: url).state("a|1|-") == nil)
+        // A refusal never takes back a photo noted as sent.
+        try Data("b|2|-\tid-2\n-\tb|2|-\n".utf8).write(to: url)
+        #expect(PhotosRecord(url: url).state("b|2|-") == .sent)
+    }
+
+    /// A "sending" note that can't be written leaves the photo as it was.
+    @Test func aSendingNoteThatFailsLeavesNoMark() throws {
+        let s = try Scratch()
+        let blocker = s.root.appending(path: "file")
+        try Data("x".utf8).write(to: blocker)
+        let record = PhotosRecord(url: blocker.appending(path: "r"))
+        #expect(throws: (any Error).self) { try record.sending("a|1|-") }
+        #expect(record.state("a|1|-") == nil)
+    }
+
     /// Photos doesn't answer: Stop still stops at once, and the photo
     /// handed over is "maybe" in the record.
     @Test func stopWorksWhilePhotosIsBusy() async throws {
