@@ -924,13 +924,20 @@ final class WindowModel {
     /// checked again in its turn, from its score then: one starred (or
     /// rejected) since G was pressed is left alone, and nothing more
     /// happens once the shoot is closed or another opened. Returns how many
-    /// were rejected (changes, not frames already rejected).
+    /// were rejected (changes, not frames already rejected). Frames that
+    /// can't be scored now are left alone, and `lastError` says how many.
     @discardableResult
     func rejectRest(of id: String) async -> Int {
         guard !rejectingRest, case .shoot(let shoot) = screen else { return 0 }
         rejectingRest = true
         defer { rejectingRest = false }
         let folder = shoot.folder, mine = generation
+        let skipped = eligibleRest(of: id).compactMap { scoringBlocked($0) }
+        defer {
+            if let reason = skipped.first {
+                lastError = (skipped.count == 1 ? "1 frame wasn’t rejected. " : "\(skipped.count) frames weren’t rejected. ") + reason
+            }
+        }
         var done = 0
         for target in rejectRestTargets(of: id) {
             let previous = scoringTail

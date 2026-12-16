@@ -3,6 +3,7 @@ import PhotoXFiles
 import PhotoXModel
 import Testing
 import PhotoXIndexing
+import PhotoXSidecar
 @testable import PhotoXMobile
 
 /// The viewer's burst position and ⌘← / ⌘→, with and without a filter.
@@ -112,6 +113,26 @@ struct RejectRestTests {
         var out: [String: String] = [:]
         for p in index.photos { if let r = p.sidecar.fields?.rating { out[p.photo.stem] = r } }
         return out
+    }
+
+    /// A frame that can't be scored now (an earlier unsaved change under
+    /// its name may be another photo's) is left alone, and G says so.
+    @Test func framesThatCantBeScoredAreSkippedAndCounted() async throws {
+        let id = UUID().uuidString
+        let dir = try TestLaunch.makeSyntheticFolder(count: 12, folderName: "RejectRest-\(id)", bursts: true)
+        let journal = FileManager.default.temporaryDirectory.appending(path: "journal-\(id).log")
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: journal) }
+        let volume = try #require(try LocalFileSystem().volumeIdentity(of: dir))
+        try PendingScoresJournal(url: journal).record(.label(.red), at: SidecarLocation(folder: dir, volume: volume, sidecarName: "DSC00004.xmp"),
+                                                      photo: PhotoCheck(captureTime: nil, imageSize: 1), baseline: .empty)
+        let model = WindowModel(journalURL: journal, labsURL: nil, cardTestURL: nil,
+                                defaults: UserDefaults(suiteName: "RejectRest-\(id)")!)
+        await model.open(dir)
+        #expect(await model.rejectRest(of: "dsc00002") == 2)
+        await model.queue.idle()
+        let r = try await ratings(dir)
+        #expect(r["DSC00003"] == "-1" && r["DSC00004"] == nil && r["DSC00005"] == "-1")
+        #expect(model.lastError == "1 frame wasn’t rejected. \(WindowModel.earlierChangeBlocks)")
     }
 
     // Burst A is DSC00002–05 (positions 1–4).
