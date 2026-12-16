@@ -331,6 +331,8 @@ final class WindowModel {
         let mine = generation
         let name = displayName ?? url.lastPathComponent
         openElsewhere = nil
+        // An earlier open this one replaces is over, even if this one is refused.
+        opening = nil
         // One window per folder: taken at once, so two windows picking the
         // same folder can't both win.
         if let clash = app.claim(url, .shoot, for: self) {

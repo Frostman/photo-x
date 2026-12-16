@@ -4,6 +4,7 @@ import PhotoXFiles
 import PhotoXIndexing
 import PhotoXModel
 import PhotoXSidecar
+import Synchronization
 @testable import PhotoXMobile
 
 /// Several windows: each with its own model, sharing one `AppModel`.
@@ -153,6 +154,57 @@ struct WindowsTests {
 
     /// The same folder by another path (here a symbolic link) is the same
     /// folder: two windows would write the same sidecars.
+    /// Lists through the local file system; the listing of the held folder
+    /// waits until `release()`.
+    final class HoldingFileSystem: FileSystem {
+        let local = LocalFileSystem()
+        private let held = Mutex<URL?>(nil)
+        private let gate = DispatchSemaphore(value: 0)
+        func hold(_ folder: URL) { held.withLock { $0 = folder } }
+        func release() {
+            held.withLock { $0 = nil }
+            gate.signal()
+        }
+        func names(in folder: URL) throws(FileSystemError) -> [String] {
+            if held.withLock({ $0 == folder }) { gate.wait() }
+            return try local.names(in: folder)
+        }
+        func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try local.fingerprint(of: file) }
+        func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            try local.read(file, offset: offset, length: length)
+        }
+    }
+
+    /// A folder picked while another is being opened, and refused (it's open
+    /// in another window): the folder that was being opened is no longer,
+    /// so its unsaved scores show on the start screen again.
+    @Test func aRefusedOpenDoesntHideTheUnsavedScoresOfTheFolderItReplaced() async throws {
+        let f = try folders()
+        defer { f.remove() }
+        let reads = HoldingFileSystem()
+        let writes = CardTestModelTests.PullableFileSystem()
+        let app = AppModel(fileSystem: reads, writeFS: writes, journalURL: f.journal, labsURL: nil, cardTestURL: nil)
+        let one = app.window(for: "window-1"), two = app.window(for: "window-2")
+        // A score in B that can't be saved (the card is out), B closed.
+        await two.open(f.b)
+        writes.pulled = true
+        #expect(await two.score(.setRating(Rating(4)!), photo: "dsc00001"))
+        await waitUntil { two.photoNeedsAttention("dsc00001") }
+        two.close()
+        #expect(two.unsavedElsewhere.map(\.name) == [f.b.lastPathComponent])
+        await one.open(f.a)
+
+        // B is being opened again (its listing hangs), then A is picked.
+        reads.hold(f.b)
+        let opening = Task { await two.open(f.b) }
+        await waitUntil { if case .indexing = two.screen { true } else { false } }
+        await two.open(f.a)
+        #expect(two.screen == .start(message: "\(f.a.lastPathComponent) is open in another window."))
+        #expect(two.unsavedElsewhere.map(\.name) == [f.b.lastPathComponent], "B's unsaved score shows again")
+        reads.release()
+        await opening.value
+    }
+
     @Test func theSameFolderByAnotherPathIsRefused() async throws {
         let f = try folders()
         let link = FileManager.default.temporaryDirectory.appending(path: "WindowsTests-link-\(UUID().uuidString)")
