@@ -305,7 +305,9 @@ public actor SidecarWriteQueue {
         return true
     }
 
-    /// After a folder is opened: picks up the journal's unsaved changes for
+    /// After a folder is opened: retries its failed writes for photos still
+    /// there, lets go of changes for photos that aren't, and picks up the
+    /// journal's unsaved changes for
     /// it. `current` maps each photo's sidecar name to the photo now there
     /// and its sidecar fields as just read (nil fields: unreadable, kept
     /// for later). Changes the sidecar already holds are forgotten; the
@@ -334,11 +336,11 @@ public actor SidecarWriteQueue {
                 // The same photo: its file as just indexed is what writes check.
                 var checked = state
                 if mainFiles != nil { checked.mainFile = mainFile(location.sidecarName) }
-                if checked.recheck {
-                    // Checked: written again (Retry all held it for this).
-                    checked.recheck = false
-                }
-                if case .failed(.notTheSamePhoto)? = checked.blocked {
+                checked.recheck = false
+                // A failed write here is tried again now the folder is back
+                // (each write checks the photo first). Conflicts and
+                // leftovers still wait for the user.
+                if case .failed? = checked.blocked {
                     checked.blocked = nil
                     checked.attempts = 0
                     checked.retryAt = nil

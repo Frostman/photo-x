@@ -391,6 +391,24 @@ struct JournalReplayTests {
         #expect(fs.counts.writeSteps.contains("stat DSC00001.ARW"), "checked")
     }
 
+    /// Opening the folder again retries its waiting failures (the photo
+    /// checked first), without Retry all.
+    @Test func reopeningAFolderRetriesItsFailures() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo, mainFile: .file(Self.arw))
+        await q.idle()
+        guard case .failed(.wrongVolume, _)? = await q.statuses[W.location()] else { Issue.record("expected the card gone"); return }
+        fs.setVolume(W.volume, for: W.folder.path)
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, Self.green4)],
+                              mainFiles: ["DSC00001.xmp": Self.arw])
+        await q.idle()
+        #expect(await q.statuses.isEmpty)
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
+    }
+
     /// A failure other than the folder being gone (an I/O error as the card
     /// went), the frame reshot, Retry all: nothing written.
     @Test func anIOErrorThenAReshootIsNotWritten() async throws {
