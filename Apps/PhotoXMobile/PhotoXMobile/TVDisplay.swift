@@ -74,6 +74,20 @@ final class TVModel {
         self.caption = caption
     }
 
+    /// The viewer's photo `id` couldn't be read: the TV says so under its
+    /// caption, rather than keep the photo before as if it were this one.
+    func showProblem(photoID id: String, currentID: String, caption: String) {
+        guard id == currentID else { return }
+        if id != photoID || caption != self.caption { captionToken += 1 }
+        image = nil
+        imageRAW = false
+        photoID = id
+        self.caption = caption
+    }
+
+    /// `photoID` couldn't be read (see `showProblem`).
+    var failed: Bool { photoID != nil && image == nil }
+
     /// The phone shows `image`, the full size of its photo `id`.
     func showDetail(_ image: CGImage, photoID id: String, currentID: String, raw: Bool = false) {
         guard id == currentID else { return }
@@ -251,9 +265,16 @@ struct TVView: View {
                 }
             if let now, !now.photoOpen {
                 TVGrid(tv: tv, content: now)
-            } else if let image = tv.image {
-                // A new photo starts afresh: no easing out of the last one's zoom.
-                TVPhoto(tv: tv, image: image).id(tv.photoID)
+            } else if tv.image != nil || tv.failed {
+                if let image = tv.image {
+                    // A new photo starts afresh: no easing out of the last one's zoom.
+                    TVPhoto(tv: tv, image: image).id(tv.photoID)
+                } else {
+                    Label("Couldn’t show this photo", systemImage: "exclamationmark.triangle")
+                        .font(.system(size: max(20, height * 0.028)))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 if !tv.caption.isEmpty {
                     Text(tv.caption)
                         .font(.system(size: max(20, height * 0.028)).monospacedDigit())

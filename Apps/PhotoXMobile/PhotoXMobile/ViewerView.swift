@@ -574,24 +574,49 @@ struct ViewerView: View {
         model.current.photo.compressed.map { Self.typeName($0.name) } ?? "embedded JPG"
     }
 
+    private var tvKey: String { Self.tvKey(model) }
+
     /// Changes when the TV should get a new image: a new decode (the same
-    /// photo sharper too), or the photo's place in the shown photos.
-    private var tvKey: String {
+    /// photo sharper too), the photo's place in the shown photos, or its
+    /// read failing.
+    static func tvKey(_ model: ViewerModel) -> String {
         let image = model.image.map { "\(ObjectIdentifier($0).hashValue)" } ?? "-"
         let place = model.shownPlace
-        return "\(image) \(String(describing: model.shown)) \(place.position) \(place.count) \(place.isShown)"
+        return "\(image) \(String(describing: model.shown)) \(place.position) \(place.count) \(place.isShown) \(model.problem != nil)"
     }
 
     private func showOnTV() {
-        guard let image = model.image, let shown = model.shown, shown.photoID == model.current.id else {
-            tvBase?.cancel()
-            app.tv.dropDetail()
-            return
-        }
+        tvBase?.cancel()
         let tv = app.tv
+        guard let (image, shown, caption) = Self.sendToTV(model, tv) else { return }
+        // The TV's own image, made from the full size at the TV's size.
+        let pixels = tv.decodePixels
+        let work = Task.detached(priority: .userInitiated) {
+            TVModel.render(image, unit: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           pixels: CGSize(width: pixels, height: pixels))
+        }
+        tvBase = Task {
+            let made = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            // Still this viewer's image (the viewer or the shoot may have closed).
+            guard !Task.isCancelled, let made, model.shown == shown, app.viewer === model else { return }
+            tv.show(made.0, photoID: shown.photoID, currentID: model.current.id, caption: caption, raw: shown.raw)
+        }
+    }
+
+    /// Tells `tv` what the viewer shows. Returns the full-size image the TV
+    /// still needs an image of its own made from (zoomed in, and the TV has
+    /// none of this photo and kind yet), with its key and caption.
+    static func sendToTV(_ model: ViewerModel, _ tv: TVModel) -> (image: CGImage, shown: ViewerModel.Key, caption: String)? {
         let place = model.shownPlace
         let caption = TVModel.caption(name: model.current.id, position: place.position,
                                       count: place.count, isShown: place.isShown)
+        guard let image = model.image, let shown = model.shown, shown.photoID == model.current.id else {
+            tv.dropDetail()
+            // It couldn't be read: the TV says so (while it loads, the photo
+            // before stays on).
+            if model.problem != nil { tv.showProblem(photoID: model.current.id, currentID: model.current.id, caption: caption) }
+            return nil
+        }
         // The full size (zoomed in) only while it's the image on the phone:
         // the TV draws its sharp parts from the viewer's own copy, never
         // keeping one past the viewer's bounded cache.
@@ -601,24 +626,12 @@ struct ViewerView: View {
             // differently, lies over a HIF/JPG badly), and there may be none
             // yet (the TV joined while zoomed in): one made from it, at the
             // TV's size.
-            let pixels = tv.decodePixels
-            guard pixels > 0, tv.photoID != shown.photoID || tv.imageRAW != shown.raw else { return }
-            tvBase?.cancel()
-            let work = Task.detached(priority: .userInitiated) {
-                TVModel.render(image, unit: CGRect(x: 0, y: 0, width: 1, height: 1),
-                               pixels: CGSize(width: pixels, height: pixels))
-            }
-            tvBase = Task {
-                let made = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-                // Still this viewer's image (the viewer or the shoot may have closed).
-                guard !Task.isCancelled, let made, model.shown == shown, app.viewer === model else { return }
-                tv.show(made.0, photoID: shown.photoID, currentID: model.current.id, caption: caption, raw: shown.raw)
-            }
-            return
+            guard tv.decodePixels > 0, tv.photoID != shown.photoID || tv.imageRAW != shown.raw else { return nil }
+            return (image, shown, caption)
         }
-        tvBase?.cancel()
         tv.dropDetail()
         tv.show(image, photoID: shown.photoID, currentID: model.current.id, caption: caption, raw: shown.raw)
+        return nil
     }
 
     private func setDetails(_ open: Bool) {

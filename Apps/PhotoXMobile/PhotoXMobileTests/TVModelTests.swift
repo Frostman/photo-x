@@ -1,5 +1,8 @@
 import CoreGraphics
 import Foundation
+import ImageIO
+import PhotoXFiles
+import PhotoXIndexing
 import Testing
 @testable import PhotoXMobile
 
@@ -191,5 +194,57 @@ struct TVModelTests {
         }
         tv.follow(nil, photoID: "A", animated: true)
         #expect(tv.viewport == TVModel.Viewport(photoID: "A", rect: nil, animated: true))
+    }
+
+    /// JPEGs `DSC00001.JPG` … in a scratch folder, 1000 × 600 (`bad`: those
+    /// that aren't JPEGs inside, so they can't be decoded).
+    private func folder(count: Int, bad: Set<Int> = []) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "PhotoXTVModelTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for i in 0 ..< count {
+            let url = dir.appending(path: String(format: "DSC%05d.JPG", i + 1))
+            if bad.contains(i) {
+                try Data("not a JPEG".utf8).write(to: url)
+                continue
+            }
+            let ctx = try #require(CGContext(data: nil, width: 1000, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, try #require(ctx.makeImage()), nil)
+            #expect(CGImageDestinationFinalize(dest))
+        }
+        return dir
+    }
+
+    private func settle(_ model: ViewerModel) async throws {
+        for _ in 0 ..< 300 where model.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!model.isLoading)
+    }
+
+    /// The next photo can't be read: the TV doesn't keep the photo before
+    /// as if it were this one (it may only while this one is still loading).
+    @Test func aPhotoThatCantBeReadIsntShownAsThePhotoBefore() async throws {
+        let dir = try folder(count: 3, bad: [1])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        try #require(photos.count == 3)
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[0].id, fs: LocalFileSystem(), screenPixels: 400)
+        defer { model.close() }
+        let tv = TVModel()
+        try await settle(model)
+        _ = ViewerView.sendToTV(model, tv)
+        #expect(tv.photoID == photos[0].id && tv.image != nil)
+
+        model.go(by: 1)
+        _ = ViewerView.sendToTV(model, tv)
+        #expect(tv.photoID == photos[0].id && !tv.failed, "kept while the next one loads")
+        let loading = ViewerView.tvKey(model)
+        try await settle(model)
+        #expect(model.problem != nil && model.image == nil)
+        #expect(ViewerView.tvKey(model) != loading, "the failure reaches the TV")
+        _ = ViewerView.sendToTV(model, tv)
+        #expect(tv.photoID == photos[1].id && tv.image == nil && tv.failed, "not the photo before")
+        #expect(tv.caption == TVModel.caption(name: photos[1].id, position: 1, count: 3, isShown: true))
     }
 }
