@@ -21,6 +21,7 @@ public struct PhotosItem: Sendable, Equatable {
     /// What identifies this photo across exports: name, size and capture
     /// time to the sub-second. Another photo that shares the name (the
     /// camera's numbering restarts, two bodies) has another size or time.
+    /// Without a capture time ("-") name and size decide (`PhotosRecord.state`).
     public var key: String {
         let time = captureTime.map {
             String(format: "%04d-%02d-%02dT%02d:%02d:%02d", $0.year, $0.month, $0.day, $0.hour, $0.minute, $0.second)
@@ -113,8 +114,19 @@ public final class PhotosRecord: @unchecked Sendable {
         }
     }
 
+    /// The photo's state. One noted with its capture time and without it
+    /// (its header couldn't be read one of those times) is the same
+    /// photo: then name and size decide. Sent wins over maybe.
     public func state(_ key: String) -> State? {
-        lock.withLock { entries[key] }
+        lock.withLock {
+            guard let bar = key.lastIndex(of: "|") else { return entries[key] }
+            let file = String(key[...bar])
+            let found: [State?] = key[key.index(after: bar)...] == "-"
+                ? entries.filter { $0.key.hasPrefix(file) }.map(\.value)
+                : [entries[key], entries[file + "-"]]
+            if found.contains(.sent) { return .sent }
+            return found.contains(.maybe) ? .maybe : nil
+        }
     }
 
     public func contains(_ key: String) -> Bool { state(key) != nil }

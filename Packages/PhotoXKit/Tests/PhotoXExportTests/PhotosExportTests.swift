@@ -176,6 +176,37 @@ struct PhotosExportTests {
         #expect(gone.added == 0 && gone.failure?.contains("changed since the folder was opened") == true)
     }
 
+    /// The capture time comes from the photo's header, which a read error
+    /// can leave unread one time and not the next: the same file, sent
+    /// with or without it, is the same photo either way.
+    @Test func aPhotoSentWithoutItsCaptureTimeIsKnownWithIt() async throws {
+        let s = try Scratch()
+        let timed = try item(s, "DSC00001.HIF")
+        let untimed = PhotosItem(file: timed.file, captureTime: nil, score: .none)
+        let other = PhotosItem(file: try s.file("DSC00002.HIF", bytes: 100), captureTime: nil, score: .none)
+        let url = s.root.appending(path: "r")
+        let library = FakeLibrary()
+        _ = await PhotosExporter.run([untimed], from: s.source, album: nil, record: PhotosRecord(url: url), library: library, read: fs)
+        let again = await PhotosExporter.run([timed, other], from: s.source, album: nil, record: PhotosRecord(url: url), library: library, read: fs)
+        #expect(again.alreadyThere == 1 && again.added == 1, "known by name and size")
+        #expect(library.added.map(\.name) == ["DSC00001.HIF", "DSC00002.HIF"])
+
+        // The other way round, and "maybe" too.
+        let url2 = s.root.appending(path: "r2")
+        try PhotosRecord(url: url2).add(timed.key, identifier: "id-1")
+        try PhotosRecord(url: url2).sending(other.key)
+        let record = PhotosRecord(url: url2)
+        #expect(record.state(untimed.key) == .sent)
+        let otherTimed = PhotosItem(file: other.file, captureTime: timed.captureTime, score: .none)
+        #expect(record.state(otherTimed.key) == .maybe)
+        // Another size is another photo; two times are two photos.
+        var bigger = untimed
+        bigger.file.fingerprint.size += 1
+        #expect(record.state(bigger.key) == nil)
+        let later = PhotosItem(file: timed.file, captureTime: CaptureTime(year: 2026, month: 12, day: 5, hour: 9, minute: 14, second: 3), score: .none)
+        #expect(record.state(later.key) == nil)
+    }
+
     /// Photos refused a photo (nothing was added): it isn't "maybe in
     /// Photos", so the next export adds it. A photo Photos may have taken,
     /// or one already noted before, stays as it was.
