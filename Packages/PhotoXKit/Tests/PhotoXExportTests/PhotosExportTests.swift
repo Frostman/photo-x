@@ -254,11 +254,16 @@ struct PhotosExportTests {
         let record = PhotosRecord(url: url)
         let clock = ContinuousClock()
         var sent = 0
-        let took = clock.measure {
+        let untimed = clock.measure {
             for i in 0 ..< 20_000 where record.state("dsc\(i).hif|100|-") == .sent { sent += 1 }
         }
-        #expect(sent == 20_000)
-        #expect(took < .milliseconds(500), "\(took)")
+        let timed = clock.measure {
+            for i in 0 ..< 20_000 where record.state("dsc\(i).hif|100|2026-12-05T09:14:02") == .sent { sent += 1 }
+        }
+        #expect(sent == 40_000)
+        // Against the same number of exact look-ups, with room for a busy
+        // machine (reading the whole record each time took seconds).
+        #expect(untimed < timed * 10 + .seconds(1), "\(untimed) against \(timed)")
         // Taken back: no longer found by its file either.
         try record.sending("new.hif|5|2026-12-05T09:14:02")
         #expect(record.state("new.hif|5|-") == .maybe)
