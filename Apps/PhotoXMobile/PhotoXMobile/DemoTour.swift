@@ -135,6 +135,19 @@ final class DemoTour {
 
         /// A button on the screen's side: the label goes beside it.
         var onEdge: Bool { self == .starButton || self == .labelButton || self == .rejectButton }
+
+        /// Its accessibility ID, for the targets that can be items in the
+        /// iPhone Duo's column.
+        var columnID: String? {
+            switch self {
+            case .exportButton: "grid.export"
+            case .filterButton: "grid.filter"
+            case .labelButton: "rating.label"
+            case .starButton: "rating.star"
+            case .rejectButton: "rating.reject"
+            default: nil
+            }
+        }
     }
 
     /// Where a step happens.

@@ -39,6 +39,8 @@ struct TestSnapshot: Codable, Equatable {
     var showExposurePill: Bool?
     var showFilmstrip: Bool?
     var detailsOpen: Bool?
+    /// The iPhone Duo's column of toolbar items: "leading", "trailing", or nil (none).
+    var barColumn: String?
     /// The last key press the viewer's key responder saw.
     var lastPress: String?
     /// How far the details panel was pulled past its top, at most.
@@ -198,6 +200,7 @@ struct TestSnapshot: Codable, Equatable {
             filterDays = shoot.filter.days.map { $0?.description ?? "none" }.sorted().joined(separator: ",")
             filterBarOpen = model.filterBarOpen
             lastViewed = model.lastViewed
+            barColumn = model.barColumn.map { $0 == .leading ? "leading" : "trailing" }
             if let place = model.gridPlace {
                 gridPlace = place.key
                 gridColumns = model.gridColumns(for: place)

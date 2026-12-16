@@ -40,6 +40,57 @@ final class LayoutTests: XCTestCase {
         app.descendants(matching: .any)[id]
     }
 
+    private struct Snapshot: Decodable {
+        var barColumn: String?
+    }
+
+    /// The side of the iPhone Duo's column of toolbar items, as the app
+    /// sees it ("leading", "trailing"; nil: none).
+    @MainActor
+    private func barColumn(_ app: XCUIApplication) throws -> String? {
+        let e = element(app, "test.snapshot").firstMatch
+        XCTAssertTrue(e.waitForExistence(timeout: 5), "test snapshot missing")
+        let json = try XCTUnwrap(e.value as? String)
+        return try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)).barColumn
+    }
+
+    /// The column's width on the Duo (measured: 84 pt in every pose).
+    private let columnWidth: CGFloat = 84
+
+    /// The strip of the window the column takes.
+    @MainActor
+    private func columnStrip(_ app: XCUIApplication, _ side: String) -> CGRect {
+        let w = app.windows.firstMatch.frame
+        return side == "leading"
+            ? CGRect(x: w.minX, y: w.minY, width: columnWidth, height: w.height)
+            : CGRect(x: w.maxX - columnWidth, y: w.minY, width: columnWidth, height: w.height)
+    }
+
+    /// Each control is an item in the column: there, and tappable.
+    @MainActor
+    private func checkInColumn(_ app: XCUIApplication, _ ids: [String], _ side: String, _ where: String,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        let strip = columnStrip(app, side).insetBy(dx: -0.5, dy: -0.5)
+        for id in ids {
+            let e = element(app, id)
+            XCTAssertTrue(e.waitForExistence(timeout: 5), "\(id) missing (\(`where`))", file: file, line: line)
+            XCTAssertTrue(e.isHittable, "\(id) not tappable (\(`where`))", file: file, line: line)
+            XCTAssertTrue(strip.contains(e.frame), "\(id) \(e.frame) not in the column \(strip) (\(`where`))", file: file, line: line)
+        }
+    }
+
+    /// Each control sits just inside the column, clear of it.
+    @MainActor
+    private func checkBesideColumn(_ app: XCUIApplication, _ ids: [String], _ side: String, _ where: String,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        let strip = columnStrip(app, side)
+        for id in ids {
+            let f = element(app, id).frame
+            let gap = side == "leading" ? f.minX - strip.maxX : strip.minX - f.maxX
+            XCTAssertTrue((0 ... 20).contains(gap), "\(id) \(f) \(gap) pt from the column \(strip) (\(`where`))", file: file, line: line)
+        }
+    }
+
     @MainActor
     private func screenshot(_ app: XCUIApplication, _ name: String) {
         for (i, screen) in XCUIScreen.screens.enumerated() {
@@ -150,6 +201,21 @@ final class LayoutTests: XCTestCase {
             checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "shoot.stats",
                                 "shoot.shown", "filter.days", "filter.kind.rejected", "filter.kind.unrated"], "grid \(name)")
             XCTAssertTrue(element(app, "grid.tile.DSC00001").isHittable, "first tile (grid \(name))")
+            if let side = try barColumn(app) {
+                // The Duo: the header's buttons are the column's items, and
+                // the thumbnails run on under it.
+                checkInColumn(app, ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.filter"], side, "grid \(name)")
+                let strip = columnStrip(app, side)
+                let tiles = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'grid.tile.'"))
+                let under = tiles.allElementsBoundByIndex.contains { $0.frame.intersects(strip) }
+                XCTAssertTrue(under, "thumbnails run under the column (grid \(name))")
+                // Export's close is the column's item too.
+                element(app, "grid.export").tap()
+                checkInColumn(app, ["export.close"], side, "export \(name)")
+                screenshot(app, "export-\(name)")
+                element(app, "export.close").tap()
+                XCTAssertTrue(element(app, "export.close").waitForNonExistence(timeout: 5))
+            }
             screenshot(app, "grid-\(name)")
         }
     }
@@ -180,11 +246,22 @@ final class LayoutTests: XCTestCase {
                 let name = rotate(app, o)
                 let window = app.windows.firstMatch.frame
                 checkControls(app, controls, "viewer \(name) \(hand)")
+                let side = try barColumn(app)
                 let star = element(app, "rating.star").frame.midX
-                if leftHanded {
-                    XCTAssertLessThan(star, window.midX, "left-handed buttons (\(name))")
+                // Left-handed: on the left; else on the thumb's side, or
+                // beside the Duo's column wherever it is.
+                if leftHanded || side == "leading" {
+                    XCTAssertLessThan(star, window.midX, "\(hand)-handed buttons on the left (\(name))")
                 } else {
-                    XCTAssertGreaterThan(star, window.midX, "right-handed buttons (\(name))")
+                    XCTAssertGreaterThan(star, window.midX, "\(hand)-handed buttons on the right (\(name))")
+                }
+                if let side {
+                    // The Duo: Grid, Details and Share are the column's
+                    // items, the rating buttons just inside it.
+                    checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share"], side, "viewer \(name) \(hand)")
+                    if !leftHanded {
+                        checkBesideColumn(app, ["rating.label", "rating.star", "rating.reject"], side, "viewer \(name) \(hand)")
+                    }
                 }
                 XCTAssertTrue(element(app, "viewer.info").label.hasPrefix("DSC04176"), "same photo after turning (\(name))")
                 // Fitted: the image fills one side of the window and stays inside it.

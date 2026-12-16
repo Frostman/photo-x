@@ -460,6 +460,8 @@ extension View {
 /// size.
 struct TVButton: View {
     let tv: TVModel
+    /// An item in the iPhone Duo's column (the system draws it).
+    var inColumn = false
     @State private var showingHelp = false
 
     var body: some View {
@@ -485,7 +487,7 @@ struct TVButton: View {
                     }
             }
         }
-        .buttonStyle(.glass)
+        .modifier(GlassUnlessInColumn(inColumn: inColumn))
         .tint(tv.presenting ? .accentColor : nil)
         .foregroundStyle(tv.presenting ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
         .accessibilityValue(tv.presenting ? "showing photos" : tv.available ? "mirroring" : "not connected")
@@ -493,8 +495,12 @@ struct TVButton: View {
         .onChange(of: tv.available) { showingHelp = false }
     }
 
-    private var label: some View {
-        Label("Show on TV", systemImage: "airplay.video").labelStyle(.iconButton)
+    @ViewBuilder private var label: some View {
+        if inColumn {
+            Label("Show on TV", systemImage: "airplay.video")
+        } else {
+            Label("Show on TV", systemImage: "airplay.video").labelStyle(.iconButton)
+        }
     }
 }
 

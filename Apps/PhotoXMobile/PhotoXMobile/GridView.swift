@@ -30,6 +30,9 @@ struct GridView: View {
     /// The filter bar's date list (here, so it survives header relayouts).
     @State private var showingDays = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The side of the screen the iPhone Duo's column is on (nil: none, and
+    /// the header keeps its own buttons).
+    @Environment(\.barColumn) private var column
 
     var body: some View {
         GeometryReader { geo in
@@ -130,11 +133,13 @@ struct GridView: View {
                     if let anchor = pinch?.anchor ?? pinchAnchor ?? topID { proxy.scrollTo(anchor, anchor: .top) }
                 }
                 .scrollIndicators(.visible)
+                // Thumbnails run on under the Duo's column, as the photo does in the viewer.
+                .ignoresSafeArea(.container, edges: column == .leading ? .leading : column == .trailing ? .trailing : [])
                 .modifier(ScoringErrorAlert())
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
                 .sheet(isPresented: $showingFolderInfo) { FolderInfoView(shoot: shoot).appTextSize() }
                 .fullScreenCover(isPresented: Binding { model.export != nil } set: { if !$0 { model.closeExport() } }) {
-                    if let export = model.export { ExportView(model: export).appTextSize() }
+                    if let export = model.export { ColumnBarHost { ExportView(model: export) }.appTextSize() }
                 }
                 .accessibilityIdentifier("grid.scroll")
                 .simultaneousGesture(MagnifyGesture()
@@ -159,6 +164,47 @@ struct GridView: View {
                 }
             }
             .background { ScreenSizeReader { screen, window in model.gridPlace = GridColumns.place(screen: screen, window: window) } }
+        }
+        .toolbar { columnItems }
+        .columnBarVisibility(column)
+    }
+
+    /// The header's buttons in the iPhone Duo's column, where it shows one
+    /// (the same IDs as in the header elsewhere): Close on top, where it
+    /// never overflows; Bursts and Filter at the bottom, the last to go
+    /// into "…".
+    @ToolbarContentBuilder private var columnItems: some ToolbarContent {
+        if column != nil {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Close shoot", systemImage: "xmark") { model.close() }
+                    .accessibilityIdentifier("shoot.close")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Settings", systemImage: "gearshape") { showingSettings = true }
+                    .accessibilityIdentifier("grid.settings")
+            }
+            .visibilityPriority(.low)
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
+                    .disabled(shoot.shown.isEmpty)
+                    .accessibilityIdentifier("grid.export")
+            }
+            ToolbarItem(placement: .topBarTrailing) { TVButton(tv: model.tv, inColumn: true) }
+                .visibilityPriority(.low)
+            if !shoot.bursts.isEmpty {
+                ToolbarItem(placement: .bottomBar) {
+                    Button(model.burstsCollapsed ? "Expand bursts" : "Collapse bursts",
+                           systemImage: model.burstsCollapsed ? "rectangle.stack.fill" : "rectangle.stack") {
+                        withAnimation(.snappy(duration: 0.25)) { model.burstsCollapsed.toggle() }
+                    }
+                    .tint(model.burstsCollapsed ? .accentColor : nil)
+                    .accessibilityValue(model.burstsCollapsed ? "collapsed" : "expanded")
+                    .accessibilityIdentifier("grid.bursts")
+                }
+                .visibilityPriority(.high)
+            }
+            ToolbarItem(placement: .bottomBar) { FilterButton(shoot: shoot, inColumn: true) }
+                .visibilityPriority(.high)
         }
     }
 
@@ -214,7 +260,9 @@ struct GridView: View {
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("shoot.close")
         }
-        let close = HStack(spacing: 8) { viewButtons; shootButtons }
+        // In the Duo's column instead, where it shows one.
+        let buttons = column == nil
+        let close = HStack(spacing: 8) { if buttons { viewButtons; shootButtons } }
         // Counted once per render; the layouts below may try several.
         let counts = shoot.stats
         // The shown count goes under the stats when a row is too narrow.
@@ -233,11 +281,13 @@ struct GridView: View {
                 // Large text: the buttons get their own row.
                 chip
                 // Two rows when six buttons don't fit across.
-                ViewThatFits(in: .horizontal) {
-                    HStack { Spacer(); close }
-                    VStack(alignment: .trailing, spacing: 8) {
-                        HStack { Spacer(); viewButtons }
-                        HStack { Spacer(); shootButtons }
+                if buttons {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { Spacer(); close }
+                        VStack(alignment: .trailing, spacing: 8) {
+                            HStack { Spacer(); viewButtons }
+                            HStack { Spacer(); shootButtons }
+                        }
                     }
                 }
                 stats

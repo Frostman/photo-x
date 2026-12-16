@@ -7,12 +7,20 @@ import SwiftUI
 struct FilterButton: View {
     @Environment(WindowModel.self) private var model
     var shoot: WindowModel.Shoot
+    /// An item in the iPhone Duo's column (the system draws it; a filled
+    /// icon says a filter is on).
+    var inColumn = false
 
     var body: some View {
         let active = shoot.filter.isActive
         // Nothing is anchored on this button, so swapping styles is safe.
         Group {
-            if active {
+            if inColumn {
+                Button("Filter", systemImage: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease") {
+                    withAnimation(.snappy(duration: 0.25)) { model.filterBarOpen.toggle() }
+                }
+                .tint(active ? .accentColor : nil)
+            } else if active {
                 button.buttonStyle(.glassProminent)
             } else {
                 button.buttonStyle(.glass)
@@ -20,7 +28,8 @@ struct FilterButton: View {
         }
         .accessibilityIdentifier("grid.filter")
         .accessibilityValue("\(active ? "on" : "off"), bar \(model.filterBarOpen ? "open" : "closed")")
-        .tourTarget(.filterButton)
+        // In the column the tour finds it by its ID.
+        .tourTarget(inColumn ? nil : .filterButton)
     }
 
     private var button: some View {

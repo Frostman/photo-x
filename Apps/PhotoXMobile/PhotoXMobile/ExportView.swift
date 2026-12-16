@@ -13,6 +13,9 @@ struct ExportView: View {
     @Bindable var model: ExportModel
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.scenePhase) private var phase
+    /// The side of the screen the iPhone Duo's column is on (nil: none, and
+    /// the page keeps its own ✕).
+    @Environment(\.barColumn) private var column
     @State private var picking = false
     @State private var choosingAlbum = false
     @State private var confirming = false
@@ -82,6 +85,13 @@ struct ExportView: View {
             if picking { model.cancelWaiting() }
         }
         .interactiveDismissDisabled(model.isRunning)
+        .toolbar {
+            // Close in the Duo's column, where it shows one.
+            if column != nil {
+                ToolbarItem(placement: .cancellationAction) { closeButton }
+            }
+        }
+        .columnBarVisibility(column)
         .task {
             let folder = model.folder
             source = await FolderDetailsReader.read(folder)
@@ -95,19 +105,25 @@ struct ExportView: View {
 
     private var header: some View {
         HStack {
-            Button("Close", systemImage: "xmark") { app.closeExport() }
-                .labelStyle(.iconButton)
-                .buttonStyle(.glass)
-                .disabled(model.isRunning)
-                .accessibilityIdentifier("export.close")
+            if column == nil {
+                closeButton
+                    .labelStyle(.iconButton)
+                    .buttonStyle(.glass)
+            }
             Spacer()
             Text("Export").font(.headline)
             Spacer()
             // Balances the close button so the title stays centred.
-            IconBox { Color.clear }.padding(8).hidden()
+            if column == nil { IconBox { Color.clear }.padding(8).hidden() }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private var closeButton: some View {
+        Button("Close", systemImage: "xmark") { app.closeExport() }
+            .disabled(model.isRunning)
+            .accessibilityIdentifier("export.close")
     }
 
     private var locked: Bool { model.locksPage }

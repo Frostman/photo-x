@@ -530,6 +530,8 @@ struct ViewerView: View {
     @State private var noteNumber = 0
     /// Share is copying or its sheet is up: the viewer's keys are off.
     @State private var sharing = false
+    /// A view in this window: Share in the Duo's column looks for its item there.
+    @State private var windowAnchor = ShareButton.Anchor()
     @State private var jumpText = ""
     /// The photo a score key is being saved for.
     @State private var scoringKey: String?
@@ -556,8 +558,19 @@ struct ViewerView: View {
     /// rating buttons.
     private var panelOnSide: Bool { viewSize.width > viewSize.height && viewSize.height < 500 }
     private var panelEdge: Edge {
-        panelOnSide ? (app.settings.leftHanded ? .trailing : .leading) : .bottom
+        panelOnSide ? (ratingSide == .leading ? .trailing : .leading) : .bottom
     }
+
+    /// The side of the screen the iPhone Duo's column is on (nil: none, and
+    /// the viewer keeps its own Grid, Details, Share and TV buttons).
+    @Environment(\.barColumn) private var column
+    /// The rating buttons' side: the thumb's, or beside the Duo's column
+    /// wherever it is; left-handed puts them on the left edge.
+    private var ratingSide: HorizontalEdge {
+        app.settings.leftHanded ? .leading : (column ?? .trailing)
+    }
+    private var ratingCorner: Alignment { ratingSide == .leading ? .bottomLeading : .bottomTrailing }
+    private var rowCorner: Alignment { ratingSide == .leading ? .bottomTrailing : .bottomLeading }
     static let sidePanelWidth: CGFloat = 340
 
     var body: some View {
@@ -585,6 +598,7 @@ struct ViewerView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .background { keys }
+        .background(ShareButton.AnchorView(anchor: windowAnchor).accessibilityHidden(true))
         .onGeometryChange(for: CGSize.self) { $0.size } action: {
             viewSize = $0
             model.screenChanged(pixels: Int(max($0.width, $0.height) * displayScale))
@@ -614,6 +628,37 @@ struct ViewerView: View {
         }
         .modifier(ScoringErrorAlert())
         .environment(\.colorScheme, .dark)
+        .toolbar { columnItems }
+        .columnBarVisibility(column)
+    }
+
+    /// Grid, Details, Share and TV in the iPhone Duo's column, where it
+    /// shows one (the same IDs as under the photo elsewhere): the way back
+    /// on top, where it never overflows; Share and TV go into "…" first.
+    @ToolbarContentBuilder private var columnItems: some ToolbarContent {
+        if column != nil {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
+                    .accessibilityIdentifier("viewer.close")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Details", systemImage: app.detailsOpen ? "info.circle.fill" : "info.circle") {
+                    setDetails(!app.detailsOpen)
+                }
+                .accessibilityIdentifier("viewer.details")
+                .accessibilityValue(app.detailsOpen ? "open" : "closed")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
+                            isCurrent: { [model] id in model.current.id == id }, demo: app.isDemo,
+                            inColumn: true, windowAnchor: windowAnchor)
+            }
+            .visibilityPriority(.low)
+            if app.tv.available {
+                ToolbarItem(placement: .topBarTrailing) { TVButton(tv: app.tv, inColumn: true) }
+                    .visibilityPriority(.low)
+            }
+        }
     }
 
     /// What the photo shows when not RAW: "HIF", "JPG" or a lone ARW's
@@ -890,31 +935,17 @@ struct ViewerView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: rejectedNote)
-        .overlay(alignment: app.settings.leftHanded ? .bottomTrailing : .bottomLeading) {
+        .overlay(alignment: rowCorner) {
             // At accessibility text sizes the position pill goes above the
             // buttons, so the row stays clear of the rating side.
             let stacked = typeSize.isAccessibilitySize
-            let buttons = HStack(spacing: 10) {
-                Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
-                    .labelStyle(.iconButton)
-                    .buttonStyle(.glass)
-                    .accessibilityIdentifier("viewer.close")
-                Button("Details", systemImage: app.detailsOpen ? "info.circle.fill" : "info.circle") {
-                    setDetails(!app.detailsOpen)
-                }
-                .labelStyle(.iconButton)
-                .buttonStyle(.glass)
-                .accessibilityIdentifier("viewer.details")
-                .accessibilityValue(app.detailsOpen ? "open" : "closed")
-                ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
-                            isCurrent: { [model] id in model.current.id == id }, demo: app.isDemo)
-                // Only while a TV is connected: the grid's button says how
-                // to connect one, and the row stays as narrow as it was.
-                if app.tv.available { TVButton(tv: app.tv) }
-            }
+            // In the Duo's column instead, where it shows one.
+            let buttons = HStack(spacing: 10) { if column == nil { rowButtons } }
             Group {
-                if stacked {
-                    VStack(alignment: app.settings.leftHanded ? .trailing : .leading, spacing: 10) {
+                if column != nil {
+                    positionPill
+                } else if stacked {
+                    VStack(alignment: ratingSide == .leading ? .trailing : .leading, spacing: 10) {
                         positionPill
                         buttons
                     }
@@ -934,29 +965,52 @@ struct ViewerView: View {
         }
         .overlay(alignment: .bottom) { filmstrip }
         .animation(.snappy(duration: 0.25), value: stripPlace)
-        .overlay(alignment: app.settings.leftHanded ? .bottomLeading : .bottomTrailing) {
-            VStack(alignment: app.settings.leftHanded ? .leading : .trailing, spacing: 10) {
-                if let reason = app.scoringBlocked(model.current.id) {
-                    Text(reason)
-                        .font(.caption2)
-                        .multilineTextAlignment(app.settings.leftHanded ? .leading : .trailing)
-                        .frame(maxWidth: 220, alignment: app.settings.leftHanded ? .leading : .trailing)
-                        .padding(8).glassEffect(in: .rect(cornerRadius: 10))
-                        .accessibilityIdentifier("rating.blockedReason")
-                }
-                RatingButtons(photoID: model.current.id, rejectRest: rejectRest) { action, id in scored(action, id) }
-                if stripPlace == .above {
-                    // The filmstrip's row runs under the rating buttons.
-                    Color.clear.frame(width: 1, height: max(0, bottomRow.height + Filmstrip.height + 6 - scoreSize.height))
-                }
-                ScorePill(photoID: model.current.id)
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: {
-                        scoreSize = $0
-                        scoreWidest = max(scoreWidest, $0.width)
-                    }
-            }
-            .padding(12)
+        .overlay(alignment: ratingCorner) { ratingStack }
+    }
+
+    /// Grid, Details, Share and TV, under the photo.
+    @ViewBuilder private var rowButtons: some View {
+        Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
+            .labelStyle(.iconButton)
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("viewer.close")
+        Button("Details", systemImage: app.detailsOpen ? "info.circle.fill" : "info.circle") {
+            setDetails(!app.detailsOpen)
         }
+        .labelStyle(.iconButton)
+        .buttonStyle(.glass)
+        .accessibilityIdentifier("viewer.details")
+        .accessibilityValue(app.detailsOpen ? "open" : "closed")
+        ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
+                    isCurrent: { [model] id in model.current.id == id }, demo: app.isDemo)
+        // Only while a TV is connected: the grid's button says how
+        // to connect one, and the row stays as narrow as it was.
+        if app.tv.available { TVButton(tv: app.tv) }
+    }
+
+    /// The rating buttons over the score pill, with why they're off when they are.
+    private var ratingStack: some View {
+        VStack(alignment: ratingSide == .leading ? .leading : .trailing, spacing: 10) {
+            if let reason = app.scoringBlocked(model.current.id) {
+                Text(reason)
+                    .font(.caption2)
+                    .multilineTextAlignment(ratingSide == .leading ? .leading : .trailing)
+                    .frame(maxWidth: 220, alignment: ratingSide == .leading ? .leading : .trailing)
+                    .padding(8).glassEffect(in: .rect(cornerRadius: 10))
+                    .accessibilityIdentifier("rating.blockedReason")
+            }
+            RatingButtons(photoID: model.current.id, rejectRest: rejectRest) { action, id in scored(action, id) }
+            if stripPlace == .above {
+                // The filmstrip's row runs under the rating buttons.
+                Color.clear.frame(width: 1, height: max(0, bottomRow.height + Filmstrip.height + 6 - scoreSize.height))
+            }
+            ScorePill(photoID: model.current.id)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                    scoreSize = $0
+                    scoreWidest = max(scoreWidest, $0.width)
+                }
+        }
+        .padding(12)
     }
 
     enum StripPlace { case off, between, above }

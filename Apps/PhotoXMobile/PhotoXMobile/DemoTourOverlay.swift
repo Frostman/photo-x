@@ -62,6 +62,10 @@ struct DemoTourOverlay: View {
     let tryKeys: () -> Void
     let openFolder: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The iPhone Duo's column, where the system draws some targets as its
+    /// items: their frames (in the window), found by their IDs.
+    @Environment(\.barColumn) private var column
+    @State private var columnRects: [DemoTour.Target: CGRect] = [:]
     /// A keyboard is connected: the finish card offers the keys chapter
     /// (read on appear, then kept by the connect notifications).
     @State private var keyboard = false
@@ -120,6 +124,12 @@ struct DemoTourOverlay: View {
                 layers(in: proxy)
             }
         }
+        .background {
+            if column != nil, let hint = tour.hint, let id = hint.target.columnID {
+                ColumnItemReader(target: hint.target, id: id, token: "\(hint.text) \(column == .leading)") { columnRects = $0 }
+                    .accessibilityHidden(true)
+            }
+        }
         .onAppear { keyboard = GCKeyboard.coalesced != nil }
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in keyboard = true }
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
@@ -145,7 +155,12 @@ struct DemoTourOverlay: View {
                     // A target scrolled out of view: the hint goes mid-screen.
                     let rect = targets[hint.target].map { proxy[$0] }
                         .flatMap { CGRect(origin: .zero, size: proxy.size).intersects($0) ? $0 : nil }
-                    hintLayer(hint, rect: rect, in: proxy.size)
+                    // Else an item in the Duo's column (outside this view's
+                    // safe area, beside it).
+                    let global = proxy.frame(in: .global).origin
+                    let item = rect == nil && column != nil
+                        ? columnRects[hint.target].map { $0.offsetBy(dx: -global.x, dy: -global.y) } : nil
+                    hintLayer(hint, rect: rect ?? item, beside: item != nil, in: proxy.size)
                         .allowsHitTesting(false)
                 }
                 if tour.showsCard {
@@ -162,7 +177,7 @@ struct DemoTourOverlay: View {
     // MARK: Hint
 
     @ViewBuilder
-    private func hintLayer(_ hint: DemoTour.Hint, rect: CGRect?, in size: CGSize) -> some View {
+    private func hintLayer(_ hint: DemoTour.Hint, rect: CGRect?, beside: Bool, in size: CGSize) -> some View {
         let wide = hint.target == .photo
         // A gesture anywhere on the photo shows in its upper middle, clear
         // of the buttons along its edges.
@@ -182,7 +197,7 @@ struct DemoTourOverlay: View {
             .accessibilityIdentifier("demo.hand")
             .accessibilityHidden(!handIsElement)
             .position(point)
-        if let rect, hint.target.onEdge, let side = besideRoom(rect, in: size) {
+        if let rect, hint.target.onEdge || beside, let side = besideRoom(rect, in: size) {
             // Beside a button on the screen's edge, toward the middle.
             let leading = side == .leading
             label(hint)
@@ -401,6 +416,62 @@ private struct HintHand: View {
         case .swipeLeft, .drag: "arrow.left"
         case .swipeUp: "arrow.up"
         default: "arrow.down"
+        }
+    }
+}
+
+/// Finds a tour target the system draws as an item in the iPhone Duo's
+/// column: its frame in the window, by its accessibility ID, read again a
+/// few times as the column lays out.
+private struct ColumnItemReader: UIViewRepresentable {
+    let target: DemoTour.Target
+    let id: String
+    /// A change reads again.
+    let token: String
+    let onChange: ([DemoTour.Target: CGRect]) -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+
+    func updateUIView(_ probe: Probe, context: Context) {
+        probe.target = target
+        probe.id = id
+        probe.onChange = onChange
+        if probe.token != token {
+            probe.token = token
+            probe.readSoon()
+        }
+    }
+
+    final class Probe: UIView {
+        var target = DemoTour.Target.photo
+        var id = ""
+        var token = ""
+        var onChange: ([DemoTour.Target: CGRect]) -> Void = { _ in }
+        private var last: [DemoTour.Target: CGRect]?
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            readSoon()
+        }
+
+        func readSoon() {
+            Task { [weak self] in
+                for delay in [0.05, 0.4, 1.0] {
+                    try? await Task.sleep(for: .seconds(delay))
+                    self?.read()
+                }
+            }
+        }
+
+        private func read() {
+            guard let window else { return }
+            var found: [DemoTour.Target: CGRect] = [:]
+            if let view = ColumnItems.view(id, in: window) { found[target] = view.convert(view.bounds, to: nil) }
+            guard found != last else { return }
+            last = found
+            onChange(found)
         }
     }
 }

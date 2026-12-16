@@ -245,6 +245,12 @@ struct ShareButton: View {
     let isCurrent: @MainActor (String) -> Bool
     /// The demo shoot is open: required, so no Share button shares demo files by default.
     let demo: Bool
+    /// An item in the iPhone Duo's column: the system draws it, from its
+    /// icon and title, so it gets neither the glass nor the spinner, and its
+    /// share sheet points at the column's button (`windowAnchor` gives the
+    /// window to look in).
+    var inColumn = false
+    var windowAnchor: Anchor? = nil
     @State private var preparing = false
     @State private var demoNote = false
     @State private var problem: String?
@@ -269,7 +275,7 @@ struct ShareButton: View {
                 Button { if let only = choices.first { share(only) } } label: { label }
             }
         }
-        .buttonStyle(.glass)
+        .modifier(GlassUnlessInColumn(inColumn: inColumn))
         .disabled(choices.isEmpty || preparing)
         .accessibilityIdentifier("viewer.share")
         .accessibilityValue(preparing ? "preparing" : "")
@@ -289,7 +295,9 @@ struct ShareButton: View {
     }
 
     @ViewBuilder private var label: some View {
-        if preparing {
+        if inColumn {
+            Label("Share", systemImage: "square.and.arrow.up")
+        } else if preparing {
             IconBox { ProgressView().accessibilityLabel("Share") }
         } else {
             Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconButton)
@@ -313,7 +321,7 @@ struct ShareButton: View {
                     sharing.wrappedValue = false
                     return
                 }
-                guard let view = anchor.view, present(copies, from: view, onClose: { sharing.wrappedValue = false }) else {
+                guard let view = sourceView, present(copies, from: view, onClose: { sharing.wrappedValue = false }) else {
                     ShareCopies.remove(copies)
                     sharing.wrappedValue = false
                     problem = "The share sheet couldn't open. Try again."
@@ -327,6 +335,14 @@ struct ShareButton: View {
     }
 
     typealias Choice = ShareCopies.Choice
+
+    /// Where the share sheet comes from: this button, or its item in the
+    /// Duo's column (else the window's anchor, should the item's view not be found).
+    private var sourceView: UIView? {
+        guard inColumn else { return anchor.view }
+        let window = windowAnchor?.view?.window
+        return ColumnItems.view("viewer.share", in: window) ?? windowAnchor?.view
+    }
 
     /// Presents the system share sheet over whatever is on screen. False
     /// when it can't (no window, or something on top is closing).
@@ -372,7 +388,7 @@ struct ShareButton: View {
         weak var view: UIView?
     }
 
-    private struct AnchorView: UIViewRepresentable {
+    struct AnchorView: UIViewRepresentable {
         let anchor: Anchor
         func makeUIView(context: Context) -> UIView {
             let view = UIView()

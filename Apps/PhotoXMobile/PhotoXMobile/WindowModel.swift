@@ -7,6 +7,7 @@ import PhotoXIndexing
 import PhotoXLabs
 import PhotoXModel
 import PhotoXSidecar
+import SwiftUI
 import UIKit
 import Synchronization
 
@@ -271,6 +272,10 @@ final class WindowModel {
     var showAFOverlay: Bool { settings.showAFOverlay }
     /// The details panel stays open across photos until closed.
     var detailsOpen = false
+    /// The side of the iPhone Duo's column of toolbar items, as the grid
+    /// or viewer last saw it (nil: none; Settings shows the column's
+    /// options only with one).
+    var barColumn: HorizontalEdge?
     /// Folders nothing may be written in (app-wide).
     var readOnlyFolders: Set<String> {
         get { app.readOnlyFolders }
