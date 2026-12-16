@@ -24,6 +24,7 @@ final class ExportTests: XCTestCase {
         var exportWaiting: Bool?
         var exportReconfirm: Int?
         var exportAlertUp: Bool?
+        var exportAlertsShown: Int?
         var exportState: String?
         var exportCopied: Int?
         var exportReplaced: Int?
@@ -224,13 +225,14 @@ final class ExportTests: XCTestCase {
         var skip = app.alerts.buttons["Skip it"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         // The sidecars are looked up again meanwhile: done before the tap.
-        Thread.sleep(forTimeInterval: 1)
-        XCTAssertEqual(try snapshot(app).exportAlertUp, true, "the alert is seen as up")
+        _ = try waitFor(app, "looked up again, alert up") {
+            $0.exportBlocked == nil && $0.exportAlertUp == true && $0.exportAlertsShown == 1
+        }
         skip.tap()
+        // The alert shown a second time (not the first one still closing).
+        _ = try waitFor(app, "asked again") { $0.exportReconfirm == 1 && $0.exportAlertsShown == 2 && $0.exportAlertUp == true }
         skip = app.alerts.buttons["Skip it"]
-        let shown = skip.waitForExistence(timeout: 5)
-        let now = shown ? nil : try snapshot(app)
-        XCTAssertTrue(shown, "asked again: \(String(describing: now))")
+        XCTAssertTrue(skip.waitForExistence(timeout: 5), "the second alert is on screen")
         XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "score changes not saved")).firstMatch.exists)
         screenshot(app, "export-asked-again")
         skip.tap()

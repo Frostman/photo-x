@@ -16,6 +16,8 @@ struct ExportView: View {
     @State private var picking = false
     @State private var choosingAlbum = false
     @State private var confirming = false
+    /// A view in this page's window (to see its alerts).
+    @State private var anchor = Anchor()
     @State private var missingOpen = false
     @State private var unsavedOpen = false
     @State private var targetOpen = false
@@ -63,7 +65,15 @@ struct ExportView: View {
         } message: {
             Text(confirmMessage)
         }
-        .onChange(of: model.reconfirm) { reask() }
+        // Cancelled with the page (and by a newer ask).
+        .task(id: model.reconfirm) { await reask() }
+        .background(WindowAnchor(anchor: anchor).accessibilityHidden(true))
+        #if DEBUG
+        .onChange(of: confirming) {
+            model.testAlertUp = confirming
+            if confirming { model.testAlertsShown += 1 }
+        }
+        #endif
         // A choice waiting when the user leaves never starts behind their back.
         .onChange(of: phase) { if phase == .background { model.cancelWaiting() } }
         .onChange(of: picking) {
@@ -577,35 +587,49 @@ struct ExportView: View {
     /// Shows the confirm alert again (`ExportModel.reconfirm`): never over
     /// the folder picker or the album list, and not while an alert is still
     /// closing (asked for from its own button), but a turn after it's gone.
-    private func reask() {
-        guard !picking, !choosingAlbum else { return }
-        Task { @MainActor in
-            // UIKit drops an alert asked for while another is still closing
-            // (asked for from its own button): wait until it's gone (at most
-            // 3 s), and let SwiftUI see it closed before showing it again.
-            var waited = 0
-            while Self.alertOnScreen(), waited < 60 {
-                try? await Task.sleep(for: .milliseconds(50))
-                waited += 1
-            }
-            confirming = false
-            try? await Task.sleep(for: .milliseconds(100))
-            guard !picking, !choosingAlbum, model.run == .idle else { return }
-            model.askToConfirm()
-            confirming = true
+    private func reask() async {
+        guard model.reconfirm > 0 else { return }
+        // UIKit drops an alert asked for while another is still closing
+        // (asked for from its own button): wait until it's gone (at most
+        // 3 s), and let SwiftUI see it closed before showing it again.
+        var waited = 0
+        while alertOnScreen(), waited < 60 {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            waited += 1
         }
+        confirming = false
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        // Still this window's open page, in front, with something to ask.
+        guard app.export === model, !model.closed, model.needsConfirmation, phase == .active,
+              !model.locksPage, !picking, !choosingAlbum else { return }
+        model.askToConfirm()
+        confirming = true
     }
 
-    /// An alert is up or still closing in one of the app's windows.
-    static func alertOnScreen() -> Bool {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).contains { window in
-            var next = window.rootViewController?.presentedViewController
-            while let shown = next {
-                if shown is UIAlertController { return true }
-                next = shown.presentedViewController
-            }
-            return false
+    /// An alert is up or still closing in this page's window.
+    private func alertOnScreen() -> Bool {
+        var next = anchor.view?.window?.rootViewController?.presentedViewController
+        while let shown = next {
+            if shown is UIAlertController { return true }
+            next = shown.presentedViewController
         }
+        return false
+    }
+
+    @MainActor final class Anchor {
+        weak var view: UIView?
+    }
+
+    private struct WindowAnchor: UIViewRepresentable {
+        let anchor: Anchor
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+            anchor.view = view
+            return view
+        }
+        func updateUIView(_ view: UIView, context: Context) { anchor.view = view }
     }
 
     private func export() {

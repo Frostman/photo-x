@@ -446,6 +446,10 @@ final class ExportModel {
     /// UI tests (`-PhotoXExportScoreLands`): a score change lands once, as
     /// the confirm alert opens.
     var testScoreLands: String?
+    /// The confirm alert is asked to show, and how many times it was
+    /// (for the test snapshot).
+    var testAlertUp = false
+    var testAlertsShown = 0
     #endif
 
     /// Export needs a yes first: the folder has files, or scores aren't saved.
