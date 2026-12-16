@@ -16,9 +16,11 @@
 #                                 unfolded in landscape (needs `axe`);
 #                                 result bundle build/mobile/ui.xcresult,
 #                                 screenshots in build/mobile/ui-attachments/.
-#                                 LayoutTests then run again on the Duo
-#                                 turned to portrait: ui-duo-portrait.xcresult,
-#                                 ui-duo-portrait-test.log, ui-attachments/duo-portrait/
+#                                 LayoutTests then run again on the Duo in
+#                                 three more poses: open and turned to
+#                                 portrait, half open (tabletop) and closed;
+#                                 per pose: ui-duo-<pose>.xcresult,
+#                                 ui-duo-<pose>-test.log, ui-attachments/duo-<pose>/
 #
 # Before a run boots a PhotoX simulator, it is erased if the simulator's own
 # lock-screen and wallpaper store has grown past 4 GB (see trim_if_bloated).
@@ -208,7 +210,7 @@ duo_screen() { # udid → e.g. "inner  951×669 pt @3x  landscape"
 duo_shows() { # udid, pattern for the active screen
   local try
   for try in 1 2 3; do
-    if duo_screen "$1" | grep -q -- "$2"; then return 0; fi
+    if grep -q -- "$2" <<<"$(duo_screen "$1")"; then return 0; fi
     sleep 2
   done
   return 1
@@ -221,6 +223,46 @@ duo_portrait() { # udid
   duo_shows "$1" "inner.*portrait" \
     || die "couldn't turn the ${PREFIX} ${DUO} to portrait: $(duo_displays "$1")"
   log "${PREFIX} ${DUO}: turned, $(duo_screen "$1")"
+}
+
+# Half opens the Duo (90°, as on a table): its inner screen, in portrait.
+duo_tabletop() { # udid
+  axe hinge set tabletop --timeout 15 --udid "$1" >/dev/null 2>&1 || true
+  duo_shows "$1" "inner.*portrait" \
+    || die "couldn't half open the ${PREFIX} ${DUO}: $(duo_displays "$1")"
+  log "${PREFIX} ${DUO}: half open, $(duo_screen "$1")"
+}
+
+# Closes the Duo: its outer screen (the app takes the way it's held).
+duo_closed() { # udid
+  axe hinge set closed --timeout 15 --udid "$1" >/dev/null 2>&1 || true
+  duo_shows "$1" "outer" \
+    || die "couldn't close the ${PREFIX} ${DUO}: $(duo_displays "$1")"
+  log "${PREFIX} ${DUO}: closed, $(duo_screen "$1")"
+}
+
+# One more LayoutTests run on the Duo, in the pose it's in. The tests get the
+# pose as PHOTOX_DUO_POSE (xcodebuild passes TEST_RUNNER_ variables to the
+# test runner without the prefix) and fail if the app isn't in it.
+duo_layout_pass() { # udid, -only-testing value, pose (portrait|tabletop|closed), pattern for the active screen
+  local u="$1" only="$2" pose="$3" want="$4" prc=0
+  local out="build/mobile/ui-duo-${pose}"
+  rm -rf "${out}.xcresult" "${out}-test.log" "build/mobile/ui-attachments/duo-${pose}"
+  log "UI tests (${only}) on ${PREFIX} ${DUO}, ${pose} → ${out}-test.log"
+  TEST_RUNNER_PHOTOX_DUO_POSE="${pose}" xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" \
+    -derivedDataPath "${DERIVED}" -only-testing:"${only}" -resultBundlePath "${out}.xcresult" \
+    -destination "platform=iOS Simulator,id=${u}" > "${out}-test.log" 2>&1 || prc=$?
+  # One destination prints "Test Case", several print "Test case".
+  grep -E "Test [Cc]ase .*(passed|failed)|error:" "${out}-test.log" || true
+  mkdir -p "build/mobile/ui-attachments/duo-${pose}"
+  xcrun xcresulttool export attachments --path "${out}.xcresult" \
+    --output-path "build/mobile/ui-attachments/duo-${pose}" >/dev/null 2>&1 || true
+  duo_shows "${u}" "${want}" || {
+    log "${PREFIX} ${DUO} wasn't confirmed ${pose} at the end of the run"
+    [[ "${prc}" -eq 0 ]] && prc=1
+  }
+  [[ "${prc}" -eq 0 ]] && require_tests_ran "${out}-test.log" "Test [Cc]ase .* passed"
+  return "${prc}"
 }
 
 cmd_ui() {
@@ -237,8 +279,8 @@ cmd_ui() {
     [[ "${name}" == "${DUO}" ]] && duo="${u}"
   done
   [[ -n "${duo}" ]] && open_duo "${duo}"
-  rm -rf build/mobile/ui.xcresult build/mobile/ui-attachments \
-    build/mobile/ui-duo-portrait.xcresult build/mobile/ui-duo-portrait-test.log
+  rm -rf build/mobile/ui.xcresult build/mobile/ui-attachments build/mobile/ui-duo-*.xcresult \
+    build/mobile/ui-duo-*-test.log
   mkdir -p build/mobile/ui-attachments
   log "UI tests (${only}) on ${#udids[@]} simulators → build/mobile/ui-test.log"
   xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
@@ -252,8 +294,9 @@ cmd_ui() {
     [[ "${rc}" -eq 0 ]] && rc=1
   fi
 
-  # LayoutTests again on the Duo, turned to portrait (whole suite or a
-  # LayoutTests filter only; skipped when the main run ran no test).
+  # LayoutTests again on the Duo: turned to portrait, half open and closed
+  # (whole suite or a LayoutTests filter only; skipped when the main run ran
+  # no test).
   local layout="" drc=0
   case "${1:-}" in
     "") layout="PhotoXMobileUITests/LayoutTests" ;;
@@ -261,22 +304,18 @@ cmd_ui() {
   esac
   grep -q "Test case " build/mobile/ui-test.log || layout=""
   if [[ -n "${duo}" && -n "${layout}" ]]; then
+    local prc=0
     duo_portrait "${duo}"
-    log "UI tests (${layout}) on ${PREFIX} ${DUO} in portrait → build/mobile/ui-duo-portrait-test.log"
-    xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
-      -only-testing:"${layout}" -resultBundlePath build/mobile/ui-duo-portrait.xcresult \
-      -destination "platform=iOS Simulator,id=${duo}" \
-      > build/mobile/ui-duo-portrait-test.log 2>&1 || drc=$?
-    # One destination prints "Test Case", several print "Test case".
-    grep -E "Test [Cc]ase .*(passed|failed)|error:" build/mobile/ui-duo-portrait-test.log || true
-    mkdir -p build/mobile/ui-attachments/duo-portrait
-    xcrun xcresulttool export attachments --path build/mobile/ui-duo-portrait.xcresult \
-      --output-path build/mobile/ui-attachments/duo-portrait >/dev/null 2>&1 || true
-    duo_shows "${duo}" "inner.*portrait" || {
-      log "${PREFIX} ${DUO} wasn't confirmed unfolded in portrait at the end of the run"
-      [[ "${drc}" -eq 0 ]] && drc=1
-    }
-    [[ "${drc}" -eq 0 ]] && require_tests_ran build/mobile/ui-duo-portrait-test.log "Test [Cc]ase .* passed"
+    duo_layout_pass "${duo}" "${layout}" portrait "inner.*portrait" || prc=$?
+    [[ "${drc}" -eq 0 ]] && drc="${prc}"
+    prc=0
+    duo_tabletop "${duo}"
+    duo_layout_pass "${duo}" "${layout}" tabletop "inner.*portrait" || prc=$?
+    [[ "${drc}" -eq 0 ]] && drc="${prc}"
+    prc=0
+    duo_closed "${duo}"
+    duo_layout_pass "${duo}" "${layout}" closed "outer" || prc=$?
+    [[ "${drc}" -eq 0 ]] && drc="${prc}"
   fi
   shutdown_ours
   [[ "${rc}" -eq 0 ]] || return "${rc}"

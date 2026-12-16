@@ -41,6 +41,8 @@ struct TestSnapshot: Codable, Equatable {
     var detailsOpen: Bool?
     /// The iPhone Duo's column of toolbar items: "leading", "trailing", or nil (none).
     var barColumn: String?
+    /// A foldable's hinge: "closed", "partiallyOpen", "fullyOpen"; nil: none.
+    var hinge: String?
     /// The last key press the viewer's key responder saw.
     var lastPress: String?
     /// How far the details panel was pulled past its top, at most.
@@ -240,6 +242,7 @@ struct TestSnapshot: Codable, Equatable {
 /// Present only when launched with `-PhotoXUITest YES`.
 struct TestSnapshotView: View {
     @Environment(WindowModel.self) private var model
+    @State private var hinge: String?
 
     var body: some View {
         if TestLaunch.current.uiTest {
@@ -247,9 +250,39 @@ struct TestSnapshotView: View {
                 .frame(width: 1, height: 1)
                 .accessibilityElement()
                 .accessibilityIdentifier("test.snapshot")
-                .accessibilityValue(TestSnapshot(model).json)
+                .accessibilityValue(json)
                 .allowsHitTesting(false)
+                .background(HingeReader { hinge = $0 })
         }
     }
+
+    private var json: String {
+        var snapshot = TestSnapshot(model)
+        snapshot.hinge = hinge
+        return snapshot.json
+    }
+}
+
+/// The hinge's status from UIKit, which reports it as soon as the view is
+/// in a window (and again on every change).
+private struct HingeReader: UIViewRepresentable {
+    let report: (String?) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.addInteraction(UIHingeInteraction { _, update in
+            let status: String? = switch update.hinge?.status {
+            case .closed?: "closed"
+            case .partiallyOpen?: "partiallyOpen"
+            case .fullyOpen?: "fullyOpen"
+            default: nil
+            }
+            report(status)
+        })
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 #endif
