@@ -195,6 +195,10 @@ final class ExportTests: XCTestCase {
     /// after the user left.
     @MainActor
     func testLeavingTheAppDropsAWaitingChoice() throws {
+        // The iPhone Duo simulator (unfolded) keeps the app in front on Home.
+        if ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"]?.contains("Duo") == true {
+            throw XCTSkip("Home doesn't send the app to the background on the iPhone Duo simulator")
+        }
         let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "saving"])
         _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
         element(app, "export.start").tap()
@@ -203,10 +207,7 @@ final class ExportTests: XCTestCase {
         skip.tap()
         _ = try waitFor(app, "the choice waits") { $0.exportWaiting == true }
         XCUIDevice.shared.press(.home)
-        // The iPhone Duo simulator (unfolded) keeps the app in front on Home.
-        guard app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended else {
-            throw XCTSkip("Home doesn't send the app to the background on this simulator")
-        }
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
         Thread.sleep(forTimeInterval: 1)
         app.activate()
         let s = try waitFor(app, "dropped") { $0.exportWaiting == false }
