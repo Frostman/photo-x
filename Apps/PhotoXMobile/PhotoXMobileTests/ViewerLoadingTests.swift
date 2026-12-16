@@ -172,6 +172,36 @@ struct ViewerLoadingTests {
         model.close()
     }
 
+    /// The viewer grew while a photo was still decoding at the old size:
+    /// that decode is shown meanwhile, then the photo is decoded again at
+    /// the new size.
+    @Test func aLargerScreenWhileDecodingDecodesAgain() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "PhotoXViewerResize-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for i in 0 ..< 3 {
+            let ctx = try #require(CGContext(data: nil, width: 1000, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let url = dir.appending(path: String(format: "DSC%05d.JPG", i + 1))
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, try #require(ctx.makeImage()), nil)
+            #expect(CGImageDestinationFinalize(dest))
+        }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let fs = GatedFileSystem()
+        defer { fs.open() }
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[1].id, fs: fs, screenPixels: 400)
+        let name = try #require(photos[1].photo.compressed?.name)
+        for _ in 0 ..< 300 where !fs.names.contains(name) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(fs.names.contains(name), "its read at 400 is under way")
+        model.screenChanged(pixels: 800)
+        fs.open()
+        try await settle(model)
+        #expect(model.image?.width == 800, "decoded again at the new size")
+        model.close()
+    }
+
     /// A closed viewer isn't kept by a read that hangs (a dropped share):
     /// its decoded images go with it.
     @Test func aHungReadDoesntKeepAClosedViewer() async throws {

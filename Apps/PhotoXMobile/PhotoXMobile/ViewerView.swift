@@ -434,7 +434,7 @@ final class ViewerModel {
                                                                using: fs, maxPixelSize: maxSize))
                 }
             }
-            await MainActor.run { self?.finish(key, result, name: file.name) }
+            await MainActor.run { self?.finish(key, result, name: file.name, maxSize: maxSize) }
         }
     }
 
@@ -444,15 +444,19 @@ final class ViewerModel {
         var rawWidth: CGFloat?
     }
 
-    private func finish(_ key: Key, _ result: Result<Decoded, any Error>, name: String) {
+    /// `maxSize`: the long side it was decoded to (nil: full size).
+    private func finish(_ key: Key, _ result: Result<Decoded, any Error>, name: String, maxSize: Int? = nil) {
         loading.remove(key)
         let isCurrent = current.id == key.photoID
         switch result {
         case .success(let decoded):
             let loaded = decoded.image
             if isCurrent, let width = decoded.rawWidth { rawWidth = (key.photoID, width) }
+            // Decoded for a screen that has grown since: shown meanwhile but
+            // not kept, so it's decoded again at the new size.
+            let outgrown = maxSize.map { $0 < screenPixels } ?? false
             // Kept only while still wanted (a held arrow may be far past it).
-            if wanted.contains(key) || (isCurrent && key == Key(photoID: key.photoID, fullSize: false)) {
+            if !outgrown, wanted.contains(key) || (isCurrent && key == Key(photoID: key.photoID, fullSize: false)) {
                 cache.insert(loaded, for: key)
             }
             if isCurrent, accepts(key) { display(loaded, key) }
