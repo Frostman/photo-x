@@ -588,7 +588,9 @@ struct ExportView: View {
     /// the folder picker or the album list, and not while an alert is still
     /// closing (asked for from its own button), but a turn after it's gone.
     private func reask() async {
-        guard model.reconfirm > 0 else { return }
+        // Taken once, here: whatever happens below, a page appearing again
+        // never asks unprompted.
+        guard let ask = model.takeReask() else { return }
         // UIKit drops an alert asked for while another is still closing
         // (asked for from its own button): wait until it's gone (at most
         // 3 s), and let SwiftUI see it closed before showing it again.
@@ -600,15 +602,14 @@ struct ExportView: View {
         // Still one up: never close an alert that isn't ours.
         guard !alertOnScreen() else { return }
         confirming = false
-        var settle = 100
         #if DEBUG
-        settle += TestLaunch.current.exportReaskDelayMs
+        let settle = 100 + TestLaunch.current.exportReaskDelayMs
+        #else
+        let settle = 100
         #endif
         do { try await Task.sleep(for: .milliseconds(settle)) } catch { return }
-        // Once per ask (a page appearing again doesn't ask), and only while
-        // this window's page is open and in front now.
-        let wanted = model.takeReask()
-        guard wanted, app.export === model, anchor.view?.window?.windowScene?.activationState == .foregroundActive,
+        // Only while this window's page is open and in front now.
+        guard model.stillAsks(ask), app.export === model, anchor.view?.window?.windowScene?.activationState == .foregroundActive,
               !picking, !choosingAlbum else { return }
         model.askToConfirm()
         confirming = true

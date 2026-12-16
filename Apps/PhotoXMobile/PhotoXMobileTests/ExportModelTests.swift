@@ -179,16 +179,14 @@ struct ExportModelTests {
         }
     }
 
-    /// The alert asked for again shows once per ask, and not after the page
-    /// closed, the user left the app or chose Photos; another window's page
-    /// isn't asked.
+    /// The alert asked for again is taken once per ask, and isn't shown
+    /// after the page closed, the user left the app or chose Photos.
     @Test func theAlertIsAskedAgainOnlyOnAnOpenPageThatNeedsIt() async throws {
         for change in ["none", "close", "left", "photos"] {
             let f = try Folders()
             try f.write("DSC00001.HIF", 100)
             try f.write("notes.txt", 5, in: f.target)
             let model = try await model(f)
-            let other = try await self.model(f)
             model.choose(f.target)
             try await until { model.check != nil }
             model.askToConfirm()
@@ -202,11 +200,10 @@ struct ExportModelTests {
             case "photos": model.destination = .photos
             default: break
             }
-            #expect(model.takeReask() == (change == "none"), "\(change)")
-            #expect(!model.takeReask(), "\(change): once per ask (the page appearing again doesn't ask)")
-            #expect(!other.takeReask(), "another window's page")
+            let ask = try #require(model.takeReask())
+            #expect(model.stillAsks(ask) == (change == "none"), "\(change)")
+            #expect(model.takeReask() == nil, "\(change): once per ask (the page appearing again doesn't ask)")
             model.close()
-            other.close()
         }
     }
 

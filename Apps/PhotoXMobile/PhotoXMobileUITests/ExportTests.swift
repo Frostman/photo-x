@@ -240,6 +240,10 @@ final class ExportTests: XCTestCase {
         XCTAssertEqual(s.exportAlertsShown, 1, "not shown again")
         XCTAssertFalse(app.alerts.firstMatch.exists)
         XCTAssertEqual(s.exportState, "idle")
+        // Export still works: it asks again when tapped.
+        element(app, "export.start").tap()
+        XCTAssertTrue(app.alerts.buttons["Skip it"].waitForExistence(timeout: 5))
+        _ = try waitFor(app, "asked on Export") { $0.exportAlertsShown == 2 }
     }
 
     /// A score change that couldn't be saved lands while the confirm alert

@@ -472,22 +472,29 @@ final class ExportModel {
         waiting = nil
     }
 
-    /// The last `reconfirm` the page dealt with.
+    /// The last `reconfirm` the page took, and the last one leaving the
+    /// app dropped.
     private var reconfirmTaken = 0
+    private var reconfirmDropped = 0
 
     /// The user left the app: a waiting choice and an alert still to be
     /// shown again are dropped.
     func leftApp() {
         waiting = nil
-        reconfirmTaken = reconfirm
+        reconfirmDropped = reconfirm
     }
 
-    /// Whether to show the alert again now: once per ask, and only while
-    /// the page is open, unlocked and still needs a yes.
-    func takeReask() -> Bool {
-        guard reconfirm > reconfirmTaken else { return false }
+    /// The ask to show the alert again, taken once (nil: none new).
+    func takeReask() -> Int? {
+        guard reconfirm > reconfirmTaken else { return nil }
         reconfirmTaken = reconfirm
-        return !closed && !locksPage && needsConfirmation
+        return reconfirm
+    }
+
+    /// Whether ask `ask` is still to be shown: the newest, not dropped by
+    /// leaving the app, on an open, unlocked page that still needs a yes.
+    func stillAsks(_ ask: Int) -> Bool {
+        ask == reconfirm && ask > reconfirmDropped && !closed && !locksPage && needsConfirmation
     }
 
     /// The page takes no changes: exporting, done, or a choice waits
