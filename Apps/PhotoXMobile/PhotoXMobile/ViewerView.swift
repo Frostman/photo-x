@@ -1576,7 +1576,8 @@ struct UnsavedList: View {
                         Section {
                             Text("\(shoot.strayChanges.count) unsaved change(s) from earlier belong to photos that are gone from this folder or have changed (for example, another photo now has the same name). They won’t be written.")
                                 .font(.footnote)
-                            Button("Discard them", role: .destructive) { app.discardStrayChanges() }
+                            ForEach(shoot.strayChanges, id: \.location) { earlierRow($0) }
+                            Button("Discard them all", role: .destructive) { app.discardStrayChanges() }
                         }
                     }
                     let elsewhere = app.unsavedElsewhere.filter(\.stuck)
@@ -1599,9 +1600,10 @@ struct UnsavedList: View {
                     }
                     if !shoot.unidentifiedChanges.isEmpty {
                         Section {
-                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain, because its file couldn’t be read (now, or when the change was made): \(shoot.unidentifiedChanges.map { String($0.location.sidecarName.dropLast(4)) }.joined(separator: ", ")). They aren’t written. Open the folder again once its files can be read: the ones that can be matched then are saved. Discard the others.")
+                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain, because its file couldn’t be read (now, or when the change was made). They aren’t written. Open the folder again once its files can be read: the ones that can be matched then are saved. Discard the others.")
                                 .font(.footnote)
-                            Button("Discard them", role: .destructive) { app.discardUnidentifiedChanges() }
+                            ForEach(shoot.unidentifiedChanges, id: \.location) { earlierRow($0) }
+                            Button("Discard them all", role: .destructive) { app.discardUnidentifiedChanges() }
                         }
                     }
                 }
@@ -1615,6 +1617,21 @@ struct UnsavedList: View {
                 }
             }
         }
+    }
+
+    /// An earlier session's change left for the user: its photo's name,
+    /// the score it would set, and Discard for it alone.
+    private func earlierRow(_ record: PendingScore) -> some View {
+        let name = String(record.location.sidecarName.dropLast(4))
+        return HStack {
+            Text("\(name): \(Tile.accessibilityText(score: record.intent.applied(to: record.baseline).score))")
+                .font(.footnote)
+            Spacer()
+            Button("Discard", role: .destructive) { app.discardEarlierChange(record) }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("unsaved.earlier.discard.\(name)")
+        }
+        .accessibilityIdentifier("unsaved.earlier.\(name)")
     }
 
     @ViewBuilder private func row(id: String, status: SidecarWriteQueue.Status, shoot: WindowModel.Shoot) -> some View {

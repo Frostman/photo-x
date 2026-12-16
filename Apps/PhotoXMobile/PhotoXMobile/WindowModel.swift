@@ -772,7 +772,7 @@ final class WindowModel {
         let name = photo.photo.sidecarName
         if shoot.strayChanges.contains(where: { $0.location.sidecarName == name })
             || shoot.unidentifiedChanges.contains(where: { $0.location.sidecarName == name }) {
-            return "An unsaved change from earlier under this name can’t be matched to this photo. Discard it in Unsaved scores first."
+            return Self.earlierChangeBlocks
         }
         if !forCardTest, let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),
            test.holds(sidecarName: photo.photo.sidecarName, photo: Self.check(photo)) {
@@ -780,6 +780,10 @@ final class WindowModel {
         }
         return nil
     }
+
+    /// Why a photo can't be scored while an unsaved change under its name
+    /// may be another photo's.
+    static let earlierChangeBlocks = "An unsaved change under this photo’s name may belong to another photo, so this one can’t be scored yet. If its files couldn’t be read, open the folder again first: the change may be matched then. Otherwise discard that change in Unsaved scores."
 
     /// A change by Labs' card test: only on this photo (by its check) in
     /// this folder, and only over a sidecar that's there already.
@@ -876,6 +880,8 @@ final class WindowModel {
         let check = Self.check(photo)
         do {
             try await queue.enqueue(intent, at: location, shownOnDisk: onDisk, photo: check)
+        } catch where error.code == EEXIST {
+            return refuse(Self.earlierChangeBlocks)
         } catch {
             return refuse("Couldn’t save the change on this device: \(error)")
         }
@@ -1004,21 +1010,31 @@ final class WindowModel {
     }
 
     /// Forgets unsaved changes for photos that are no longer here.
-    func discardStrayChanges() { discardEarlierChanges(\.strayChanges) }
+    func discardStrayChanges() {
+        guard case .shoot(let shoot) = screen else { return }
+        discardEarlierChanges(shoot.strayChanges.map(\.location))
+    }
 
     /// Forgets unsaved changes that can't be matched to their photo.
-    func discardUnidentifiedChanges() { discardEarlierChanges(\.unidentifiedChanges) }
-
-    private func discardEarlierChanges(_ list: WritableKeyPath<Shoot, [PendingScore]>) {
+    func discardUnidentifiedChanges() {
         guard case .shoot(let shoot) = screen else { return }
-        let locations = shoot[keyPath: list].map(\.location)
+        discardEarlierChanges(shoot.unidentifiedChanges.map(\.location))
+    }
+
+    /// Forgets one earlier session's change that was left for the user.
+    func discardEarlierChange(_ record: PendingScore) { discardEarlierChanges([record.location]) }
+
+    private func discardEarlierChanges(_ locations: [SidecarLocation]) {
+        guard case .shoot(let shoot) = screen else { return }
         Task {
             do {
                 try await queue.discardJournalRecords(locations)
-                if case .shoot(let current) = screen, current.folder == shoot.folder {
-                    var updated = current
-                    updated[keyPath: list] = []
-                    screen = .shoot(updated)
+                // Only these: others may have been listed meanwhile.
+                if case .shoot(var current) = screen, current.folder == shoot.folder {
+                    let gone = Set(locations)
+                    current.strayChanges.removeAll { gone.contains($0.location) }
+                    current.unidentifiedChanges.removeAll { gone.contains($0.location) }
+                    screen = .shoot(current)
                 }
             } catch {
                 lastError = "Couldn’t remove them from this device: \(error)"
