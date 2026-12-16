@@ -137,6 +137,49 @@ struct ExporterTests {
         #expect(s.names() == ["DSC00001.HIF", "DSC00002.HIF", "DSC00003.HIF"])
     }
 
+    /// A file found identical that changed since is left alone at once:
+    /// it's never copied to a temp file, nor counted for space.
+    @Test func anIdenticalFileChangedSinceIsNotCopiedOrCounted() throws {
+        let s = try Scratch()
+        let files = [try s.file("DSC00001.HIF", bytes: 100), try s.file("DSC00002.HIF", bytes: 100)]
+        _ = Exporter.run(files, from: s.source, to: s.target, read: fs, write: fs)
+        let check = TargetCheck(planned: files, existing: try Exporter.list(s.target, using: fs).files)
+        try FileManager.default.removeItem(at: s.target.appending(path: "DSC00001.HIF"))
+        try s.file("DSC00002.HIF", bytes: 40, in: s.target, seed: 5)
+        let outcome = Exporter.run(files, from: s.source, to: s.target, identical: check.identicalNames, read: fs, write: SmallDisk(free: 100))
+        #expect(outcome.failure == nil && outcome.copied == 1 && outcome.skipped == ["DSC00002.HIF"])
+    }
+
+    /// The target's file in another case is the same file.
+    @Test func anIdenticalFileInAnotherCaseStaysIdentical() throws {
+        let s = try Scratch()
+        let a = try s.file("DSC00001.HIF", bytes: 100)
+        try FileManager.default.copyItem(at: s.source.appending(path: "DSC00001.HIF"), to: s.target.appending(path: "dsc00001.hif"))
+        let check = TargetCheck(planned: [a], existing: try Exporter.list(s.target, using: fs).files)
+        #expect(check.identical.count == 1)
+        let outcome = Exporter.run([a], from: s.source, to: s.target, identical: check.identicalNames, read: fs, write: fs)
+        #expect(outcome.identical == 1 && outcome.copied == 0 && s.names() == ["dsc00001.hif"])
+    }
+
+    /// Looking at the files again stops on Stop, and a file that can't be
+    /// looked at ends the export before anything is written.
+    @Test func lookingAgainStopsOnStopAndOnAnError() throws {
+        let s = try Scratch()
+        let files = [try s.file("DSC00001.HIF", bytes: 100), try s.file("DSC00002.HIF", bytes: 100), try s.file("DSC00003.HIF", bytes: 100)]
+        _ = Exporter.run(files, from: s.source, to: s.target, read: fs, write: fs)
+        let identical = Set(files.map { $0.name.lowercased() })
+        let probe = Probe()
+        let stopped = Exporter.run(files, from: s.source, to: s.target, identical: identical, read: fs, write: probe,
+                                   shouldStop: { probe.lookups >= 1 })
+        #expect(stopped.stopped && probe.lookups == 1)
+
+        let failing = Probe(failing: "DSC00002.HIF")
+        try FileManager.default.removeItem(at: s.target.appending(path: "DSC00001.HIF"))
+        let failed = Exporter.run(files, from: s.source, to: s.target, identical: identical, read: fs, write: failing)
+        #expect(failed.failure?.contains("Couldn't export") == true && failed.copied == 0)
+        #expect(s.names() == ["DSC00002.HIF", "DSC00003.HIF"], "nothing written")
+    }
+
     @Test func aDifferentFileIsKeptOrReplacedAsChosen() throws {
         let s = try Scratch()
         let a = try s.file("DSC00001.HIF", bytes: 100)
@@ -308,6 +351,27 @@ struct SmallDisk: ExportFileSystem {
         func commit(_ name: String, replacing: Bool) throws -> Bool { try inner.commit(name, replacing: replacing) }
         func removeTemp(for name: String) throws { try inner.removeTemp(for: name) }
         func sync() throws { try inner.sync() }
+    }
+}
+
+/// The real file system, counting attribute lookups; one name's fail.
+final class Probe: ExportFileSystem, @unchecked Sendable {
+    let base = LocalFileSystem()
+    let failing: String?
+    private let lock = NSLock()
+    private var count = 0
+    init(failing: String? = nil) { self.failing = failing }
+    var lookups: Int { lock.withLock { count } }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+        lock.withLock { count += 1 }
+        if file.lastPathComponent == failing { throw FileSystemError(.attributes, name: file.lastPathComponent, code: EIO) }
+        return try base.fingerprint(of: file)
+    }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
+    func isSameFolder(_ target: URL, as source: URL) -> Bool { base.isSameFolder(target, as: source) }
+    func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
+        try base.withExportFolder(target, from: source, body)
     }
 }
 

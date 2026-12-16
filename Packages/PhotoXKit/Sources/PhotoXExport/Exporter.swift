@@ -92,29 +92,35 @@ public enum Exporter {
         var state = Progress()
         do {
             // The target was read before Export was tapped: a file found
-            // identical then is looked at again (by its name there, in any
+            // identical then is looked at again (by its names there, in any
             // case). One gone since is copied; one changed since is left
-            // alone (it's never replaced unasked).
-            var names: Set<String> = [], there: [String: String] = [:]
+            // alone at once (it's never replaced unasked).
+            var there: [String: [String]] = [:]
             if files.contains(where: { identical.contains($0.name.lowercased()) }) {
-                names = Set(try write.names(in: target))
-                for name in names { there[name.lowercased()] = name }
-            }
-            func stillIdentical(_ file: PhotoFile, _ key: String) -> Bool {
-                guard identical.contains(key), let name = names.contains(file.name) ? file.name : there[key],
-                      let theirs = try? write.fingerprint(of: target.appending(path: name, directoryHint: .notDirectory)) else { return false }
-                return TargetCheck.same(file.fingerprint, theirs)
+                for name in try write.names(in: target) { there[name.lowercased(), default: []].append(name) }
             }
             var queue: [PhotoFile] = []
             for file in files {
                 let key = file.name.lowercased()
-                if stillIdentical(file, key) {
-                    outcome.identical += 1
+                if identical.contains(key) {
+                    if shouldStop() {
+                        outcome.stopped = true
+                        break
+                    }
+                    switch try now(file, in: target, names: there[key] ?? [], write: write) {
+                    case .same: outcome.identical += 1
+                    case .changed: outcome.skipped.append(file.name)
+                    case .gone: queue.append(file)
+                    }
                 } else if keep.contains(key) {
                     outcome.skipped.append(file.name)
                 } else {
                     queue.append(file)
                 }
+            }
+            if outcome.stopped {
+                progress(state)
+                return outcome
             }
             state = Progress(filesTotal: queue.count, bytesTotal: queue.reduce(0) { $0 + $1.fingerprint.size })
             progress(state)
@@ -168,6 +174,27 @@ public enum Exporter {
         state.current = nil
         progress(state)
         return outcome
+    }
+
+    private enum Now {
+        case same, changed, gone
+    }
+
+    /// A file found identical, as it is in the target now under `names`
+    /// (its name there in any case). Only a missing file is gone; any other
+    /// error ends the export before anything is written.
+    private static func now(_ file: PhotoFile, in target: URL, names: [String], write: any ExportFileSystem) throws(FileSystemError) -> Now {
+        var found = false
+        for name in names {
+            do throws(FileSystemError) {
+                let theirs = try write.fingerprint(of: target.appending(path: name, directoryHint: .notDirectory))
+                if TargetCheck.same(file.fingerprint, theirs) { return .same }
+                found = true
+            } catch where error.code == ENOENT {
+                continue
+            }
+        }
+        return found ? .changed : .gone
     }
 
     private enum Copied {
