@@ -394,6 +394,18 @@ struct JournalReplayTests {
         #expect(await q.statuses.isEmpty)
     }
 
+    /// Without a journal to keep it, a change is never let go on a reopen.
+    @Test func withoutAJournalNothingIsLetGo() async throws {
+        let fs = W.card()
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        await q.idle()
+        fs.setVolume(W.volume, for: W.folder.path)
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (PhotoCheck(captureTime: nil, imageSize: 999), Self.green4)])
+        #expect(await q.unconfirmed[W.location()] == W.five, "kept")
+    }
+
     /// In one session: a change for another photo under a name whose
     /// earlier change isn't written yet (a reshot frame after the card was
     /// formatted) is refused, not merged into the earlier photo's change.

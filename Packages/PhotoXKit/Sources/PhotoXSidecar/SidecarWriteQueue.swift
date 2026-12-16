@@ -288,6 +288,8 @@ public actor SidecarWriteQueue {
     @discardableResult
     public func replayJournal(in folder: URL, on volume: VolumeIdentity,
                               current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)]) -> ReplayLeftovers {
+        // Without a journal nothing could keep a change that's let go.
+        guard let journal else { return ReplayLeftovers() }
         // Photos the queue holds here from earlier in the session (their
         // writes failed or wait): is the same photo still under the name?
         for (location, state) in photos where location.folder == folder && location.volume == volume && !state.inFlight {
@@ -315,11 +317,6 @@ public actor SidecarWriteQueue {
             order.removeAll { $0 == location }
             let shown = now?.onDisk ?? .empty
             continuation.yield(Event(location: location, status: .written(shown), pending: SidecarIntent(), baseline: shown))
-        }
-        guard let journal else {
-            updateAccess()
-            startIfIdle()
-            return ReplayLeftovers()
         }
         var left = ReplayLeftovers()
         for record in journal.records(in: folder, on: volume) {
