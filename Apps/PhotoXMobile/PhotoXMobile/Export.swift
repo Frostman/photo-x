@@ -104,7 +104,8 @@ final class ExportModel {
     /// Bumped with every target; older reads of a target are dropped.
     private var generation = 0
     private var lookups = 0
-    private var lookup: Task<SidecarLookup, Never>?
+    /// Set to drop the lookup under way (a newer one replaces it).
+    private var lookup: StopFlag?
     /// The target whose security-scoped access this page holds.
     private var accessed: URL?
     private var background = UIBackgroundTaskIdentifier.invalid
@@ -172,13 +173,17 @@ final class ExportModel {
     private func lookUpSidecars() {
         lookups += 1
         let mine = lookups
-        lookup?.cancel()
+        lookup?.set(true)
+        let cancelled = StopFlag()
+        lookup = cancelled
         let folder = folder, read = read
         let names = photos.map { ($0.id, $0.photo.sidecarName) }
-        let task = Task.detached(priority: .userInitiated) { () -> SidecarLookup in
+        // Off Swift's cooperative pool (`BlockingIO`): a lookup stuck on a
+        // dropped share holds one of its threads, not a pool thread.
+        let look = { @Sendable () -> SidecarLookup in
             var found: [String: FileFingerprint] = [:]
             for (id, name) in names {
-                if Task.isCancelled { return .cancelled }
+                if cancelled.isSet { return .cancelled }
                 do throws(FileSystemError) {
                     found[id] = try read.fingerprint(of: folder.appending(path: name, directoryHint: .notDirectory))
                 } catch where error.code == ENOENT {
@@ -189,9 +194,8 @@ final class ExportModel {
             }
             return .found(found)
         }
-        lookup = task
         Task {
-            let result = await task.value
+            let result = await BlockingIO.run(look)
             guard mine == lookups else { return }
             switch result {
             case .found(let found):
@@ -266,7 +270,7 @@ final class ExportModel {
                 return
             }
             guard mine == generation else { return }
-            let result = await Task.detached(priority: .userInitiated) { () -> (Bool, Result<Exporter.Listing, FileSystemError>, Int64?) in
+            let result = await BlockingIO.run { () -> (Bool, Result<Exporter.Listing, FileSystemError>, Int64?) in
                 if write.isSameFolder(target, as: folder) { return (true, .success(.init(files: [], leftovers: [])), nil) }
                 // Free space as the run reads it (the folder is only opened).
                 let free = try? write.withExportFolder(target, from: folder) { try $0.availableBytes() }
@@ -275,7 +279,7 @@ final class ExportModel {
                 } catch {
                     return (false, .failure(error), free)
                 }
-            }.value
+            }
             guard mine == generation else { return }
             scanning = false
             sameFolder = result.0
@@ -437,7 +441,7 @@ final class ExportModel {
         let finished = finished
         let last = Mutex<Double>(0)
         Task {
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await BlockingIO.run {
                 defer { finished.signal() }
                 return Exporter.run(files, from: folder, to: target, identical: identical, keep: keep, replace: replace,
                                     read: read, write: write,
@@ -446,7 +450,7 @@ final class ExportModel {
                                         Task { @MainActor in self?.progressed(.copying(p)) }
                                     },
                                     shouldStop: { stop.isSet })
-            }.value
+            }
             end(.copied(outcome))
         }
     }

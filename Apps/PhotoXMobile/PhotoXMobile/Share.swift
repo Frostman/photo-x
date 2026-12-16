@@ -113,6 +113,12 @@ enum ShareCopies {
         }
     }
 
+    /// `make`, on `BlockingIO`'s threads (not Swift's cooperative pool: a
+    /// read stuck on a dropped share must not hold a pool thread).
+    static func copy(_ files: [PhotoFile], in folder: URL, using fs: any FileSystem) async -> Result<[URL], any Error> {
+        await BlockingIO.run { Result { try make(files, in: folder, using: fs) } }
+    }
+
     /// The share's sheet closed. `used`: something was done with the copies
     /// (Copy, an extension…), which can read them later, so they stay until
     /// the next share or launch. Otherwise they go now (unless an earlier
@@ -226,9 +232,7 @@ struct ShareButton: View {
         preparing = true
         sharing.wrappedValue = true
         Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try ShareCopies.make(files, in: folder, using: fs) }
-            }.value
+            let result = await ShareCopies.copy(files, in: folder, using: fs)
             preparing = false
             switch result {
             case .success(let copies):

@@ -32,11 +32,10 @@ struct ExportModelTests {
         }
     }
 
-    func model(_ f: Folders, write: any ExportFileSystem = LocalFileSystem()) async throws -> ExportModel {
+    func model(_ f: Folders, read: any FileSystem = LocalFileSystem(), write: any ExportFileSystem = LocalFileSystem()) async throws -> ExportModel {
         let index = try await Indexer.index(f.source, using: LocalFileSystem())
-        let fs = LocalFileSystem()
         let model = ExportModel(folder: f.source, photos: index.photos, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false,
-                                read: fs, write: write, photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
+                                read: read, write: write, photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
                                 record: PhotosRecord(url: f.root.appending(path: "photos.log")))
         try await until { model.sidecars != nil }
         return model
@@ -120,6 +119,46 @@ struct ExportModelTests {
             #expect(outcome.failure == nil && outcome.copied == (fits ? 2 : 1) && outcome.skipped == (fits ? [] : ["DSC00002.HIF"]))
             model.close()
         }
+    }
+
+    /// Export's file work (sidecar lookups, reading the target, the copy)
+    /// runs on BlockingIO's threads, never on Swift's cooperative pool: a
+    /// read stuck on a dropped share must not hold a pool thread.
+    @Test func fileWorkRunsOffTheCooperativePool() async throws {
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        try f.write("DSC00001.xmp", 50, seed: 2)
+        let fs = RecordingQueues()
+        let model = try await model(f, read: fs, write: fs)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        model.start(.keep)
+        try await until { model.isDone }
+        model.close()
+        #expect(fs.calls > 0)
+        #expect(fs.queues == ["photox.io.bulk"])
+    }
+}
+
+/// The real file system, noting the dispatch queue of every call.
+final class RecordingQueues: ExportFileSystem, @unchecked Sendable {
+    let base = LocalFileSystem()
+    private let lock = NSLock()
+    private var seen: Set<String> = []
+    private var count = 0
+    var queues: Set<String> { lock.withLock { seen } }
+    var calls: Int { lock.withLock { count } }
+    private func note() {
+        let label = String(cString: __dispatch_queue_get_label(nil))
+        lock.withLock { seen.insert(label); count += 1 }
+    }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { note(); return try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { note(); return try base.fingerprint(of: file) }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { note(); return try base.read(file, offset: offset, length: length) }
+    func isSameFolder(_ target: URL, as source: URL) -> Bool { note(); return base.isSameFolder(target, as: source) }
+    func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
+        note()
+        return try base.withExportFolder(target, from: source, body)
     }
 }
 

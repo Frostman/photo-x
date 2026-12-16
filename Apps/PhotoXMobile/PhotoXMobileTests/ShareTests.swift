@@ -147,6 +147,16 @@ struct ShareTests {
         #expect(try Data(contentsOf: dir.appending(path: "DSC7.ARW")) == bytes(5000, seed: 3))
     }
 
+    /// The copy runs on BlockingIO's threads, not Swift's cooperative pool.
+    @Test func copiesOffTheCooperativePool() async throws {
+        let dir = try folder(["DSC9.HIF": bytes(10, seed: 1)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fs = RecordingQueues()
+        let copies = try await ShareCopies.copy([try file("DSC9.HIF", in: dir)], in: dir, using: fs).get()
+        defer { ShareCopies.remove(copies) }
+        #expect(fs.calls > 0 && fs.queues == ["photox.io.bulk"])
+    }
+
     @Test func oddNamesAreRefused() throws {
         let dir = try folder([:])
         defer { try? FileManager.default.removeItem(at: dir) }
