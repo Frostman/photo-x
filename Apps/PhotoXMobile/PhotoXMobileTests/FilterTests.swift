@@ -124,6 +124,7 @@ struct FilterTests {
         // its tile's frame but not 02, which now stands for the burst.
         model.filter = PhotoFilter(kinds: [.rejected])
         #expect(model.gridTop(afterFilterChangeFrom: .none, top: "dsc00004", columns: 1) == "dsc00002")
+        #expect(model.gridTop(afterFilterChangeFrom: .none, top: "dsc00004", columns: 0) == nil, "no columns: no row")
         model.close()
     }
 

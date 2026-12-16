@@ -622,7 +622,7 @@ final class WindowModel {
     /// be any photo of its top row.) Rows are counted in the tiles the grid
     /// showed: with bursts collapsed, one per burst.
     func gridTop(afterFilterChangeFrom old: PhotoFilter, top: String, columns: Int) -> String? {
-        guard case .shoot(let shoot) = screen, let topPosition = shoot.positions[top] else { return nil }
+        guard case .shoot(let shoot) = screen, columns > 0, let topPosition = shoot.positions[top] else { return nil }
         var then = shoot
         then.filter = old
         let before = burstsCollapsed ? then.collapsedPositions(expanded: expandedBursts) : then.shown
