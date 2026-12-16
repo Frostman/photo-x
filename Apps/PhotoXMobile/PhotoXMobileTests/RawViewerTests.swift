@@ -133,6 +133,7 @@ struct RawViewerTests {
         model.zoomChanged(to: 1.1, autoRAW: true)
         #expect(model.variant == .raw)
         try await settle(model)
+        #expect(model.showsRAW, "the RAW, let go of on the way back, is decoded again")
         model.close()
     }
 

@@ -326,6 +326,13 @@ final class ViewerModel {
               Self.switchesToRAW(previous: previous, now: now, showingStandard: variant == .standard && rawProblem == nil,
                                  setting: autoRAW, hasRAW: hasRAW) else { return }
         variant = .raw
+        // A RAW shown earlier and let go of (back to the HIF/JPG by hand)
+        // is decoded again.
+        for full in [false, true] {
+            let key = Key(photoID: current.id, fullSize: full, raw: true)
+            failures[key] = nil
+            attempted.remove(key)
+        }
         plan()
     }
 
