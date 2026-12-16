@@ -152,6 +152,15 @@ struct ExporterTests {
         #expect(s.names() == ["DSC00001.HIF", "DSC00002.HIF"])
     }
 
+    /// Replace was chosen for a file that's gone since: nothing was
+    /// replaced, so none is counted.
+    @Test func onlyAFileThatWasThereCountsAsReplaced() throws {
+        let s = try Scratch()
+        let a = try s.file("DSC00001.HIF", bytes: 100)
+        let outcome = Exporter.run([a], from: s.source, to: s.target, replace: ["dsc00001.hif"], read: fs, write: fs)
+        #expect(outcome.copied == 1 && outcome.replaced == 0 && outcome.failure == nil)
+    }
+
     @Test func aFileThatTurnsUpIsNeverOverwritten() throws {
         let s = try Scratch()
         let a = try s.file("DSC00001.HIF", bytes: 100)
