@@ -61,6 +61,10 @@ struct ExportView: View {
         } message: {
             Text(confirmMessage)
         }
+        .onChange(of: model.reconfirm) {
+            model.askToConfirm()
+            confirming = true
+        }
         .interactiveDismissDisabled(model.isRunning)
         .task {
             let folder = model.folder
@@ -438,6 +442,15 @@ struct ExportView: View {
                 if let why = model.blocked {
                     Text(why).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .accessibilityIdentifier("export.blocked")
+                }
+                if model.waiting != nil {
+                    HStack {
+                        Text("Exports once that’s done.").font(.caption)
+                        Button("Cancel") { model.cancelWaiting() }
+                            .font(.caption)
+                            .accessibilityIdentifier("export.waitingCancel")
+                    }
+                    .accessibilityIdentifier("export.waiting")
                 }
             }
         case .copying(let p):

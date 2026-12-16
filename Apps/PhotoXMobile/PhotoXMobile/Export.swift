@@ -59,11 +59,11 @@ final class ExportModel {
     var writesStalled = false
 
     var destination = Destination.folder {
-        didSet { if destination != oldValue { rebuild() } }
+        didSet { if destination != oldValue { waiting = nil; rebuild() } }
     }
 
     var kind = ExportKind.both {
-        didSet { if kind != oldValue { rebuild() } }
+        didSet { if kind != oldValue { waiting = nil; rebuild() } }
     }
 
     /// Each photo's sidecar on disk, by photo ID; nil while being looked up.
@@ -208,7 +208,9 @@ final class ExportModel {
                 if let choice = waiting {
                     if blocked == nil {
                         waiting = nil
-                        start(choice)
+                        // Scores that couldn't be saved meanwhile: the alert
+                        // asks again, with its warning.
+                        if Set(unsaved).isSubset(of: confirmingUnsaved) { start(choice) } else { reconfirm += 1 }
                     } else if !briefly {
                         waiting = nil
                     }
@@ -245,6 +247,7 @@ final class ExportModel {
 
     func rescan() {
         guard let target else { return }
+        waiting = nil
         generation += 1
         let mine = generation
         // Where it is: read only, so even a target refused below shows it,
@@ -320,6 +323,7 @@ final class ExportModel {
     /// already in it.
     func chooseAlbum(_ album: PhotosAlbum?) {
         guard !isRunning else { return }
+        waiting = nil
         self.album = album
         guard let album else {
             inAlbum = []
@@ -419,10 +423,17 @@ final class ExportModel {
     /// Replacing them doesn't fit (then the alert doesn't offer it).
     private(set) var replaceShort: (need: Int64, free: Int64)?
 
+    /// Stems with unsaved scores when the alert opened (it warned of them).
+    private var confirmingUnsaved: Set<String> = []
+    /// Bumped when a waiting choice needs the alert again (something new
+    /// to warn of): the page shows it again.
+    private(set) var reconfirm = 0
+
     /// Export needs a yes (`needsConfirmation`): freezes what the alert shows.
     func askToConfirm() {
         confirming = check
         replaceShort = bytesShort(.replace)
+        confirmingUnsaved = Set(unsaved)
     }
 
     /// Export needs a yes first: the folder has files, or scores aren't saved.
@@ -435,8 +446,15 @@ final class ExportModel {
     }
 
     /// A choice tapped in the confirm alert while a score change was being
-    /// saved or the sidecars looked up again: it starts once they're done.
-    private var waiting: Differing?
+    /// saved or the sidecars looked up again: it starts once they're done,
+    /// unless the page changed meanwhile (where, what, the folder, closing,
+    /// or Cancel drop it).
+    private(set) var waiting: Differing?
+
+    /// Cancel on the page while a choice waits.
+    func cancelWaiting() {
+        waiting = nil
+    }
 
     /// Export into a folder waits only for a save or a sidecar lookup.
     private var briefly: Bool {
@@ -559,7 +577,10 @@ final class ExportModel {
     func close() {
         guard !isRunning else { return }
         generation += 1
+        // A lookup under way stops, and its answer is dropped.
+        lookups += 1
         lookup?.set(true)
+        waiting = nil
         releaseTarget()
     }
 

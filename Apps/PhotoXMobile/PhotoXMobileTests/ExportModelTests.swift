@@ -115,6 +115,38 @@ struct ExportModelTests {
         model.close()
     }
 
+    /// A choice waiting for a lookup never starts something the alert
+    /// didn't show: changing where or what to export, or closing the page,
+    /// drops it, and a score change that couldn't be saved meanwhile asks
+    /// again (with its warning) instead of starting.
+    @Test func aWaitingChoiceNeverStartsWhatTheAlertDidntShow() async throws {
+        for change in ["photos", "kind", "close", "unsaved"] {
+            let f = try Folders()
+            try f.write("DSC00001.HIF", 100)
+            try f.write("DSC00001.ARW", 200, seed: 5)
+            try f.write("notes.txt", 5, in: f.target)
+            let model = try await model(f)
+            model.choose(f.target)
+            try await until { model.check != nil }
+            model.askToConfirm()
+            // A score lands (and, for "unsaved", is still being saved).
+            model.scoresChanged(scores: [:], unsaved: [], saving: change == "unsaved")
+            model.start(.keep)
+            switch change {
+            case "photos": model.destination = .photos
+            case "kind": model.kind = .raw
+            case "close": model.close()
+            default: model.scoresChanged(scores: [:], unsaved: ["DSC00001"], saving: false)   // the save failed
+            }
+            if change != "close" { try await until { model.sidecars != nil } }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(model.run == .idle, "\(change): nothing started")
+            #expect(f.contents("DSC00001.HIF") == nil, "\(change)")
+            if change == "unsaved" { #expect(model.reconfirm == 1, "asked again") }
+            model.close()
+        }
+    }
+
     /// Room for the new file, not for replacing the one that differs too
     /// (each is written in full before it goes over the old one): the
     /// page lets Export start only as the run will.
