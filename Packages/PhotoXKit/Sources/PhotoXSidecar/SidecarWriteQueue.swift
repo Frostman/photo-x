@@ -85,6 +85,11 @@ public actor SidecarWriteQueue {
         /// first reads what the sidecar holds and the photo keeps that; if
         /// it can't be read, the photo waits (failed) for `retryWaiting()`.
         case discardChange
+        /// Nothing pending, and the sidecar couldn't be checked after a
+        /// `discardChange` (card gone for good): stop waiting. The queue
+        /// forgets the photo; a later change is checked against the disk as
+        /// any other.
+        case forget
         /// Leftover: remove the temp file, then write the pending changes.
         case discardLeftover
         /// Leftover: queue what the interrupted write intended (merged under
@@ -235,6 +240,15 @@ public actor SidecarWriteQueue {
             forgetIfDone(location)
             updateAccess()
             startIfIdle()
+            return true
+        case .forget:
+            // Its change already left the journal (`discardChange`).
+            guard state.pending.isEmpty, state.leftoverAction == .discardChange else { return false }
+            photos[location] = nil
+            order.removeAll { $0 == location }
+            continuation.yield(Event(location: location, status: .written(state.baseline), pending: SidecarIntent(),
+                                     baseline: state.baseline))
+            updateAccess()
             return true
         case .writeMine(let onDisk):
             state.baseline = onDisk

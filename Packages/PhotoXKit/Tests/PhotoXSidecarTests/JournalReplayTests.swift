@@ -482,6 +482,46 @@ struct JournalReplayTests {
         #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Blue"))
     }
 
+    /// The card never comes back: the user can stop waiting to check the
+    /// sidecar. The queue forgets the photo (its change is already out of
+    /// the journal); a later change is checked against the disk as usual.
+    @Test func anUncheckedDiscardCanBeForgotten() async throws {
+        let fs = W.card()
+        fs.failNext(.sync, code: EIO)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        #expect(await q.resolve(W.location(), .discardChange))
+        await q.idle()
+        guard case .failed? = await q.statuses[W.location()] else { Issue.record("expected to wait for the card"); return }
+        let log = SidecarWriteQueueTests.StatusLog(q, W.location())
+        fs.setVolume(W.volume, for: W.folder.path)
+        let steps = fs.counts.writeSteps.count
+        #expect(await q.resolve(W.location(), .forget))
+        await log.wait(for: ["written"])
+        #expect(log.kinds.last == "written", "the app hears it's settled")
+        #expect(await q.statuses.isEmpty)
+        await q.retryWaiting()
+        await q.idle()
+        #expect(fs.counts.writeSteps.count == steps, "not read again")
+        // The folder's fresh read shows what landed.
+        try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: SidecarFields(rating: "5", label: "Green"))
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Blue"))
+    }
+
+    /// Forget is only for a photo with nothing pending.
+    @Test func forgetKeepsAWaitingChange() async throws {
+        let fs = W.card()
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await !q.resolve(W.location(), .forget))
+        #expect(await q.unconfirmed[W.location()] == W.five)
+    }
+
     enum Landing { case landed, notLanded, changedElsewhere }
 
     /// A newer change made after Discard, while the worker is about to read
