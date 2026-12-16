@@ -28,7 +28,10 @@ public protocol SidecarQueueHost: Sendable {
 ///   changes still merge into `pending` meanwhile.
 ///
 /// With a journal, every change is saved there before it's queued (and the
-/// change is refused if that fails); confirmed fields leave it.
+/// change is refused if that fails); confirmed fields leave it. A change is
+/// also refused while the journal holds an earlier session's record for
+/// the name that the queue didn't take on (another photo's, or one that
+/// can't be matched): that record stays until the user discards it.
 ///
 /// While it has work for a folder the queue holds that folder's access, and
 /// while it has any work, background time.
@@ -60,6 +63,10 @@ public actor SidecarWriteQueue {
         public var differentPhoto: [PendingScore] = []
         /// The photo's sidecar can't be read: kept until it can.
         public var unreadableSidecar: [PendingScore] = []
+        /// The photo couldn't be identified, now or when the change was
+        /// made (`PhotoCheck.isKnown`): never written; kept until it can be
+        /// matched or the user discards it.
+        public var unidentified: [PendingScore] = []
     }
 
     /// The user's answer to a conflict or leftover.
@@ -145,6 +152,11 @@ public actor SidecarWriteQueue {
         if let journal {
             // Journaled before it's queued, or not at all.
             guard let check = state.photo ?? photo else { throw PendingScoresJournal.Failure(code: EINVAL) }
+            // An earlier session's record the queue didn't take on (replay
+            // left it for the user) is never merged into nor replaced.
+            if photos[location] == nil, let earlier = journal.records[location], !(earlier.photo == check && check.isKnown) {
+                throw PendingScoresJournal.Failure(code: EEXIST)
+            }
             try journal.record(intent, at: location, photo: check, baseline: state.baseline, now: now())
         }
         state.photo = state.photo ?? photo
@@ -229,6 +241,8 @@ public actor SidecarWriteQueue {
                 emit(location)
             case .differentPhoto:
                 left.differentPhoto.append(record)
+            case .unidentified:
+                left.unidentified.append(record)
             }
         }
         updateAccess()

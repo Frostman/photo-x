@@ -63,6 +63,11 @@ final class WindowModel {
         /// Unsaved changes from an earlier session waiting for a sidecar
         /// that can't be read.
         var waitingForUnreadable: [PendingScore] = []
+        /// Unsaved changes from an earlier session that can't be matched to
+        /// the photo under their name, because it (or the photo they were
+        /// made on) couldn't be identified: never written; kept until a
+        /// later open matches them or the user discards them.
+        var unidentifiedChanges: [PendingScore] = []
 
         init(folder: URL, folderName: String, location: FolderLocation, index: ShootIndex, volume: VolumeIdentity?) {
             self.folder = folder
@@ -152,7 +157,7 @@ final class WindowModel {
             statuses.values.count {
                 if case .pending = $0 { return false }
                 return true
-            } + strayChanges.count + waitingForUnreadable.count
+            } + strayChanges.count + waitingForUnreadable.count + unidentifiedChanges.count
         }
 
         func photo(_ id: String) -> IndexedPhoto? { positions[id].map { index.photos[$0] } }
@@ -399,6 +404,7 @@ final class WindowModel {
             guard mine == generation, case .shoot(var shoot) = screen else { return }
             shoot.strayChanges = left.differentPhoto
             shoot.waitingForUnreadable = left.unreadableSidecar
+            shoot.unidentifiedChanges = left.unidentified
             screen = .shoot(shoot)
             // Then every photo the queue knows here (this session's writes
             // too, settled or not), through the ordered event stream.
@@ -757,6 +763,12 @@ final class WindowModel {
         if let reason = savingBlocked(shoot) { return reason }
         guard let photo = shoot.photo(id) else { return "Unknown photo." }
         if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
+        // A change would have to drop the earlier one: only the user does that.
+        let name = photo.photo.sidecarName
+        if shoot.strayChanges.contains(where: { $0.location.sidecarName == name })
+            || shoot.unidentifiedChanges.contains(where: { $0.location.sidecarName == name }) {
+            return "An unsaved change from earlier under this name can’t be matched to this photo. Discard it in Unsaved scores first."
+        }
         if !forCardTest, let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),
            test.holds(sidecarName: photo.photo.sidecarName, photo: Self.check(photo)) {
             return "This photo is in a Labs card test. Restore its rating in Settings → Labs first."
@@ -864,8 +876,6 @@ final class WindowModel {
         }
         guard case .shoot(var current) = screen, current.folder == shoot.folder else { return true }
         current.scores[id] = after
-        // A new change for this name replaced any stray one in the journal.
-        current.strayChanges.removeAll { $0.location.sidecarName == location.sidecarName }
         screen = .shoot(current)
         return true
     }
@@ -937,10 +947,12 @@ final class WindowModel {
         return done
     }
 
-    /// What identifies a photo for the journal: capture time and main file size.
+    /// What identifies a photo for the journal: capture time and main file
+    /// size (`unknownSize` when either couldn't be read).
     static func check(_ photo: IndexedPhoto) -> PhotoCheck {
         let main = photo.photo.raw ?? photo.photo.compressed
-        return PhotoCheck(captureTime: photo.metadata?.captureTime, imageSize: main?.fingerprint.size ?? 0)
+        return PhotoCheck(captureTime: photo.metadata?.captureTime,
+                          imageSize: photo.unidentified ? PhotoCheck.unknownSize : main?.fingerprint.size ?? 0)
     }
 
     static func photoID(_ location: SidecarLocation) -> String {
@@ -987,15 +999,20 @@ final class WindowModel {
     }
 
     /// Forgets unsaved changes for photos that are no longer here.
-    func discardStrayChanges() {
+    func discardStrayChanges() { discardEarlierChanges(\.strayChanges) }
+
+    /// Forgets unsaved changes that can't be matched to their photo.
+    func discardUnidentifiedChanges() { discardEarlierChanges(\.unidentifiedChanges) }
+
+    private func discardEarlierChanges(_ list: WritableKeyPath<Shoot, [PendingScore]>) {
         guard case .shoot(let shoot) = screen else { return }
-        let locations = shoot.strayChanges.map(\.location)
+        let locations = shoot[keyPath: list].map(\.location)
         Task {
             do {
                 try await queue.discardJournalRecords(locations)
                 if case .shoot(let current) = screen, current.folder == shoot.folder {
                     var updated = current
-                    updated.strayChanges = []
+                    updated[keyPath: list] = []
                     screen = .shoot(updated)
                 }
             } catch {

@@ -10,6 +10,8 @@ struct JournalReplayTests {
     typealias W = SidecarWriterTests
     static let green4 = SidecarFields(rating: "4", label: "Green")
     static let photo = PhotoCheck(captureTime: nil, imageSize: 100)
+    /// A photo whose size or header couldn't be read.
+    static let unidentified = PhotoCheck(captureTime: nil, imageSize: -1)
 
     private func journalURL() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appending(path: "photox-replay-\(UUID().uuidString)")
@@ -18,10 +20,10 @@ struct JournalReplayTests {
     }
 
     /// Leaves 5★ unwritten in the journal at `url` (the card was elsewhere).
-    private func leaveUnwritten(_ url: URL, _ fs: MemoryFileSystem) async throws {
+    private func leaveUnwritten(_ url: URL, _ fs: MemoryFileSystem, photo: PhotoCheck = photo) async throws {
         fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
         let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
-        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: photo)
         await q.idle()
         fs.setVolume(W.volume, for: W.folder.path)
     }
@@ -137,16 +139,76 @@ struct JournalReplayTests {
         #expect(try PendingScoresJournal(url: url).records.count == 1)
     }
 
-    @Test func aNewChangeReplacesAStrayRecordInsteadOfMergingIntoIt() throws {
+    /// A change for another photo under the same name is refused: it
+    /// neither merges into the earlier photo's record nor replaces it.
+    @Test func aNewChangeForAnotherPhotoNeverReplacesItsRecord() throws {
         let url = try journalURL()
         let j = try PendingScoresJournal(url: url)
         try j.record(W.five, at: W.location(), photo: Self.photo, baseline: Self.green4)
         let newPhoto = PhotoCheck(captureTime: nil, imageSize: 999)
-        try j.record(.label(.red), at: W.location(), photo: newPhoto, baseline: .empty)
+        #expect(throws: PendingScoresJournal.Failure.self) {
+            try j.record(.label(.red), at: W.location(), photo: newPhoto, baseline: .empty)
+        }
         let r = try #require(try PendingScoresJournal(url: url).records[W.location()])
-        #expect(r.photo == newPhoto)
-        #expect(r.intent == .label(.red), "the old photo's 5★ isn't carried over")
-        #expect(r.baseline == .empty)
+        #expect(r.photo == Self.photo && r.intent == W.five && r.baseline == Self.green4, "the earlier change is kept as it was")
+    }
+
+    /// The photo under the name now couldn't be identified (its size or
+    /// header couldn't be read): the earlier change is kept for later,
+    /// neither written nor reported as another photo's.
+    @Test func aChangeForAPhotoThatCantBeIdentifiedNowIsKept() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.unidentified, Self.green4)])
+        await q.idle()
+        #expect(kept.differentPhoto.isEmpty, "not called another photo's")
+        #expect(kept.unidentified.map(\.location) == [W.location()])
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
+        #expect(try PendingScoresJournal(url: url).records[W.location()]?.intent == W.five)
+    }
+
+    /// A change made while the photo couldn't be identified is never
+    /// matched to the photo under that name later, even one that can't be
+    /// identified either: it may be another photo on a reused card.
+    @Test func aChangeMadeWhileThePhotoCouldntBeIdentifiedIsNeverMatchedLater() async throws {
+        for now in [Self.photo, Self.unidentified] {
+            let url = try journalURL()
+            let fs = W.card()
+            try await leaveUnwritten(url, fs, photo: Self.unidentified)
+            let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+            let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (now, Self.green4)])
+            await q.idle()
+            #expect(kept.unidentified.map(\.location) == [W.location()])
+            #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
+            #expect(try PendingScoresJournal(url: url).records[W.location()]?.intent == W.five)
+        }
+    }
+
+    /// A tap on the photo under a name whose earlier change wasn't taken
+    /// on (another photo's, or one that can't be matched) is refused: the
+    /// earlier change stays until the user discards it.
+    @Test func aTapNeverDropsAnEarlierChangeTheQueueDidntTakeOn() async throws {
+        let cases: [(made: PhotoCheck, now: PhotoCheck)] = [
+            (Self.photo, PhotoCheck(captureTime: nil, imageSize: 999)),
+            (Self.photo, Self.unidentified),
+            (Self.unidentified, Self.unidentified),
+        ]
+        for (made, now) in cases {
+            let url = try journalURL()
+            let fs = W.card()
+            try await leaveUnwritten(url, fs, photo: made)
+            let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+            await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (now, Self.green4)])
+            await #expect(throws: PendingScoresJournal.Failure.self) {
+                try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: now)
+            }
+            await q.idle()
+            #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
+            let r = try #require(try PendingScoresJournal(url: url).records[W.location()])
+            #expect(r.photo == made && r.intent == W.five, "the earlier change is kept as it was")
+        }
     }
 
     @Test func discardingAChangeKeepsWhatTheQueueKnowsIsOnDisk() async throws {

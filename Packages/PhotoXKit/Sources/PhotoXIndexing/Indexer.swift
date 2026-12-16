@@ -33,6 +33,10 @@ public struct IndexedPhoto: Sendable, Equatable, Identifiable {
     public var sidecar: SidecarState
     /// Why some of the photo couldn't be read (shown on the tile).
     public var problem: String?
+    /// The main image's size or header couldn't be read (an error, not a
+    /// file without EXIF): the photo can't be told apart from another one
+    /// with its name (`PhotoCheck.isKnown`).
+    public var unidentified = false
 
     public var id: String { photo.id }
 
@@ -135,12 +139,15 @@ public enum Indexer {
     static func indexPhoto(_ photo: Photo, in folder: URL, using fs: some FileSystem) -> IndexedPhoto {
         var photo = photo
         var problems: [String] = []
+        // Files whose size couldn’t be looked up.
+        var noSize: Set<String> = []
         func lookUp(_ file: PhotoFile?) -> PhotoFile? {
             guard var file else { return nil }
             do {
                 file.fingerprint = try fs.fingerprint(of: folder.appending(path: file.name))
             } catch {
                 problems.append("\(error)")
+                noSize.insert(file.name)
             }
             return file
         }
@@ -150,11 +157,13 @@ public enum Indexer {
         photo.voiceMemo = lookUp(photo.voiceMemo)
 
         var header: PhotoHeader?
+        var headerFailed = false
         if let main = photo.mainImage {
             do {
                 header = try MetadataReader.header(folder.appending(path: main.name), using: fs)
             } catch {
                 problems.append("\(error)")
+                headerFailed = true
             }
         }
 
@@ -171,7 +180,9 @@ public enum Indexer {
         }
         return IndexedPhoto(photo: photo, metadata: header?.metadata, thumbnail: header?.thumbnail,
                             embeddedJPEGs: header?.embeddedJPEGs ?? [], sidecar: sidecar,
-                            problem: problems.isEmpty ? nil : problems.joined(separator: "; "))
+                            problem: problems.isEmpty ? nil : problems.joined(separator: "; "),
+                            // What identifies it: the RAW's size (else the HIF/JPG's) and the header's capture time.
+                            unidentified: headerFailed || (photo.raw ?? photo.compressed).map { noSize.contains($0.name) } ?? false)
     }
 }
 

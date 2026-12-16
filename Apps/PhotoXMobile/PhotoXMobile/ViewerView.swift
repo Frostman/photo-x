@@ -1597,6 +1597,13 @@ struct UnsavedList: View {
                                 .font(.footnote)
                         }
                     }
+                    if !shoot.unidentifiedChanges.isEmpty {
+                        Section {
+                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain, because its file couldn’t be read (now, or when the change was made): \(shoot.unidentifiedChanges.map { String($0.location.sidecarName.dropLast(4)) }.joined(separator: ", ")). They aren’t written. They stay on this device until a later open can match them, or you discard them.")
+                                .font(.footnote)
+                            Button("Discard them", role: .destructive) { app.discardUnidentifiedChanges() }
+                        }
+                    }
                 }
             }
             .navigationTitle("Unsaved scores")

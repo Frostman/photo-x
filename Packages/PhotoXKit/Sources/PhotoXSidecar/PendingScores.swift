@@ -9,13 +9,22 @@ import PhotoXModel
 /// resets, another photo can have the same name.
 public struct PhotoCheck: Sendable, Hashable, Codable {
     public var captureTime: CaptureTime?
-    /// Size of the photo's main image file (RAW, else HIF/JPG).
+    /// Size of the photo's main image file (RAW, else HIF/JPG);
+    /// `unknownSize` when the photo couldn't be identified.
     public var imageSize: Int64
 
     public init(captureTime: CaptureTime?, imageSize: Int64) {
         self.captureTime = captureTime
         self.imageSize = imageSize
     }
+
+    /// `imageSize` of a photo whose main image's size or header couldn't
+    /// be read: it can't be told apart from another photo with its name.
+    public static let unknownSize: Int64 = -1
+
+    /// False when the photo couldn't be identified (`unknownSize`): then a
+    /// change from another session is never matched to it, nor it to one.
+    public var isKnown: Bool { imageSize >= 0 }
 }
 
 /// One photo's score changes that aren't confirmed on disk yet.
@@ -46,12 +55,18 @@ public struct PendingScore: Sendable, Equatable, Codable {
         case changedElsewhere(onDisk: SidecarFields)
         /// Another photo now has this name: never written; ask the user.
         case differentPhoto
+        /// The photo now at this name, or the one the change was made on,
+        /// couldn't be identified (`PhotoCheck.isKnown`): never written;
+        /// kept until it can be matched or the user discards it.
+        case unidentified
     }
 
     /// What to do with this record when its folder is opened again.
     /// `photo`: the photo now at this name (nil: no such photo).
     public func replay(photo current: PhotoCheck?, onDisk: SidecarFields) -> Replay {
-        guard let current, current == photo else { return .differentPhoto }
+        guard let current else { return .differentPhoto }
+        guard current.isKnown, photo.isKnown else { return .unidentified }
+        guard current == photo else { return .differentPhoto }
         if intent.applied(to: onDisk) == onDisk { return .done }
         if onDisk == baseline { return .write }
         return .changedElsewhere(onDisk: onDisk)
@@ -160,12 +175,14 @@ public final class PendingScoresJournal {
     // MARK: Changes
 
     /// Records a score change for one photo and flushes it. Throws if it
-    /// can't be saved: then the change must not be applied.
+    /// can't be saved: then the change must not be applied. Also throws
+    /// (`EEXIST`) when the name has a record for another photo: that one is
+    /// never merged into nor replaced, only discarded by the user.
     public func record(_ intent: SidecarIntent, at location: SidecarLocation, photo: PhotoCheck,
                        baseline: SidecarFields, now: Date = .now) throws(Failure) {
         let now = Self.saved(now)
-        // A record for another photo that had this name is replaced, never merged into.
-        var record = records[location].flatMap { $0.photo == photo ? $0 : nil }
+        if let earlier = records[location], earlier.photo != photo { throw Failure(code: EEXIST) }
+        var record = records[location]
             ?? PendingScore(location: location, photo: photo, intent: SidecarIntent(), baseline: baseline, updated: now)
         record.intent = record.intent.merged(with: intent)
         record.updated = now

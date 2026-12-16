@@ -84,6 +84,89 @@ struct WindowModelTests {
         #expect(try PendingScoresJournal(url: journalURL).records.isEmpty)
     }
 
+    /// Reads through the local file system, except that looking up the
+    /// size of `failing` fails.
+    struct FailingLookups: FileSystem {
+        let failing: String
+        let local = LocalFileSystem()
+        func names(in folder: URL) throws(FileSystemError) -> [String] { try local.names(in: folder) }
+        func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+            if file.lastPathComponent == failing { throw FileSystemError(.attributes, name: failing, code: EIO) }
+            return try local.fingerprint(of: file)
+        }
+        func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            try local.read(file, offset: offset, length: length)
+        }
+    }
+
+    /// An earlier session journaled 4★ for DSC00002 (made on `made`); the
+    /// folder is opened with DSC00002.ARW's size lookup failing if `lookupFails`.
+    private func reopen(made: PhotoCheck, lookupFails: Bool) async throws -> (model: WindowModel, dir: URL, journal: URL, record: PendingScore) {
+        let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "WindowModelTests-\(UUID().uuidString)")
+        let journalURL = FileManager.default.temporaryDirectory.appending(path: "journal-\(UUID().uuidString).log")
+        let volume = try #require(try LocalFileSystem().volumeIdentity(of: dir))
+        let location = SidecarLocation(folder: dir, volume: volume, sidecarName: "DSC00002.xmp")
+        let journal = try PendingScoresJournal(url: journalURL)
+        try journal.record(.rating(of: Score(rating: Rating(4)!)), at: location, photo: made, baseline: .empty)
+        let record = try #require(journal.records[location])
+        let model = WindowModel(fileSystem: lookupFails ? FailingLookups(failing: "DSC00002.ARW") : LocalFileSystem(),
+                                journalURL: journalURL)
+        await model.open(dir)
+        await model.queue.idle()
+        return (model, dir, journalURL, record)
+    }
+
+    /// The photo under the name can't be identified now (its RAW's size
+    /// couldn't be read): the earlier change is kept for later, counted as
+    /// a problem, not written, and a tap on the photo can't drop it.
+    @Test func anEarlierChangeForAPhotoThatCantBeIdentifiedIsKept() async throws {
+        let (model, dir, journalURL, record) = try await reopen(made: PhotoCheck(captureTime: nil, imageSize: 0), lookupFails: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: journalURL)
+        }
+        guard case .shoot(let shoot) = model.screen else { Issue.record("expected a shoot"); return }
+        #expect(shoot.strayChanges.isEmpty, "not called another photo's")
+        #expect(shoot.unidentifiedChanges == [record])
+        #expect(shoot.problems == 1)
+        #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "DSC00002.xmp").path), "nothing written")
+
+        #expect(await !model.score(.setRating(Rating(2)!), photo: "dsc00002"), "refused")
+        #expect(model.lastError != nil)
+        await model.queue.idle()
+        #expect(try PendingScoresJournal(url: journalURL).records.values.map(\.self) == [record], "the earlier change is kept")
+        #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "DSC00002.xmp").path))
+    }
+
+    /// Another photo has the name now: a tap on it doesn't silently drop the
+    /// earlier photo's change; the user discards it first.
+    @Test func aTapDoesntDropAnotherPhotosEarlierChange() async throws {
+        let (model, dir, journalURL, record) = try await reopen(made: PhotoCheck(captureTime: nil, imageSize: 999), lookupFails: false)
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: journalURL)
+        }
+        guard case .shoot(let shoot) = model.screen else { Issue.record("expected a shoot"); return }
+        #expect(shoot.strayChanges == [record])
+        #expect(await !model.score(.setRating(Rating(2)!), photo: "dsc00002"), "refused")
+        await model.queue.idle()
+        #expect(try PendingScoresJournal(url: journalURL).records.values.map(\.self) == [record], "the earlier change is kept")
+        guard case .shoot(let after) = model.screen else { return }
+        #expect(after.strayChanges == [record], "still listed")
+
+        // Discarded by the user: the photo can be scored.
+        model.discardStrayChanges()
+        func listed() -> Bool {
+            if case .shoot(let s) = model.screen { return !s.strayChanges.isEmpty }
+            return false
+        }
+        for _ in 0 ..< 200 where listed() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await model.score(.setRating(Rating(2)!), photo: "dsc00002"))
+        await model.queue.idle()
+        let text = try String(contentsOf: dir.appending(path: "DSC00002.xmp"), encoding: .utf8)
+        #expect(text.contains("<xmp:Rating>2</xmp:Rating>"))
+    }
+
     @Test func indexesAFolderIntoAShoot() async throws {
         let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "WindowModelTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -122,6 +122,18 @@ struct IndexerTests {
         #expect(index.photos[0].sidecar.fields == nil, "unknown score: can't be rated over")
         #expect(index.photos[1].problem != nil)
         #expect(index.photos[1].metadata == nil)
+        #expect(!index.photos[0].unidentified, "a file without EXIF isn't an error: the photo is told apart by its size")
+        #expect(index.photos[1].unidentified, "its header couldn't be read")
+    }
+
+    /// The RAW's size is what tells a photo apart: a failed lookup of it
+    /// leaves the photo unidentified even when the HIF's header reads.
+    @Test func aRAWWhoseSizeCantBeReadLeavesThePhotoUnidentified() async throws {
+        let fs = Self.syntheticCard(2)
+        fs.fail(Self.folder.appending(path: "DSC00001.ARW").path, with: FileSystemError(.attributes, name: "DSC00001.ARW", code: EIO))
+        let index = try await Indexer.index(Self.folder, using: fs)
+        #expect(index.photos[0].unidentified)
+        #expect(!index.photos[1].unidentified)
     }
 
     @Test func cancelling() async throws {
