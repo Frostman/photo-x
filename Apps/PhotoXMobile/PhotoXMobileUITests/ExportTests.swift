@@ -23,6 +23,7 @@ final class ExportTests: XCTestCase {
         var exportBlocked: String?
         var exportWaiting: Bool?
         var exportReconfirm: Int?
+        var exportAlertUp: Bool?
         var exportState: String?
         var exportCopied: Int?
         var exportReplaced: Int?
@@ -187,6 +188,33 @@ final class ExportTests: XCTestCase {
         XCTAssertEqual(s.exportState, "idle")
         XCTAssertFalse(element(app, "export.waiting").exists)
         XCTAssertTrue(kind.isEnabled, "unlocked")
+    }
+
+    /// A score change that couldn't be saved lands while the confirm alert
+    /// is up: its choice doesn't start, the alert comes back with the
+    /// warning, and a choice there then exports.
+    @MainActor
+    func testTheAlertAsksAgainAfterScoresThatCouldntBeSaved() throws {
+        let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "unsaved"])
+        _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
+        element(app, "export.start").tap()
+        var skip = app.alerts.buttons["Skip it"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        // The sidecars are looked up again meanwhile: done before the tap.
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(try snapshot(app).exportAlertUp, true, "the alert is seen as up")
+        skip.tap()
+        skip = app.alerts.buttons["Skip it"]
+        let shown = skip.waitForExistence(timeout: 5)
+        let now = shown ? nil : try snapshot(app)
+        XCTAssertTrue(shown, "asked again: \(String(describing: now))")
+        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "score changes not saved")).firstMatch.exists)
+        screenshot(app, "export-asked-again")
+        skip.tap()
+        let s = try waitFor(app, "export done") { $0.exportState == "done" }
+        XCTAssertEqual(s.exportReconfirm, 1)
+        XCTAssertEqual(s.exportCopied, 12)
+        XCTAssertNil(s.exportFailure)
     }
 
     @MainActor

@@ -425,8 +425,8 @@ final class ExportModel {
 
     /// Stems with unsaved scores when the alert opened (it warned of them).
     private var confirmingUnsaved: Set<String> = []
-    /// Bumped when a waiting choice needs the alert again (something new
-    /// to warn of): the page shows it again.
+    /// Bumped when a choice needs the alert again (scores couldn't be saved
+    /// since it was shown, so it warns of them): the page shows it again.
     private(set) var reconfirm = 0
 
     /// Export needs a yes (`needsConfirmation`): freezes what the alert shows.

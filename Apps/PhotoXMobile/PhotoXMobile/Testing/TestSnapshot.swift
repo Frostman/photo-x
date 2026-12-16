@@ -91,6 +91,7 @@ struct TestSnapshot: Codable, Equatable {
     var exportBlocked: String?
     var exportWaiting: Bool?
     var exportReconfirm: Int?
+    var exportAlertUp: Bool?
     var exportState: String?
     var exportCopied: Int?
     var exportReplaced: Int?
@@ -130,6 +131,7 @@ struct TestSnapshot: Codable, Equatable {
             exportBlocked = export.blocked
             exportWaiting = export.waiting != nil
             exportReconfirm = export.reconfirm
+            exportAlertUp = ExportView.alertOnScreen()
             exportDestination = export.destination == .photos ? "photos" : "folder"
             exportAlbum = export.album?.title
             exportAlreadyInPhotos = export.alreadyInPhotos.count

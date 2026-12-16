@@ -2,6 +2,7 @@ import PhotoXExport
 import PhotoXFiles
 import PhotoXModel
 import SwiftUI
+import UIKit
 
 /// The Export page, full screen over the grid: what's exported (the photos
 /// the grid showed), which files, where to (a folder, or Photos: the
@@ -61,12 +62,7 @@ struct ExportView: View {
         } message: {
             Text(confirmMessage)
         }
-        .onChange(of: model.reconfirm) {
-            // Never over the folder picker or the album list.
-            guard !picking, !choosingAlbum else { return }
-            model.askToConfirm()
-            confirming = true
-        }
+        .onChange(of: model.reconfirm) { reask() }
         .onChange(of: picking) {
             // The page is locked while a choice waits; should the picker
             // open anyway, the choice is dropped.
@@ -572,6 +568,40 @@ struct ExportView: View {
         let files = model.filesToCopy(.replace) ?? model.plan.files
         let bytes = files.reduce(0) { $0 + $1.fingerprint.size }
         return "Export \(files.count.formatted()) \(files.count == 1 ? "file" : "files") · \(ExportModel.size(bytes))"
+    }
+
+    /// Shows the confirm alert again (`ExportModel.reconfirm`): never over
+    /// the folder picker or the album list, and not while an alert is still
+    /// closing (asked for from its own button), but a turn after it's gone.
+    private func reask() {
+        guard !picking, !choosingAlbum else { return }
+        Task { @MainActor in
+            // UIKit drops an alert asked for while another is still closing
+            // (asked for from its own button): wait until it's gone (at most
+            // 3 s), and let SwiftUI see it closed before showing it again.
+            var waited = 0
+            while Self.alertOnScreen(), waited < 60 {
+                try? await Task.sleep(for: .milliseconds(50))
+                waited += 1
+            }
+            confirming = false
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !picking, !choosingAlbum, model.run == .idle else { return }
+            model.askToConfirm()
+            confirming = true
+        }
+    }
+
+    /// An alert is up or still closing in one of the app's windows.
+    static func alertOnScreen() -> Bool {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).contains { window in
+            var next = window.rootViewController?.presentedViewController
+            while let shown = next {
+                if shown is UIAlertController { return true }
+                next = shown.presentedViewController
+            }
+            return false
+        }
     }
 
     private func export() {
