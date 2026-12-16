@@ -150,6 +150,79 @@ struct JournalReplayTests {
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 
+    /// Leaves `intent` unwritten in the journal at `url`, made on 4★ Green.
+    private func leaveUnwritten(_ intent: SidecarIntent, _ url: URL, _ fs: MemoryFileSystem) async throws {
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await q.enqueue(intent, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        await q.idle()
+        fs.setVolume(W.volume, for: W.folder.path)
+    }
+
+    private func sidecar(_ rating: String, _ label: String) -> Data {
+        Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">\(rating)<").replacingOccurrences(of: ">Green<", with: ">\(label)<").utf8)
+    }
+
+    /// Before the replay, the same field changed again: the newer value wins.
+    @Test func aChangeBeforeTheReplayToTheSameFieldWins() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(.rating(of: Score(rating: Rating(3)!)), url, fs)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
+    /// Before the replay, with the sidecar changed elsewhere since the
+    /// earlier change: a conflict for the user, both changes pending,
+    /// nothing written.
+    @Test func aChangeBeforeTheReplayOverAChangedSidecarIsAConflict() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(.label(.red), url, fs)
+        let other = sidecar("1", "Green")
+        fs.add(W.folder.appending(path: "DSC00001.xmp").path, data: other)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "1", label: "Green"), photo: Self.photo)
+        await q.idle()
+        #expect(await q.statuses[W.location()] == .changedElsewhere(onDisk: SidecarFields(rating: "1", label: "Green"),
+                                                                    intended: SidecarFields(rating: "5", label: "Red")))
+        #expect(await q.unconfirmed[W.location()] == SidecarIntent(rating: .some("5"), label: .some("Red")))
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == other, "nothing written")
+    }
+
+    /// Before the replay, the earlier change turns out to be on disk (it
+    /// landed but wasn't confirmed): a plain write, and the record goes.
+    @Test func aChangeBeforeTheReplayOverAnEarlierChangeThatLandedIsWritten() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(.label(.red), url, fs)
+        fs.add(W.folder.appending(path: "DSC00001.xmp").path, data: sidecar("4", "Red"))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "4", label: "Red"), photo: Self.photo)
+        await q.idle()
+        #expect(await q.statuses.isEmpty, "no false conflict")
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
+    /// Replay left the change waiting for an unreadable sidecar; once it
+    /// can be read, a change takes the earlier one on with it.
+    @Test func aChangeAfterAnUnreadableSidecarCanBeReadTakesTheEarlierChangeOn() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(.label(.red), url, fs)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, nil)])
+        #expect(kept.unreadableSidecar.map(\.location) == [W.location()])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
     @Test func aChangeWaitingOnAnUnreadableSidecarIsReported() async throws {
         let url = try journalURL()
         let fs = W.card()

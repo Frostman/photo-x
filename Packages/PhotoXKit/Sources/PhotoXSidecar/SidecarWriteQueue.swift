@@ -157,7 +157,10 @@ public actor SidecarWriteQueue {
 
     /// Queues `intent` for the photo whose sidecar is at `location`.
     /// `shownOnDisk`: the sidecar fields the app read and showed; used only
-    /// until the queue has its own knowledge of this photo. Throws when the
+    /// until the queue has its own knowledge of this photo, and to decide
+    /// whether an earlier session's change for it, not replayed yet, is
+    /// already on disk (forgotten) or is taken on with this one (written
+    /// against the baseline it was made on). Throws when the
     /// change can't be saved to the journal: then it must not be applied.
     /// Also throws (`EEXIST`) when an unsaved change under this name is
     /// another photo's (`photo`), or may be.
@@ -174,13 +177,21 @@ public actor SidecarWriteQueue {
             // Journaled before it's queued, or not at all.
             guard var check = state.photo ?? photo else { throw PendingScoresJournal.Failure(code: EINVAL) }
             if photos[location] == nil, let earlier = journal.records[location] {
-                // An earlier session's record the queue didn't take on (replay
-                // left it for the user) is never merged into nor replaced.
-                guard earlier.recordedPhoto.sameAs(check) == true else { throw PendingScoresJournal.Failure(code: EEXIST) }
-                // This photo's, not replayed yet: taken on now, as replay
-                // would (against the baseline it was made on).
-                state = PhotoState(baseline: earlier.baseline, photo: earlier.photo, pending: earlier.intent)
-                check = earlier.photo
+                // An earlier session's record the queue didn't take on: decided
+                // as replay would, over the sidecar as shown.
+                switch earlier.replay(photo: check, onDisk: shownOnDisk) {
+                case .write, .changedElsewhere:
+                    // This photo's, not written yet: taken on with this change,
+                    // against the baseline it was made on.
+                    state = PhotoState(baseline: earlier.baseline, photo: earlier.photo, pending: earlier.intent)
+                    check = earlier.photo
+                case .done:
+                    // Already on disk: the record goes; this change is a plain one.
+                    try journal.remove(location)
+                case .differentPhoto, .unidentified:
+                    // Left for the user: never merged into nor replaced.
+                    throw PendingScoresJournal.Failure(code: EEXIST)
+                }
             }
             try journal.record(intent, at: location, photo: check, baseline: state.baseline, now: now())
         }
