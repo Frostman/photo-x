@@ -112,6 +112,9 @@ public final class PhotosRecord: @unchecked Sendable {
                 if entries[refused] == .maybe { set(refused, nil) }
             } else if parts[1] == "~" {
                 if entries[key] == nil { set(key, .maybe) }
+            } else if parts[1] == "-" {
+                // The earlier form of a refusal (no identifier is "-").
+                if entries[key] == .maybe { set(key, nil) }
             } else {
                 set(key, .sent)
             }

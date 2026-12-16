@@ -278,6 +278,9 @@ struct PhotosExportTests {
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
         #expect(lines == ["a|1|-\t~", "-\ta|1|-"])
         #expect(PhotosRecord(url: url).state("a|1|-") == nil)
+        // The earlier form `key<TAB>-` (a build between) reads as refused too.
+        try Data("c|3|-\t~\nc|3|-\t-\n".utf8).write(to: url)
+        #expect(PhotosRecord(url: url).state("c|3|-") == nil)
         // A refusal never takes back a photo noted as sent.
         try Data("b|2|-\tid-2\n-\tb|2|-\n".utf8).write(to: url)
         #expect(PhotosRecord(url: url).state("b|2|-") == .sent)
