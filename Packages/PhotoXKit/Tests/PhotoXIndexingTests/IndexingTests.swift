@@ -161,6 +161,28 @@ struct IndexerTests {
         #expect(zip(progress, progress.dropFirst()).allSatisfy { $0.done < $1.done })
     }
 
+    /// Ignored copies (a JPG beside the HIF, `<stem>.ARW.xmp`) are looked
+    /// up like the photo's own files, one lookup each and never read, so
+    /// the folder info counts their size. A failed lookup of one is no
+    /// problem of the photo's.
+    @Test func ignoredFilesAreLookedUpButNotRead() async throws {
+        let fs = MemoryFileSystem()
+        for (name, size) in [("DSC00001.ARW", 64), ("DSC00001.HIF", 32), ("DSC00001.JPG", 16), ("DSC00001.ARW.xmp", 8),
+                             ("DSC00002.HIF", 32), ("DSC00002.JPG", 16)] {
+            fs.add(Self.folder.appending(path: name).path, data: Data(repeating: 0, count: size))
+        }
+        fs.fail(Self.folder.appending(path: "DSC00002.JPG").path, with: FileSystemError(.attributes, name: "DSC00002.JPG", code: EIO))
+        let index = try await Indexer.index(Self.folder, using: fs)
+        let first = index.photos[0].photo
+        #expect(first.ignored.map(\.name) == ["DSC00001.ARW.xmp", "DSC00001.JPG"])
+        #expect(first.ignored.map(\.fingerprint.size) == [8, 16])
+        #expect(ShootContents(index).bytes == 64 + 32 + 8 + 16 + 32)
+        #expect(index.photos[1].problem == nil && !index.photos[1].unidentified)
+        let counts = fs.counts
+        #expect(counts.attributeLookups == 6, "one per file")
+        #expect(counts.reads["DSC00001.JPG"] == nil && counts.reads["DSC00001.ARW.xmp"] == nil)
+    }
+
     @Test func anEmptyFirstListingIsRetriedOnce() async throws {
         let index = try await Indexer.index(Self.folder, using: EmptyOnceFileSystem(Self.syntheticCard(3)))
         #expect(index.photos.count == 3)

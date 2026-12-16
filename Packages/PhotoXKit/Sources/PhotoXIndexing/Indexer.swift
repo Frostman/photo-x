@@ -169,6 +169,13 @@ public enum Indexer {
         photo.compressed = lookUp(photo.compressed)
         photo.sidecar = lookUp(photo.sidecar)
         photo.voiceMemo = lookUp(photo.voiceMemo)
+        // Ignored copies: only their size, for the folder info. Not part of
+        // the photo, so a failed lookup (size 0) isn't its problem.
+        for i in photo.ignored.indices {
+            if let fingerprint = try? fs.fingerprint(of: folder.appending(path: photo.ignored[i].name)) {
+                photo.ignored[i].fingerprint = fingerprint
+            }
+        }
 
         var sidecar = SidecarState.none
         if let file = photo.sidecar {
