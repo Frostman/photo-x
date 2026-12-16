@@ -113,7 +113,8 @@ final class TVModel {
     func willShow(_ id: String) {
         viewport = nil
         dropDetail()
-        guard id != photoID else { return }
+        // The same photo stays on, unless it couldn't be read (it's read again now).
+        guard id != photoID || failed else { return }
         image = nil
         photoID = nil
         caption = ""

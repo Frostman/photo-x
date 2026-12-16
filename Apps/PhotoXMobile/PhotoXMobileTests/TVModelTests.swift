@@ -276,4 +276,34 @@ struct TVModelTests {
         #expect(tv.photoID == photos[1].id && tv.image != nil)
         #expect(tv.captionToken == token + 1, "the new caption shows again")
     }
+
+    /// The viewer opens again at a photo the TV said couldn't be read: the
+    /// TV doesn't say so again while it's read once more.
+    @Test func reopeningAFailedPhotoClearsTheFailure() {
+        let tv = TVModel()
+        tv.showProblem(photoID: "A", currentID: "A", caption: "A")
+        #expect(tv.failed)
+        tv.willShow("A")
+        #expect(!tv.failed && tv.photoID == nil && tv.caption.isEmpty)
+    }
+
+    /// The TV says a photo couldn't be read, then the phone shows its full
+    /// size: the TV gets an image of its own made from it.
+    @Test func aFullSizeAfterAFailureReachesTheTV() async throws {
+        let dir = try folder(count: 3)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[1].id, fs: LocalFileSystem(), screenPixels: 400)
+        defer { model.close() }
+        try await settle(model)
+        model.needFullSize()
+        try await settle(model)
+        #expect(model.shown?.fullSize == true)
+        let tv = TVModel()
+        tv.pixels = CGSize(width: 1920, height: 1080)
+        tv.began()
+        defer { tv.ended() }
+        tv.showProblem(photoID: photos[1].id, currentID: photos[1].id, caption: "x")
+        #expect(ViewerView.sendToTV(model, tv) != nil, "an image for the TV is made")
+    }
 }

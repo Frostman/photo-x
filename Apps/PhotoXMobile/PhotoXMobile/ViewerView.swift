@@ -673,7 +673,7 @@ struct ViewerView: View {
             // differently, lies over a HIF/JPG badly), and there may be none
             // yet (the TV joined while zoomed in): one made from it, at the
             // TV's size.
-            guard tv.decodePixels > 0, tv.photoID != shown.photoID || tv.imageRAW != shown.raw else { return nil }
+            guard tv.decodePixels > 0, tv.photoID != shown.photoID || tv.imageRAW != shown.raw || tv.image == nil else { return nil }
             return (image, shown, caption)
         }
         tv.dropDetail()
