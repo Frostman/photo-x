@@ -47,6 +47,7 @@ struct SettingsTests {
         settings.filmstripAbove = true
         settings.filmstripBursts = false
         settings.filmstripMarks = false
+        settings.ratingButtonsInColumn = true
         let saved = Set(defaults.persistentDomain(forName: name)?.keys.map { $0 } ?? [])
         #expect(saved == Set(AppSettings.keys))
     }

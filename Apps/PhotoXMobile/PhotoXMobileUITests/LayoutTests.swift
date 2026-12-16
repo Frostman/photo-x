@@ -42,6 +42,7 @@ final class LayoutTests: XCTestCase {
 
     private struct Snapshot: Decodable {
         var barColumn: String?
+        var rated: Int?
     }
 
     /// The side of the iPhone Duo's column of toolbar items, as the app
@@ -301,6 +302,72 @@ final class LayoutTests: XCTestCase {
             }
             app.terminate()
         }
+    }
+
+    /// "Rating buttons on iPhone Duo: In the column" (Settings): on the Duo,
+    /// Label, Star and Reject are the column's items, a tap rates and a
+    /// hold offers what a tap sets. Elsewhere the setting isn't offered and
+    /// nothing moves.
+    @MainActor
+    func testRatingButtonsInColumn() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:6", "-ratingButtonsInColumn", "YES"]
+        app.launch()
+        XCTAssertTrue(element(app, "grid.tile.DSC00001").waitForExistence(timeout: 20))
+        checkDuoIsOpen(app)
+        let side = try barColumn(app)
+        let name = rotate(app, nil)
+
+        // The setting, only where there's a column.
+        element(app, "grid.settings").tap()
+        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 5))
+        // Slowly down to it, or to the section after it (rows off screen
+        // aren't there; a swipe would fling past both).
+        let bursts = element(app, "settings.gRejects")
+        let setting = element(app, "settings.ratingButtonsInColumn")
+        let form = app.collectionViews.firstMatch
+        for _ in 0 ..< 12 where !bursts.exists && !setting.exists { form.swipeUp(velocity: .slow) }
+        XCTAssertTrue(bursts.exists || setting.exists, "Settings' Bursts section")
+        XCTAssertEqual(setting.exists, side != nil, "the setting (\(name))")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(bursts.waitForNonExistence(timeout: 5))
+
+        element(app, "grid.tile.DSC00001").tap()
+        XCTAssertTrue(element(app, "score.pill").waitForExistence(timeout: 10))
+        let window = app.windows.firstMatch.frame
+        guard let side else {
+            // PhotoX's own buttons, where they always are.
+            checkControls(app, ["viewer.close", "viewer.details", "score.pill", "rating.star", "rating.label", "rating.reject"], "viewer \(name)")
+            XCTAssertEqual(element(app, "rating.star").frame.width, 52, "the usual button (\(name))")
+            XCTAssertGreaterThan(element(app, "rating.star").frame.midX, window.midX, "on the right (\(name))")
+            return
+        }
+        checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share", "rating.label", "rating.star", "rating.reject"], side,
+                      "viewer \(name) in column")
+        checkControls(app, ["viewer.close", "viewer.details", "viewer.share", "rating.label", "rating.star", "rating.reject",
+                            "score.pill", "viewer.position"], "viewer \(name) in column")
+        XCTAssertTrue(element(app, "rating.star").label.contains("3"), element(app, "rating.star").label)
+        screenshot(app, "viewer-\(name)-in-column")
+
+        // A tap rates, through the same path as the buttons beside the column.
+        let before = try XCTUnwrap(JSONDecoder().decode(Snapshot.self, from: Data(XCTUnwrap(element(app, "test.snapshot").firstMatch.value as? String).utf8)).rated)
+        element(app, "rating.star").tap()
+        var after = before
+        for _ in 0 ..< 30 where after == before {
+            Thread.sleep(forTimeInterval: 0.2)
+            after = try JSONDecoder().decode(Snapshot.self, from: Data(XCTUnwrap(element(app, "test.snapshot").firstMatch.value as? String).utf8)).rated ?? before
+        }
+        XCTAssertEqual(after, before + 1, "a tap on Star rated the photo")
+
+        // A hold opens the list, with what a tap sets.
+        element(app, "rating.star").press(forDuration: 1)
+        let four = app.buttons["4★"].firstMatch
+        XCTAssertTrue(four.waitForExistence(timeout: 5), "the Star list's Tap sets")
+        screenshot(app, "viewer-\(name)-in-column-star-list")
+        four.tap()
+        let star = element(app, "rating.star")
+        for _ in 0 ..< 20 where !star.label.contains("4") { Thread.sleep(forTimeInterval: 0.2) }
+        XCTAssertTrue(star.label.contains("4"), "Tap sets 4★ now: \(star.label)")
     }
 
     /// The largest text size the app is checked at: every screen's controls

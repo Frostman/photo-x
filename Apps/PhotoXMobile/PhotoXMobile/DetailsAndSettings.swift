@@ -39,6 +39,9 @@ final class AppSettings {
     var ratingButtons: [RatingButton] {
         didSet { defaults?.set(RatingButton.stored(ratingButtons), forKey: "ratingButtons") }
     }
+    /// On the iPhone Duo: Label, Star and Reject as items in the system's
+    /// column instead of PhotoX's own buttons beside it (off by default).
+    var ratingButtonsInColumn: Bool { didSet { defaults?.set(ratingButtonsInColumn, forKey: "ratingButtonsInColumn") } }
     /// nil: the system's text size.
     var textSize: DynamicTypeSize? {
         didSet {
@@ -52,7 +55,7 @@ final class AppSettings {
     /// Every key the settings are saved under.
     static let keys = ["leftHanded", "showExposurePill", "showAFOverlay", "nextPhotoAfterRating", "defaultRating",
                        "defaultLabel", "switchToRAWAbove100", "hundredPercentPerPoint", "ratingButtons", "textSize", "gRejectsAll",
-                       "showFilmstrip", "filmstripAbove", "filmstripBursts", "filmstripMarks"]
+                       "showFilmstrip", "filmstripAbove", "filmstripBursts", "filmstripMarks", "ratingButtonsInColumn"]
 
     /// A saved switch, or `fallback` when there's none. Read with `bool`,
     /// which also takes a launch argument's "NO" (a test's), unlike `as? Bool`.
@@ -77,6 +80,7 @@ final class AppSettings {
         filmstripBursts = Self.bool(defaults, "filmstripBursts", else: true)
         filmstripMarks = Self.bool(defaults, "filmstripMarks", else: true)
         ratingButtons = defaults?.string(forKey: "ratingButtons").map(RatingButton.parse) ?? RatingButton.standard
+        ratingButtonsInColumn = Self.bool(defaults, "ratingButtonsInColumn", else: false)
         textSize = defaults?.string(forKey: "textSize").flatMap(TextSize.size(named:))
     }
 
@@ -244,6 +248,18 @@ struct SettingsView: View {
                     }
                     Picker("Label sets", selection: $settings.defaultLabel) {
                         ForEach(ColorLabel.allCases, id: \.self) { Text(SidecarFields.labelName($0)).tag($0) }
+                    }
+                }
+                // Only where the system shows the iPhone Duo's column.
+                if app.barColumn != nil {
+                    Section {
+                        Picker("Rating buttons on iPhone Duo", selection: $settings.ratingButtonsInColumn) {
+                            Text("Beside the column").tag(false)
+                            Text("In the column").tag(true)
+                        }
+                        .accessibilityIdentifier("settings.ratingButtonsInColumn")
+                    } footer: {
+                        Text("In the column, Label, Star and Reject join the column's other buttons: tap sets as usual; hold for the values and what a tap sets. Left-handed applies to Beside the column.")
                     }
                 }
                 Section {

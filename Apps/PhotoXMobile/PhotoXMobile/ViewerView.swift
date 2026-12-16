@@ -571,6 +571,8 @@ struct ViewerView: View {
     private var ratingSide: HorizontalEdge {
         app.settings.leftHanded ? .leading : (column ?? .trailing)
     }
+    /// Label, Star and Reject as the Duo's column's items (Settings).
+    private var ratingsInColumn: Bool { column != nil && app.settings.ratingButtonsInColumn }
     private var ratingCorner: Alignment { ratingSide == .leading ? .bottomLeading : .bottomTrailing }
     private var rowCorner: Alignment { ratingSide == .leading ? .bottomTrailing : .bottomLeading }
     static let sidePanelWidth: CGFloat = 340
@@ -660,7 +662,23 @@ struct ViewerView: View {
                 ToolbarItem(placement: .topBarTrailing) { TVButton(tv: app.tv, inColumn: true) }
                     .visibilityPriority(.low)
             }
+            // At the bottom, in the order Settings gives; the last to go into "…".
+            if ratingsInColumn {
+                let buttons = app.settings.ratingButtons
+                if buttons.count > 0 { ratingItem(buttons, 0) }
+                if buttons.count > 1 { ratingItem(buttons, 1) }
+                if buttons.count > 2 { ratingItem(buttons, 2) }
+            }
         }
+    }
+
+    private func ratingItem(_ buttons: [RatingButton], _ i: Int) -> some ToolbarContent {
+        let id = model.current.id
+        return ToolbarItem(placement: .bottomBar) {
+            ColumnRatingButton(button: buttons[i], photoID: id, marked: i == 0 && app.photoNeedsAttention(id),
+                               rejectRest: rejectRest) { action, id in scored(action, id) }
+        }
+        .visibilityPriority(.high)
     }
 
     /// What the photo shows when not RAW: "HIF", "JPG" or a lone ARW's
@@ -1004,7 +1022,9 @@ struct ViewerView: View {
                     .padding(8).glassEffect(in: .rect(cornerRadius: 10))
                     .accessibilityIdentifier("rating.blockedReason")
             }
-            RatingButtons(photoID: model.current.id, rejectRest: rejectRest) { action, id in scored(action, id) }
+            if !ratingsInColumn {
+                RatingButtons(photoID: model.current.id, rejectRest: rejectRest) { action, id in scored(action, id) }
+            }
             if stripPlace == .above {
                 // The filmstrip's row runs under the rating buttons.
                 Color.clear.frame(width: 1, height: max(0, bottomRow.height + Filmstrip.height + 6 - scoreSize.height))
@@ -1537,19 +1557,7 @@ struct RatingButtons: View {
 
     private var labelButton: some View {
         Menu {
-            Section("Label") {
-                ForEach(ColorLabel.allCases, id: \.self) { c in
-                    Button(SidecarFields.labelName(c)) { act(.setLabel(c)) }
-                }
-                Button("None") { act(.setLabel(nil)) }
-            }
-            Section("Tap sets") {
-                ForEach(ColorLabel.allCases, id: \.self) { c in
-                    Button(SidecarFields.labelName(c), systemImage: app.defaultLabel == c ? "pin.fill" : "pin") {
-                        app.defaultLabel = c
-                    }
-                }
-            }
+            RatingMenus.label(app, act: act)
         } label: {
             Circle().fill(Tile.color(app.defaultLabel)).frame(width: 26, height: 26)
                 .frame(width: 52, height: 52)
@@ -1564,19 +1572,7 @@ struct RatingButtons: View {
 
     private var starButton: some View {
         Menu {
-            Section("Rating") {
-                ForEach((1 ... 5).reversed(), id: \.self) { n in
-                    Button(String(repeating: "★", count: n)) { act(.setRating(Rating(n)!)) }
-                }
-                Button("Clear") { act(.clearRating) }
-            }
-            Section("Tap sets") {
-                ForEach((1 ... 5).reversed(), id: \.self) { n in
-                    Button("\(n)★", systemImage: app.defaultRating.stars == n ? "pin.fill" : "pin") {
-                        app.defaultRating = Rating(n)!
-                    }
-                }
-            }
+            RatingMenus.star(app, act: act)
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 Image(systemName: "star.fill").font(.title2).foregroundStyle(.yellow)
@@ -1612,12 +1608,7 @@ struct RatingButtons: View {
                 // On a burst frame, holding it offers the rest of the burst,
                 // saying exactly what it will do (there's no undo).
                 Menu {
-                    Button(rejected ? "Unreject" : "Reject", systemImage: rejected ? "star" : "xmark") {
-                        act(rejected ? .unreject : .rejectTap)
-                    }
-                    Button(rest == 1 ? "Reject 1 other frame" : "Reject \(rest) other frames", systemImage: "rectangle.stack.badge.minus",
-                           role: .destructive) { rejectRest() }
-                        .accessibilityIdentifier("rating.rejectRest")
+                    RatingMenus.reject(rejected: rejected, rest: rest, act: act, rejectRest: rejectRest)
                 } label: { label } primaryAction: {
                     act(rejected ? .unreject : .rejectTap)
                 }
@@ -1631,6 +1622,147 @@ struct RatingButtons: View {
         .tourTarget(.rejectButton)
     }
 
+    private func act(_ action: ScoreAction) {
+        let id = photoID
+        Task {
+            if await app.score(action, photo: id) { didScore(action, id) }
+        }
+    }
+}
+
+/// The rating buttons' lists (held, or dragged through), beside the Duo's
+/// column or in it: the values for this photo, and what a tap sets.
+enum RatingMenus {
+    @MainActor @ViewBuilder
+    static func label(_ app: WindowModel, act: @escaping (ScoreAction) -> Void) -> some View {
+        Section("Label") {
+            ForEach(ColorLabel.allCases, id: \.self) { c in
+                Button(SidecarFields.labelName(c)) { act(.setLabel(c)) }
+            }
+            Button("None") { act(.setLabel(nil)) }
+        }
+        Section("Tap sets") {
+            ForEach(ColorLabel.allCases, id: \.self) { c in
+                Button(SidecarFields.labelName(c), systemImage: app.defaultLabel == c ? "pin.fill" : "pin") {
+                    app.defaultLabel = c
+                }
+            }
+        }
+    }
+
+    @MainActor @ViewBuilder
+    static func star(_ app: WindowModel, act: @escaping (ScoreAction) -> Void) -> some View {
+        Section("Rating") {
+            ForEach((1 ... 5).reversed(), id: \.self) { n in
+                Button(String(repeating: "★", count: n)) { act(.setRating(Rating(n)!)) }
+            }
+            Button("Clear") { act(.clearRating) }
+        }
+        Section("Tap sets") {
+            ForEach((1 ... 5).reversed(), id: \.self) { n in
+                Button("\(n)★", systemImage: app.defaultRating.stars == n ? "pin.fill" : "pin") {
+                    app.defaultRating = Rating(n)!
+                }
+            }
+        }
+    }
+
+    /// On a burst frame: also the rest of the burst, saying exactly what it
+    /// will do (there's no undo).
+    @MainActor @ViewBuilder
+    static func reject(rejected: Bool, rest: Int, act: @escaping (ScoreAction) -> Void,
+                       rejectRest: @escaping () -> Void) -> some View {
+        Button(rejected ? "Unreject" : "Reject", systemImage: rejected ? "star" : "xmark") {
+            act(rejected ? .unreject : .rejectTap)
+        }
+        Button(rest == 1 ? "Reject 1 other frame" : "Reject \(rest) other frames", systemImage: "rectangle.stack.badge.minus",
+               role: .destructive) { rejectRest() }
+            .accessibilityIdentifier("rating.rejectRest")
+    }
+}
+
+/// One rating button as an item in the iPhone Duo's column ("In the
+/// column" in Settings): drawn by the system from its icon and title. A
+/// tap sets as the buttons beside the column do; holding opens the same
+/// list (the system's menu: no drag onto a pin, so "Tap sets" is a section
+/// of its own). The label's colour is its tint; the default stars, or the
+/// unsaved "!", its badge.
+struct ColumnRatingButton: View {
+    @Environment(WindowModel.self) private var app
+    var button: RatingButton
+    var photoID: String
+    /// The top button carries the unsaved mark.
+    var marked: Bool
+    var rejectRest: () -> Void = {}
+    var didScore: (ScoreAction, String) -> Void
+
+    var body: some View {
+        Group {
+            switch button {
+            case .label: labelItem
+            case .star: starItem
+            case .reject: rejectItem
+            }
+        }
+        .disabled(app.scoringBlocked(photoID) != nil)
+    }
+
+    private var labelItem: some View {
+        let name = SidecarFields.labelName(app.defaultLabel)
+        return Menu {
+            RatingMenus.label(app, act: act)
+        } label: {
+            Label("Label \(name)", systemImage: "circle.fill")
+        } primaryAction: {
+            act(.labelTap(default: app.defaultLabel))
+        }
+        .tint(Tile.color(app.defaultLabel))
+        .badge(marked ? Text("!") : nil)
+        .accessibilityLabel("Label \(name)")
+        .accessibilityIdentifier("rating.label")
+    }
+
+    private var starItem: some View {
+        Menu {
+            RatingMenus.star(app, act: act)
+        } label: {
+            Label("Star, \(app.defaultRating.stars)", systemImage: "star.fill")
+        } primaryAction: {
+            act(.starTap(default: app.defaultRating))
+        }
+        .tint(.yellow)
+        .badge(marked ? Text("!") : Text("\(app.defaultRating.stars)"))
+        .accessibilityLabel("Star, \(app.defaultRating.stars)")
+        .accessibilityIdentifier("rating.star")
+    }
+
+    /// Like the button beside the column: shows what a tap sets (on a
+    /// rejected photo, Unreject).
+    @ViewBuilder private var rejectItem: some View {
+        let rejected = app.currentScore(photoID).isRejected
+        let rest = app.rejectRestTargets(of: photoID).count
+        let title = rejected ? "Unreject" : "Reject"
+        let symbol = rejected ? "star" : "xmark"
+        Group {
+            if rest > 0 {
+                Menu {
+                    RatingMenus.reject(rejected: rejected, rest: rest, act: act, rejectRest: rejectRest)
+                } label: {
+                    Label(title, systemImage: symbol)
+                } primaryAction: {
+                    act(rejected ? .unreject : .rejectTap)
+                }
+            } else {
+                Button(title, systemImage: symbol) { act(rejected ? .unreject : .rejectTap) }
+            }
+        }
+        .tint(rejected ? nil : .red)
+        .badge(marked ? Text("!") : nil)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("rating.reject")
+    }
+
+    /// The same path as the buttons beside the column (the sidecar write queue via `score`).
     private func act(_ action: ScoreAction) {
         let id = photoID
         Task {
