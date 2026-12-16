@@ -85,3 +85,35 @@ enum ColumnItems {
         return nil
     }
 }
+
+/// Room to keep controls clear of the screen's cameras (the iPhone Duo's
+/// outer screen has one in a corner): for each region that reaches into a
+/// view of `size`, the inset from the edge it's nearest to.
+enum Occlusions {
+    static func insets(_ regions: [CGRect], in size: CGSize) -> EdgeInsets {
+        var insets = EdgeInsets()
+        let bounds = CGRect(origin: .zero, size: size)
+        for r in regions where r.intersects(bounds) && !r.isEmpty {
+            let top = r.maxY, bottom = size.height - r.minY
+            let leading = r.maxX, trailing = size.width - r.minX
+            switch min(top, bottom, leading, trailing) {
+            case top: insets.top = max(insets.top, top)
+            case bottom: insets.bottom = max(insets.bottom, bottom)
+            case leading: insets.leading = max(insets.leading, leading)
+            default: insets.trailing = max(insets.trailing, trailing)
+            }
+        }
+        return insets
+    }
+}
+
+extension View {
+    /// Reports `Occlusions.insets` for this view's frame, where the Duo's
+    /// column shows (elsewhere: none, and nothing is read).
+    func occlusionInsets(_ column: HorizontalEdge?, _ action: @escaping (EdgeInsets) -> Void) -> some View {
+        onGeometryChange(for: EdgeInsets.self) { proxy in
+            column == nil ? EdgeInsets()
+                : Occlusions.insets(proxy.reservedRegions(kind: .occlusion).map(\.frame), in: proxy.size)
+        } action: { action($0) }
+    }
+}

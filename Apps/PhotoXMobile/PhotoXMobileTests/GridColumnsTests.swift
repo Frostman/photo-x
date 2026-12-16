@@ -27,6 +27,15 @@ struct GridColumnsTests {
         #expect(half.defaultCount == 4)
     }
 
+    /// Even counts on the open Duo (Apple's advice for the fold): 6 and 4;
+    /// closed (466 × 678 pt): 4 and 3.
+    @Test func theDuosDefaults() {
+        #expect(G.defaultCount(width: 951) == 6)
+        #expect(G.defaultCount(width: 669) == 4)
+        #expect(G.defaultCount(width: 678) == 4)
+        #expect(G.defaultCount(width: 466) == 3)
+    }
+
     @Test func pinchingOutMeansFewerColumns() {
         #expect(G.pinched(from: 6, scale: 2) == 3)
         #expect(G.pinched(from: 6, scale: 0.5) == 12)

@@ -33,6 +33,8 @@ struct GridView: View {
     /// The side of the screen the iPhone Duo's column is on (nil: none, and
     /// the header keeps its own buttons).
     @Environment(\.barColumn) private var column
+    /// Room kept clear of a camera on the screen (the Duo's outer one).
+    @State private var occlusion = EdgeInsets()
 
     var body: some View {
         GeometryReader { geo in
@@ -165,6 +167,7 @@ struct GridView: View {
             }
             .background { ScreenSizeReader { screen, window in model.gridPlace = GridColumns.place(screen: screen, window: window) } }
         }
+        .occlusionInsets(column) { occlusion = $0 }
         .toolbar { columnItems }
         .columnBarVisibility(column)
     }
@@ -310,6 +313,7 @@ struct GridView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .padding(occlusion)
     }
 }
 
@@ -603,8 +607,9 @@ enum GridColumns {
         return Place(key: key, title: title, defaultCount: defaultCount(width: window.width))
     }
 
-    /// iPad Pro 11″: 8 landscape, 6 portrait; iPad mini and Duo unfolded: 7
-    /// and 5; Duo folded: 4 portrait; iPhone 17 Pro Max: 3 portrait, 6 landscape.
+    /// iPad Pro 11″: 8 landscape, 6 portrait; iPad mini: 7 and 5; iPhone Duo
+    /// open: 6 and 4, closed: 4 and 3 (even counts open, as Apple advises for
+    /// the fold); iPhone 17 Pro Max: 6 landscape, 3 portrait.
     static func defaultCount(width: CGFloat) -> Int {
         switch width {
         case ..<500: 3

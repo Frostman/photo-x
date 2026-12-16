@@ -551,6 +551,8 @@ struct ViewerView: View {
     /// pill (a burst, more digits) or score pill doesn't move it per photo.
     @State private var rowWidest: CGFloat = 0
     @State private var scoreWidest: CGFloat = 0
+    /// Room kept clear of a camera on the screen (the Duo's outer one).
+    @State private var occlusion = EdgeInsets()
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Details dock under the photo, as in Photos; a phone held sideways is
@@ -894,6 +896,7 @@ struct ViewerView: View {
                 ProgressView().tint(.white)
             }
         }
+        .occlusionInsets(column) { occlusion = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
             areaWidth = $0
             // A new width (rotation, a resized window): measure afresh.
@@ -919,8 +922,9 @@ struct ViewerView: View {
                 }
             }
             .padding(12)
+            .padding(occlusion)
         }
-        .overlay(alignment: .top) { UnsavedBanner().padding(.top, 56) }
+        .overlay(alignment: .top) { UnsavedBanner().padding(.top, 56).padding(occlusion) }
         // Low in the middle, clear of the unsaved banner at the top (a write
         // that fails must stay visible).
         .overlay(alignment: .bottom) {
@@ -962,6 +966,7 @@ struct ViewerView: View {
                 rowWidest = max(rowWidest, $0.width)
             }
             .padding(12)
+            .padding(occlusion)
         }
         .overlay(alignment: .bottom) { filmstrip }
         .animation(.snappy(duration: 0.25), value: stripPlace)
@@ -1011,6 +1016,7 @@ struct ViewerView: View {
                 }
         }
         .padding(12)
+        .padding(occlusion)
     }
 
     enum StripPlace { case off, between, above }
@@ -1048,6 +1054,7 @@ struct ViewerView: View {
                 .padding(.horizontal, side)
                 // Between: its bottom in line with the buttons' and pills'. Above: over the whole row.
                 .padding(.bottom, place == .above ? 12 + bottomRow.height + 8 : 12)
+                .padding(occlusion)
                 .transition(.opacity)
         }
     }
