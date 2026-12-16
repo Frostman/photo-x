@@ -175,8 +175,10 @@ struct DemoTourTests {
         #expect(tour.stateID == "done:3")
     }
 
-    /// 6.2 and 6.3 on a photo that is rated or rejected already: the hint
-    /// says so; a real change still finishes the step.
+    /// 6.2 on a rated photo: the step's own hint until a press changes
+    /// nothing (that rating already), then it says so, still as the step;
+    /// 6.3 on a rejected photo points to another. A real change still
+    /// finishes each step.
     @Test func theKeyStepsOnAPhotoThatHasItAlready() {
         let tour = Self.atChapterThree(O())
         var o = Self.throughChapterFour(tour)
@@ -186,9 +188,15 @@ struct DemoTourTests {
         o.exportOpen = false; tour.observe(o)
         tour.nextChapter()
         o.inViewer = true; o.photo = 3; tour.observe(o)
+        o.scored.recordUnchanged(.rating(5))   // before the step: doesn't count
         o.photo = 4; o.score = Score(rating: Rating(5)!); tour.observe(o)
         #expect(tour.stateID == "6.2")
-        #expect(tour.hint?.text == "This one has 5★ already" && tour.hint?.detour == true && tour.hint?.gesture == .key)
+        #expect(tour.hint?.text == "Press 1–5 to rate" && tour.hint?.detour == false, "nothing pressed yet")
+        o.scored.recordUnchanged(.rating(5)); tour.observe(o)
+        #expect(tour.hint?.text == "This one has 5★ already" && tour.hint?.why == "Press another of 1–5."
+                && tour.hint?.detour == false && tour.hint?.gesture == .key)
+        o.photo = 6; o.score = Score(); tour.observe(o)
+        #expect(tour.hint?.text == "Press 1–5 to rate", "another photo, without that rating")
         o.scored.record(.rating(3)); o.score = Score(rating: Rating(3)!); tour.observe(o)
         #expect(tour.stateID == "6.3")
         o.score = Score(isRejected: true); tour.observe(o)

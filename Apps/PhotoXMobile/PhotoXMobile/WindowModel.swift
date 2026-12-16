@@ -457,9 +457,10 @@ final class WindowModel {
     /// Score changes made while the tour runs (its steps watch them).
     private var tourScored = DemoTour.Scored()
 
-    private func tourRecord(_ kind: DemoTour.Scored.Kind) {
+    /// `changed`: false for a press that changed nothing (the photo had it already).
+    private func tourRecord(_ kind: DemoTour.Scored.Kind, changed: Bool = true) {
         guard let tour else { return }
-        tourScored.record(kind)
+        if changed { tourScored.record(kind) } else { tourScored.recordUnchanged(kind) }
         // Straight to the tour, not only through the overlay's onChange: a
         // change made as a menu closes (Reject the other frames) could
         // otherwise go unseen until the next one.
@@ -838,8 +839,9 @@ final class WindowModel {
         }
         scoringTail = task
         let ok = await task.value
-        // The tour counts only a real change (★★★★★ on a 5★ photo isn't one).
-        if changed.value, pin == nil { tourRecord(DemoTour.Scored.kind(action)) }
+        // The tour counts only a real change (★★★★★ on a 5★ photo isn't
+        // one), and notes one that changed nothing.
+        if ok, pin == nil { tourRecord(DemoTour.Scored.kind(action), changed: changed.value) }
         return ok
     }
 

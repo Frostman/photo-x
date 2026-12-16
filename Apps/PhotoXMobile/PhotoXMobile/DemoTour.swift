@@ -59,10 +59,24 @@ final class DemoTour {
 
         private(set) var count = 0
         private(set) var last: Kind?
+        /// Presses that changed nothing (the photo had it already): how
+        /// many, and the last.
+        private(set) var unchanged = 0
+        private(set) var lastUnchanged: Kind?
 
         mutating func record(_ kind: Kind) {
             count += 1
             last = kind
+        }
+
+        mutating func recordUnchanged(_ kind: Kind) {
+            unchanged += 1
+            lastUnchanged = kind
+        }
+
+        /// The last press since `start` that changed nothing, if any.
+        func unchangedSince(_ start: Scored) -> Kind? {
+            unchanged > start.unchanged ? lastUnchanged : nil
         }
 
         /// A change since `start` whose kind `matches`.
@@ -163,6 +177,9 @@ final class DemoTour {
         var restartsAt: (@MainActor (Observed) -> Bool?)? = nil
         /// Already where the step leads (a place to get to): it's done.
         var doneIfThere: (@MainActor (Observed) -> Bool)? = nil
+        /// A press since the step began changed nothing (`kind`, the photo
+        /// had it already): what to say, if anything.
+        var unchanged: (@MainActor (_ kind: Scored.Kind, _ now: Observed) -> Hint?)? = nil
 
         static func == (a: Step, b: Step) -> Bool { a.id == b.id }
     }
@@ -302,10 +319,10 @@ final class DemoTour {
             Step(id: "6.2", hint: "Press 1–5 to rate", why: "0 clears; ⇧1–5 sets a color.",
                  key: "1–5", gesture: .key, target: .photo, place: .viewer,
                  done: { start, now in now.scored.since(start.scored) { isRating($0) } },
-                 undo: { now in
-                     guard let stars = now.score?.rating.stars, stars > 0 else { return nil }
-                     return Hint(text: "This one has \(stars)★ already", why: "Press another number.", key: "1–5",
-                                 gesture: .key, target: .photo, detour: true)
+                 unchanged: { kind, now in
+                     guard case .rating(let stars) = kind, stars > 0, now.score?.rating.stars == stars else { return nil }
+                     return Hint(text: "This one has \(stars)★ already", why: "Press another of 1–5.", key: "1–5",
+                                 gesture: .key, target: .photo, detour: false)
                  }),
             Step(id: "6.3", hint: "Press R to reject", why: "G rejects the rest of a burst.",
                  key: "R", gesture: .key, target: .photo, place: .viewer,
@@ -382,6 +399,7 @@ final class DemoTour {
         if step.place.holds(o) {
             if step.needsFit && o.zoomedIn { return Self.toFit }
             if let undo = step.undo?(o) { return undo }
+            if let start, let kind = o.scored.unchangedSince(start.scored), let said = step.unchanged?(kind, o) { return said }
             return Hint(text: step.hint, why: step.why, key: step.key, gesture: step.gesture, target: step.target, detour: false)
         }
         // Off the step's screen: point the way back, don't stall.
