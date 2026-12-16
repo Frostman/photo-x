@@ -472,6 +472,24 @@ final class ExportModel {
         waiting = nil
     }
 
+    /// The last `reconfirm` the page dealt with.
+    private var reconfirmTaken = 0
+
+    /// The user left the app: a waiting choice and an alert still to be
+    /// shown again are dropped.
+    func leftApp() {
+        waiting = nil
+        reconfirmTaken = reconfirm
+    }
+
+    /// Whether to show the alert again now: once per ask, and only while
+    /// the page is open, unlocked and still needs a yes.
+    func takeReask() -> Bool {
+        guard reconfirm > reconfirmTaken else { return false }
+        reconfirmTaken = reconfirm
+        return !closed && !locksPage && needsConfirmation
+    }
+
     /// The page takes no changes: exporting, done, or a choice waits
     /// (only its Cancel, and Close, which drops it, work then).
     var locksPage: Bool { run != .idle || waiting != nil }

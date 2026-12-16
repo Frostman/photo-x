@@ -215,6 +215,33 @@ final class ExportTests: XCTestCase {
         XCTAssertFalse(element(app, "export.waiting").exists)
     }
 
+    /// The alert asked for again while the user leaves the app is dropped:
+    /// it isn't shown when they come back.
+    @MainActor
+    func testNoAlertAgainAfterLeavingTheApp() throws {
+        // The iPhone Duo simulator (unfolded) keeps the app in front on Home.
+        if ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"]?.contains("Duo") == true {
+            throw XCTSkip("Home doesn't send the app to the background on the iPhone Duo simulator")
+        }
+        let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "unsaved", "-PhotoXExportReaskDelay", "4000"])
+        _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
+        element(app, "export.start").tap()
+        let skip = app.alerts.buttons["Skip it"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        _ = try waitFor(app, "looked up again, alert up") { $0.exportBlocked == nil && $0.exportAlertsShown == 1 }
+        skip.tap()
+        _ = try waitFor(app, "asked again") { $0.exportReconfirm == 1 }
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        Thread.sleep(forTimeInterval: 5)
+        app.activate()
+        Thread.sleep(forTimeInterval: 2)
+        let s = try snapshot(app)
+        XCTAssertEqual(s.exportAlertsShown, 1, "not shown again")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertEqual(s.exportState, "idle")
+    }
+
     /// A score change that couldn't be saved lands while the confirm alert
     /// is up: its choice doesn't start, the alert comes back with the
     /// warning, and a choice there then exports.

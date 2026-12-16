@@ -75,7 +75,7 @@ struct ExportView: View {
         }
         #endif
         // A choice waiting when the user leaves never starts behind their back.
-        .onChange(of: phase) { if phase == .background { model.cancelWaiting() } }
+        .onChange(of: phase) { if phase == .background { model.leftApp() } }
         .onChange(of: picking) {
             // The page is locked while a choice waits; should the picker
             // open anyway, the choice is dropped.
@@ -597,11 +597,19 @@ struct ExportView: View {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
             waited += 1
         }
+        // Still one up: never close an alert that isn't ours.
+        guard !alertOnScreen() else { return }
         confirming = false
-        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-        // Still this window's open page, in front, with something to ask.
-        guard app.export === model, !model.closed, model.needsConfirmation, phase == .active,
-              !model.locksPage, !picking, !choosingAlbum else { return }
+        var settle = 100
+        #if DEBUG
+        settle += TestLaunch.current.exportReaskDelayMs
+        #endif
+        do { try await Task.sleep(for: .milliseconds(settle)) } catch { return }
+        // Once per ask (a page appearing again doesn't ask), and only while
+        // this window's page is open and in front now.
+        let wanted = model.takeReask()
+        guard wanted, app.export === model, anchor.view?.window?.windowScene?.activationState == .foregroundActive,
+              !picking, !choosingAlbum else { return }
         model.askToConfirm()
         confirming = true
     }

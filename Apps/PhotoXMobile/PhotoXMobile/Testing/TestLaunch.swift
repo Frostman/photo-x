@@ -41,6 +41,8 @@ import UniformTypeIdentifiers
 /// - `-PhotoXExportScoreLands saving|unsaved`: as the Export page's confirm
 ///   alert opens (the first time), a score change lands: still being saved,
 ///   or one that couldn't be saved (the first photo's).
+/// - `-PhotoXExportReaskDelay <ms>`: the confirm alert asked for again
+///   waits that much longer before it shows (time to leave the app).
 /// - `-PhotoXPhotosFake YES`: export to Photos goes to an in-memory fake
 ///   (two albums, access granted), with a fresh record of what was added.
 enum TestLaunch {
@@ -65,6 +67,7 @@ enum TestLaunch {
         var filterBar = false
         var exportTarget: String?
         var exportScoreLands: String?
+        var exportReaskDelayMs = 0
         var photosFake = false
         /// The synthetic fixture's photos come in bursts (`burstPlan`).
         var bursts = false
@@ -110,6 +113,8 @@ enum TestLaunch {
                 options.exportTarget = value
             case "-PhotoXExportScoreLands":
                 if value == "saving" || value == "unsaved" { options.exportScoreLands = value }
+            case "-PhotoXExportReaskDelay":
+                if let value, let ms = Int(value), (0 ... 10_000).contains(ms) { options.exportReaskDelayMs = ms }
             case "-PhotoXDemoTour":
                 options.demoTour = value == "YES" || value == "1" || value == "true"
             case "-PhotoXStillHints":
