@@ -77,12 +77,46 @@ final class DownloadingFileSystem: FileSystem {
     }
 }
 
+/// A cloud-backed folder that downloads a whole photo (every file of its
+/// stem, each with a new modification time) the first time any of them is
+/// read.
+final class DownloadingPhotosFileSystem: FileSystem {
+    let base: MemoryFileSystem
+    private let downloaded = Mutex<Set<String>>([])
+    init(_ base: MemoryFileSystem) { self.base = base }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        let stem = file.deletingPathExtension().lastPathComponent
+        if downloaded.withLock({ $0.insert(stem).inserted }) {
+            let folder = file.deletingLastPathComponent()
+            for name in try base.names(in: folder) where name.hasPrefix(stem + ".") {
+                let path = folder.appending(path: name).path
+                if let data = base.contents(path) { base.add(path, data: data, modificationTimeNanos: 1_800_000_000_000_000_000) }
+            }
+        }
+        return try base.read(file, offset: offset, length: length)
+    }
+}
+
 struct IndexerTests {
     static let folder = URL(fileURLWithPath: "/card/DCIM/100MSDCF")
 
     /// The image file indexing reads is looked up after that read, so a
     /// download the read triggers (a new modification time) is what a
     /// sidecar write later checks against.
+    /// A RAW+HIF pair: the header comes from the HIF, but writes check the
+    /// RAW; it's looked up after the read too.
+    @Test func theRAWOfAPairIsLookedUpAfterTheHeaderRead() async throws {
+        let card = MemoryFileSystem()
+        card.add(Self.folder.appending(path: "DSC00001.ARW").path, data: Data(repeating: 0, count: 64))
+        card.add(Self.folder.appending(path: "DSC00001.HIF").path, data: Data(repeating: 0, count: 32))
+        let index = try await Indexer.index(Self.folder, using: DownloadingPhotosFileSystem(card))
+        let photo = try #require(index.photos.first)
+        #expect(photo.photo.raw?.fingerprint.modificationTimeNanos == 1_800_000_000_000_000_000, "the file writes check")
+        #expect(photo.photo.compressed?.fingerprint.modificationTimeNanos == 1_800_000_000_000_000_000)
+    }
+
     @Test func theImageFileIsLookedUpAfterItsHeaderRead() async throws {
         let card = MemoryFileSystem()
         card.add(Self.folder.appending(path: "DSC00001.HIF").path, data: Data(repeating: 0, count: 32))
