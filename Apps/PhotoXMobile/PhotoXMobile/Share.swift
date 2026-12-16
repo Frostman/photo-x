@@ -23,15 +23,16 @@ enum ShareCopies {
     static var root: URL { FileManager.default.temporaryDirectory.appending(path: "Share", directoryHint: .isDirectory) }
 
     /// Share folders by name: those in use (copying, or their sheet is
-    /// open), and when each used one's sheet closed.
+    /// open), and when each one's sheet went.
     private struct Folders {
         var live: Set<String> = []
-        var used: [String: Date] = [:]
+        var released: [String: Date] = [:]
     }
 
     private static let shares = Mutex(Folders())
 
-    /// How long copies stay after something was done with them.
+    /// How long copies stay after their sheet went (Copy and extensions can
+    /// read them later), unless nothing was chosen in it.
     static let keepUsed: TimeInterval = 10 * 60
 
     /// What a photo offers: both files, or just the one it has.
@@ -81,9 +82,9 @@ enum ShareCopies {
         shares.withLock { f in
             f.live.insert(id)
             for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where !f.live.contains(name) {
-                if let closed = f.used[name], now.timeIntervalSince(closed) < keepUsed { continue }
+                if let gone = f.released[name], now.timeIntervalSince(gone) < keepUsed { continue }
                 try? FileManager.default.removeItem(at: root.appending(path: name, directoryHint: .isDirectory))
-                f.used[name] = nil
+                f.released[name] = nil
             }
         }
         do {
@@ -131,18 +132,23 @@ enum ShareCopies {
         await BlockingIO.run { Result { try make(files, in: folder, using: fs) } }
     }
 
-    /// The share's sheet is gone. `used`: something was done with the
-    /// copies (Copy, an extension…), which can read them later, so they stay
-    /// at least `keepUsed`. Otherwise they go now. Only the first call for
-    /// a share counts.
-    static func finished(_ copies: [URL], used: Bool, now: Date = Date()) {
+    /// The share's sheet is gone: its copies are no longer in use, and a
+    /// later share deletes them once `keepUsed` has passed.
+    static func release(_ copies: [URL], now: Date = Date()) {
         shares.withLock { f in
             for dir in folders(of: copies) where f.live.remove(dir.lastPathComponent) != nil {
-                if used {
-                    f.used[dir.lastPathComponent] = now
-                } else {
-                    try? FileManager.default.removeItem(at: dir)
-                }
+                f.released[dir.lastPathComponent] = now
+            }
+        }
+    }
+
+    /// Deletes released copies now (nothing was chosen in their sheet).
+    /// Copies still in use are left alone.
+    static func discard(_ copies: [URL]) {
+        shares.withLock { f in
+            for dir in folders(of: copies) where !f.live.contains(dir.lastPathComponent) {
+                try? FileManager.default.removeItem(at: dir)
+                f.released[dir.lastPathComponent] = nil
             }
         }
     }
@@ -154,31 +160,45 @@ enum ShareCopies {
             for dir in folders(of: copies) {
                 try? FileManager.default.removeItem(at: dir)
                 f.live.remove(dir.lastPathComponent)
-                f.used[dir.lastPathComponent] = nil
+                f.released[dir.lastPathComponent] = nil
             }
         }
     }
 
-    /// One share sheet's copies. The sheet's handler can run more than once
-    /// (an activity cancelled returns to the sheet), so whether anything was
-    /// done is gathered, and the copies are let go only once the sheet
-    /// itself is gone.
+    /// One share sheet's copies. They're let go only once the sheet itself
+    /// is gone, and kept a while then, unless the sheet's handler said it
+    /// was closed with nothing chosen. The handler can run more than once
+    /// (an activity cancelled returns to the sheet) and before or after
+    /// the sheet goes, so neither order is assumed.
     @MainActor final class Sheet {
         let copies: [URL]
         private var used = false
+        private var nothingChosen = false
+        private var isGone = false
 
         init(_ copies: [URL]) { self.copies = copies }
 
-        /// The sheet's handler. No activity and not completed: the sheet was
-        /// closed with nothing chosen, so it's gone too.
-        func activityEnded(_ activity: UIActivity.ActivityType?, completed: Bool) {
-            if completed || activity != nil { used = true }
-            if activity == nil, !completed { gone() }
+        /// The sheet's handler. True when the sheet is closing (an activity
+        /// done, or closed with nothing chosen); false for an activity
+        /// cancelled back to the open sheet.
+        @discardableResult
+        func activityEnded(_ activity: UIActivity.ActivityType?, completed: Bool) -> Bool {
+            if completed || activity != nil { used = true } else { nothingChosen = true }
+            settle()
+            return completed || activity == nil
         }
 
         /// The sheet is off screen for good.
         func gone(now: Date = Date()) {
-            ShareCopies.finished(copies, used: used, now: now)
+            if !isGone {
+                isGone = true
+                ShareCopies.release(copies, now: now)
+            }
+            settle()
+        }
+
+        private func settle() {
+            if isGone, nothingChosen, !used { ShareCopies.discard(copies) }
         }
     }
 
@@ -311,11 +331,14 @@ struct ShareButton: View {
         sheet.popoverPresentationController?.sourceRect = view.bounds
         sheet.completionWithItemsHandler = { activity, completed, _, _ in
             MainActor.assumeIsolated {
-                session.activityEnded(activity, completed: completed)
-                onClose()
+                // Not after an activity cancelled back to the open sheet.
+                if session.activityEnded(activity, completed: completed) { onClose() }
             }
         }
-        sheet.onGone = { session.gone() }
+        sheet.onGone = {
+            session.gone()
+            onClose()
+        }
         top.present(sheet, animated: true)
         return true
     }

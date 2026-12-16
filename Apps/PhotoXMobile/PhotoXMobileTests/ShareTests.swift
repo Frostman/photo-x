@@ -2,6 +2,7 @@ import Foundation
 import PhotoXFiles
 import PhotoXModel
 import Testing
+import UIKit
 @testable import PhotoXMobile
 
 /// Sharing hands out copies in the app's own temporary folder; the
@@ -97,42 +98,53 @@ struct ShareTests {
     /// Another window's share whose sheet is still open keeps its copies,
     /// also after an activity was cancelled back to the sheet. Once the
     /// sheet is gone they stay a while if something was done with them,
-    /// and go at once if not.
+    /// and go at once if not, whichever of the sheet's handler and its
+    /// dismissal comes first.
     @MainActor @Test func aNewShareLeavesAnotherSharesCopiesInUse() throws {
         let dir = try folder(["DSC5.HIF": bytes(10, seed: 1), "DSC6.HIF": bytes(10, seed: 2), "DSC8.HIF": bytes(10, seed: 3)])
         defer { try? FileManager.default.removeItem(at: dir) }
         let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
         let share = { (name: String, now: Date) in try ShareCopies.make([try self.file(name, in: dir)], in: dir, using: LocalFileSystem(), now: now) }
+        let other = { (now: Date) in ShareCopies.remove(try share("DSC8.HIF", now)) }
+        let saveToFiles = UIActivity.ActivityType("com.apple.CloudDocsUI.AddToiCloudDrive")
         let t = Date()
-        let first = try share("DSC5.HIF", t)
-        defer { ShareCopies.remove(first) }
-        let second = try share("DSC6.HIF", t)
-        defer { ShareCopies.remove(second) }
-        #expect(exists(first[0]), "its sheet is still open")
+        for handlerFirst in [true, false] {
+            // Used (Copy): kept a while, whatever other windows share.
+            let first = try share("DSC5.HIF", t)
+            defer { ShareCopies.remove(first) }
+            let sheet = ShareCopies.Sheet(first)
+            if handlerFirst {
+                #expect(!sheet.activityEnded(saveToFiles, completed: false), "cancelled back to the open sheet")
+            }
+            try other(t)
+            #expect(exists(first[0]), "the sheet is still open")
+            if handlerFirst {
+                #expect(sheet.activityEnded(.copyToPasteboard, completed: true))
+                sheet.gone(now: t)
+            } else {
+                sheet.gone(now: t)
+                #expect(exists(first[0]))
+                _ = sheet.activityEnded(.copyToPasteboard, completed: true)
+            }
+            try other(t.addingTimeInterval(60))
+            #expect(exists(first[0]), "kept a while after Copy (handler first: \(handlerFirst))")
+            try other(t.addingTimeInterval(ShareCopies.keepUsed + 1))
+            #expect(!exists(first[0]), "gone with a later share")
 
-        // Save to Files, cancelled: back on the first sheet, still open.
-        let sheet = ShareCopies.Sheet(first)
-        sheet.activityEnded(.copyToPasteboard, completed: false)
-        let third = try share("DSC8.HIF", t)
-        ShareCopies.remove(third)
-        #expect(exists(first[0]), "the sheet is still open")
-
-        // Copied, then the sheet went: kept a while, whatever other windows share.
-        sheet.activityEnded(.copyToPasteboard, completed: true)
-        sheet.gone(now: t)
-        let fourth = try share("DSC8.HIF", t.addingTimeInterval(60))
-        ShareCopies.remove(fourth)
-        #expect(exists(first[0]), "kept a while after Copy")
-        let fifth = try share("DSC8.HIF", t.addingTimeInterval(ShareCopies.keepUsed + 1))
-        ShareCopies.remove(fifth)
-        #expect(!exists(first[0]), "gone with a later share")
-        #expect(exists(second[0]), "still in use")
-
-        // Closed with nothing done: gone at once (a later "gone" changes nothing).
-        let other = ShareCopies.Sheet(second)
-        other.activityEnded(nil, completed: false)
-        #expect(!exists(second[0].deletingLastPathComponent()))
-        other.gone()
+            // Closed with nothing chosen: gone once both have happened.
+            let second = try share("DSC6.HIF", t)
+            defer { ShareCopies.remove(second) }
+            let closed = ShareCopies.Sheet(second)
+            if handlerFirst {
+                #expect(closed.activityEnded(nil, completed: false))
+                #expect(exists(second[0]), "until the sheet is gone")
+                closed.gone()
+            } else {
+                closed.gone()
+                _ = closed.activityEnded(nil, completed: false)
+            }
+            #expect(!exists(second[0].deletingLastPathComponent()))
+        }
         #expect(shareFolderIsEmpty())
     }
 
