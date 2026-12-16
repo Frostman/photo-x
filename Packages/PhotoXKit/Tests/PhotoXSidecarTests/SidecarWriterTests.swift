@@ -57,7 +57,8 @@ struct SidecarWriterTests {
     @Test func writesOnlyOverTheSamePhoto() throws {
         let arw = FileFingerprint(name: "DSC00001.ARW", size: 100, modificationTimeNanos: 1_700_000_000_000_000_000)
         let changed = [FileFingerprint(name: "DSC00001.ARW", size: 101, modificationTimeNanos: arw.modificationTimeNanos),
-                       FileFingerprint(name: "DSC00001.ARW", size: 100, modificationTimeNanos: arw.modificationTimeNanos + 1),
+                       // Same size (an uncompressed RAW), shot 10 s later.
+                       FileFingerprint(name: "DSC00001.ARW", size: 100, modificationTimeNanos: arw.modificationTimeNanos + 10_000_000_000),
                        FileFingerprint(name: "DSC00001.HIF", size: 100, modificationTimeNanos: arw.modificationTimeNanos)]
         for other in changed {
             let fs = Self.card()
@@ -73,6 +74,16 @@ struct SidecarWriterTests {
                                         at: Self.location(), using: fs, now: Self.now, mainFile: arw)
         #expect(r == .written(SidecarFields(rating: "5", label: "Green"), sync: .full))
         #expect(fs.counts.writeSteps.first == "stat DSC00001.ARW")
+    }
+
+    /// A share or provider that reports the time a second off is still the
+    /// same file (the same 2 s tolerance as Export's check).
+    @Test func aSlightlyDriftingTimeIsStillTheSamePhoto() throws {
+        let fs = Self.card()
+        let drifted = FileFingerprint(name: "DSC00001.ARW", size: 100, modificationTimeNanos: 1_700_000_000_000_000_000 - 1_000_000_000)
+        let r = try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"),
+                                        at: Self.location(), using: fs, now: Self.now, mainFile: drifted)
+        #expect(r == .written(SidecarFields(rating: "5", label: "Green"), sync: .full))
     }
 
     @Test(arguments: [true, false])

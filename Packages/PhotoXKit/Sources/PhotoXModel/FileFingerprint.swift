@@ -15,4 +15,14 @@ public struct FileFingerprint: Hashable, Sendable, Codable {
         self.size = size
         self.modificationTimeNanos = modificationTimeNanos
     }
+
+    /// Modification times this close are the same (exFAT keeps 10 ms, FAT
+    /// 2 s, and copies to some shares round or drift).
+    public static let timeTolerance: Int64 = 2_000_000_000
+
+    /// Same size, and modification times within `timeTolerance` (the name
+    /// isn't compared).
+    public func sameContents(as other: FileFingerprint) -> Bool {
+        size == other.size && abs(modificationTimeNanos - other.modificationTimeNanos) <= Self.timeTolerance
+    }
 }

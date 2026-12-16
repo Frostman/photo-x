@@ -329,7 +329,7 @@ struct JournalReplayTests {
     /// the same size (an uncompressed RAW) or not.
     private func reshoot(_ fs: MemoryFileSystem, sameSize: Bool = false) {
         fs.add(W.folder.appending(path: "DSC00001.ARW").path, data: Data(repeating: 2, count: sameSize ? 100 : 120),
-               modificationTimeNanos: 1_700_000_000_000_000_000 + 1_000_000_000)
+               modificationTimeNanos: 1_700_000_000_000_000_000 + 10_000_000_000)
     }
 
     private func creates(_ fs: MemoryFileSystem) -> Int { fs.counts.writeSteps.filter { $0.hasPrefix("create") }.count }

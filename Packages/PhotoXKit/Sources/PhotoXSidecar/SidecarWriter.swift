@@ -103,7 +103,7 @@ public enum SidecarWriter {
     /// Throws `SidecarWriteError` (test doubles may throw others).
     /// `mainFile`: the photo's image file as indexing found it; when given,
     /// nothing is written unless it's still there with that size and
-    /// modification time (`notTheSamePhoto`).
+    /// modification time, give or take 2 s (`notTheSamePhoto`).
     public static func write(_ intent: SidecarIntent, expected: SidecarFields, at location: SidecarLocation,
                              using fs: some SidecarFileSystem, now: Date = .now,
                              mainFile: FileFingerprint? = nil) throws -> SidecarWriteResult {
@@ -112,10 +112,11 @@ public enum SidecarWriter {
             if let mainFile {
                 // Still the photo the folder showed? One read-only lookup. A
                 // reshot or replaced frame differs in size or modification
-                // time. A time shifted by a remount (FAT time zones) only
-                // holds the write too: reopening the folder sorts it out.
+                // time (beyond the 2 s a share may round or drift by). A time
+                // shifted further by a remount (FAT time zones) only holds
+                // the write too: reopening the folder sorts it out.
                 let now = try folder.fingerprint(of: mainFile.name)
-                guard let now, now.size == mainFile.size, now.modificationTimeNanos == mainFile.modificationTimeNanos else {
+                guard let now, now.sameContents(as: mainFile) else {
                     throw SidecarWriteError.notTheSamePhoto
                 }
             }

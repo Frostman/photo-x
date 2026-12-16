@@ -20,9 +20,8 @@ public struct TargetCheck: Sendable, Equatable {
         public var theirs: FileFingerprint
     }
 
-    /// Modification times this close are the same (exFAT keeps 10 ms, FAT
-    /// 2 s, and copies to some shares round).
-    public static let timeTolerance: Int64 = 2_000_000_000
+    /// Modification times this close are the same (`FileFingerprint.timeTolerance`).
+    public static let timeTolerance = FileFingerprint.timeTolerance
 
     public init(planned: [PhotoFile], existing: [FileFingerprint]) {
         var there: [String: FileFingerprint] = [:]
@@ -44,7 +43,7 @@ public struct TargetCheck: Sendable, Equatable {
     }
 
     public static func same(_ a: FileFingerprint, _ b: FileFingerprint) -> Bool {
-        a.size == b.size && abs(a.modificationTimeNanos - b.modificationTimeNanos) <= timeTolerance
+        a.sameContents(as: b)
     }
 
     public var isEmpty: Bool { existingFiles == 0 }
