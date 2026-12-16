@@ -172,6 +172,23 @@ struct ViewerLoadingTests {
         model.close()
     }
 
+    /// A closed viewer isn't kept by a read that hangs (a dropped share):
+    /// its decoded images go with it.
+    @Test func aHungReadDoesntKeepAClosedViewer() async throws {
+        let dir = try jpegFolder(count: 3)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let fs = GatedFileSystem()
+        defer { fs.open() }
+        var model: ViewerModel? = ViewerModel(folder: dir, photos: photos, startAt: photos[1].id, fs: fs, screenPixels: 400)
+        weak let closed = model
+        for _ in 0 ..< 300 where fs.names.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!fs.names.isEmpty, "a read is under way, and stuck")
+        model?.close()
+        model = nil
+        #expect(closed == nil, "the closed viewer is let go while its read hangs")
+    }
+
     /// iOS's memory warning drops the neighbours but keeps the photo on
     /// screen; they're read again only after the next step.
     @Test func aMemoryWarningKeepsOnlyWhatsOnScreen() async throws {

@@ -406,7 +406,9 @@ final class ViewerModel {
         let fs = self.fs
         let folder = self.folder
         let maxSize = key.fullSize ? nil : screenPixels
-        Task.detached(priority: .userInitiated) {
+        // Not holding the viewer: a read stuck on a dropped share mustn't
+        // keep a closed viewer and its decoded images.
+        Task.detached(priority: .userInitiated) { [weak self] in
             // Off Swift's pool: a read stuck on a dropped share holds a
             // Dispatch thread, not one the sidecar write queue needs.
             let result: Result<CGImage, any Error> = await BlockingIO.run {
@@ -420,7 +422,7 @@ final class ViewerModel {
                                                 using: fs, maxPixelSize: maxSize)
                 }
             }
-            await MainActor.run { self.finish(key, result, name: file.name) }
+            await MainActor.run { self?.finish(key, result, name: file.name) }
         }
     }
 
