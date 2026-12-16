@@ -204,6 +204,17 @@ struct ExporterTests {
         #expect(outcome.copied == 1 && outcome.replaced == 0 && outcome.failure == nil)
     }
 
+    /// What decides is what the rename went over: a link there (even one
+    /// to nowhere) is replaced, as the folder sees it.
+    @Test func aLinkReplacedCountsAsReplaced() throws {
+        let s = try Scratch()
+        let a = try s.file("DSC00001.HIF", bytes: 100)
+        try FileManager.default.createSymbolicLink(atPath: s.target.appending(path: "DSC00001.HIF").path, withDestinationPath: "nowhere")
+        let outcome = Exporter.run([a], from: s.source, to: s.target, replace: ["dsc00001.hif"], read: fs, write: fs)
+        #expect(outcome.copied == 1 && outcome.replaced == 1 && outcome.failure == nil)
+        #expect(s.contents("DSC00001.HIF") == s.contents("DSC00001.HIF", in: s.source))
+    }
+
     @Test func aFileThatTurnsUpIsNeverOverwritten() throws {
         let s = try Scratch()
         let a = try s.file("DSC00001.HIF", bytes: 100)
@@ -348,7 +359,7 @@ struct SmallDisk: ExportFileSystem {
         init(inner: any ExportFolder, free: Int64) { self.inner = inner; self.free = free }
         func availableBytes() throws -> Int64 { free }
         func begin(_ name: String) throws -> any ExportFileWriter { try inner.begin(name) }
-        func commit(_ name: String, replacing: Bool) throws -> Bool { try inner.commit(name, replacing: replacing) }
+        func commit(_ name: String, replacing: Bool) throws -> ExportCommit { try inner.commit(name, replacing: replacing) }
         func removeTemp(for name: String) throws { try inner.removeTemp(for: name) }
         func sync() throws { try inner.sync() }
     }

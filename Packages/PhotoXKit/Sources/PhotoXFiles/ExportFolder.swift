@@ -49,15 +49,25 @@ public protocol ExportFolder: AnyObject {
     /// itself isn't touched until `commit`.
     func begin(_ name: String) throws -> any ExportFileWriter
     /// Renames `name`'s finished temp file to `name`. With `replacing: false`
-    /// an existing `name` is never touched: returns false and leaves the
-    /// temp file (the caller removes it). With `replacing: true` the rename
-    /// goes over it, in one step. A name taken by a folder is never
-    /// replaced: false.
-    func commit(_ name: String, replacing: Bool) throws -> Bool
+    /// an existing `name` is never touched: `.taken`, and the temp file is
+    /// left (the caller removes it). With `replacing: true` the rename goes
+    /// over it, in one step: `.replaced` if something was there. A name
+    /// taken by a folder is never replaced: `.taken`.
+    func commit(_ name: String, replacing: Bool) throws -> ExportCommit
     /// Removes this run's temp file for `name`, if there is one.
     func removeTemp(for name: String) throws
     /// Flushes the folder itself, so the renames are on the device.
     func sync() throws
+}
+
+/// What `ExportFolder.commit` did.
+public enum ExportCommit: Sendable, Equatable {
+    /// A new file under the name.
+    case created
+    /// Renamed over what was there.
+    case replaced
+    /// The name was taken: nothing renamed.
+    case taken
 }
 
 /// Writes one file's temp file.
@@ -186,28 +196,29 @@ final class LocalExportFolder: ExportFolder {
         return LocalExportFileWriter(fd: file, name: name)
     }
 
-    func commit(_ name: String, replacing: Bool) throws -> Bool {
+    func commit(_ name: String, replacing: Bool) throws -> ExportCommit {
         try check(.rename, name)
         let temp = ExportName.temp(for: name, run: run)
         var s = stat()
-        if fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0, s.st_mode & S_IFMT == S_IFDIR { return false }
+        let there = fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0
+        if there, s.st_mode & S_IFMT == S_IFDIR { return .taken }
         if replacing {
             guard renameat(fd, temp, fd, name) == 0 else {
                 let e = errno
-                if e == EISDIR || e == ENOTEMPTY { return false }
+                if e == EISDIR || e == ENOTEMPTY { return .taken }
                 throw FileSystemError(.rename, name: name, code: e)
             }
-            return true
+            return there ? .replaced : .created
         }
-        if renameatx_np(fd, temp, fd, name, UInt32(RENAME_EXCL)) == 0 { return true }
+        if renameatx_np(fd, temp, fd, name, UInt32(RENAME_EXCL)) == 0 { return .created }
         let e = errno
-        if e == EEXIST { return false }
+        if e == EEXIST { return .taken }
         guard e == ENOTSUP || e == EINVAL else { throw FileSystemError(.rename, name: name, code: e) }
         // The volume can't rename exclusively (some shares): look, then rename.
-        if fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0 { return false }
+        if fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0 { return .taken }
         guard errno == ENOENT else { throw FileSystemError(.attributes, name: name, code: errno) }
         guard renameat(fd, temp, fd, name) == 0 else { throw FileSystemError(.rename, name: name, code: errno) }
-        return true
+        return .created
     }
 
     func removeTemp(for name: String) throws {

@@ -180,7 +180,7 @@ struct SmallDisk: ExportFileSystem {
         init(inner: any ExportFolder, free: Int64) { self.inner = inner; self.free = free }
         func availableBytes() throws -> Int64 { free }
         func begin(_ name: String) throws -> any ExportFileWriter { try inner.begin(name) }
-        func commit(_ name: String, replacing: Bool) throws -> Bool { try inner.commit(name, replacing: replacing) }
+        func commit(_ name: String, replacing: Bool) throws -> ExportCommit { try inner.commit(name, replacing: replacing) }
         func removeTemp(for name: String) throws { try inner.removeTemp(for: name) }
         func sync() throws { try inner.sync() }
     }

@@ -137,8 +137,8 @@ public enum Exporter {
                     }
                     state.current = file.name
                     progress(state)
-                    let done = try copy(file, from: source, into: folder, at: target, replacing: replace.contains(file.name.lowercased()),
-                                        read: read, write: write, chunk: chunk, state: &state, progress: progress, shouldStop: shouldStop)
+                    let done = try copy(file, from: source, into: folder, replacing: replace.contains(file.name.lowercased()),
+                                        read: read, chunk: chunk, state: &state, progress: progress, shouldStop: shouldStop)
                     switch done {
                     case .copied(let replaced):
                         outcome.copied += 1
@@ -204,8 +204,8 @@ public enum Exporter {
         case stopped
     }
 
-    private static func copy(_ file: PhotoFile, from source: URL, into folder: any ExportFolder, at target: URL, replacing: Bool,
-                             read: any FileSystem, write: any ExportFileSystem, chunk: Int, state: inout Progress,
+    private static func copy(_ file: PhotoFile, from source: URL, into folder: any ExportFolder, replacing: Bool,
+                             read: any FileSystem, chunk: Int, state: inout Progress,
                              progress: (Progress) -> Void, shouldStop: () -> Bool) throws -> Copied {
         let url = source.appending(path: file.name, directoryHint: .notDirectory)
         let fresh = try read.fingerprint(of: url)
@@ -230,11 +230,13 @@ public enum Exporter {
             }
             guard offset == fresh.size else { throw changed(file.name) }
             try writer.finish(modificationTimeNanos: fresh.modificationTimeNanos)
-            // Replaced only if a file was there to go over.
-            let over = replacing && (try? write.fingerprint(of: target.appending(path: file.name, directoryHint: .notDirectory))) != nil
-            if try folder.commit(file.name, replacing: replacing) { return .copied(replaced: over) }
-            try? folder.removeTemp(for: file.name)
-            return .taken
+            switch try folder.commit(file.name, replacing: replacing) {
+            case .created: return .copied(replaced: false)
+            case .replaced: return .copied(replaced: true)
+            case .taken:
+                try? folder.removeTemp(for: file.name)
+                return .taken
+            }
         } catch {
             writer.close()
             try? folder.removeTemp(for: file.name)
