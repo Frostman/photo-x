@@ -530,10 +530,12 @@ final class ExportModel {
         stop.set(true)
     }
 
-    /// The page closes: the target's access goes.
+    /// The page closes: the target's access goes, and a sidecar lookup
+    /// under way stops.
     func close() {
         guard !isRunning else { return }
         generation += 1
+        lookup?.set(true)
         releaseTarget()
     }
 

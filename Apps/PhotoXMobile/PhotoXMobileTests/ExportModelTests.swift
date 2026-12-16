@@ -121,6 +121,31 @@ struct ExportModelTests {
         }
     }
 
+    /// A sidecar lookup replaced by a newer one, or left by closing the
+    /// page, stops after the file in hand.
+    @Test func aReplacedOrClosedLookupStops() async throws {
+        for closing in [false, true] {
+            let f = try Folders()
+            for i in 1 ... 3 { try f.write("DSC0000\(i).HIF", 10, seed: UInt8(i)) }
+            let index = try await Indexer.index(f.source, using: LocalFileSystem())
+            let fs = HeldLookup()
+            let model = ExportModel(folder: f.source, photos: index.photos, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false,
+                                    read: fs, write: fs, photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
+                                    record: PhotosRecord(url: f.root.appending(path: "photos.log")))
+            try await until { fs.lookups == 1 }
+            if closing {
+                model.close()
+            } else {
+                model.scoresChanged(scores: [:], unsaved: [], saving: false)
+                try await until { fs.lookups == 4 }
+            }
+            fs.release()
+            if !closing { try await until { model.sidecars != nil } }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(fs.lookups == (closing ? 1 : 4), "the first lookup stopped after its first file")
+        }
+    }
+
     /// Export's file work (sidecar lookups, reading the target, the copy)
     /// runs on BlockingIO's threads, never on Swift's cooperative pool: a
     /// read stuck on a dropped share must not hold a pool thread.
@@ -137,6 +162,27 @@ struct ExportModelTests {
         model.close()
         #expect(fs.calls > 0)
         #expect(fs.queues == ["photox.io.bulk"])
+    }
+}
+
+/// The real file system whose first attribute lookup waits until released.
+final class HeldLookup: ExportFileSystem, @unchecked Sendable {
+    let base = LocalFileSystem()
+    private let lock = NSLock()
+    private var count = 0
+    private let gate = DispatchSemaphore(value: 0)
+    var lookups: Int { lock.withLock { count } }
+    func release() { gate.signal() }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+        let first = lock.withLock { count += 1; return count == 1 }
+        if first { gate.wait() }
+        return try base.fingerprint(of: file)
+    }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
+    func isSameFolder(_ target: URL, as source: URL) -> Bool { base.isSameFolder(target, as: source) }
+    func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
+        try base.withExportFolder(target, from: source, body)
     }
 }
 
