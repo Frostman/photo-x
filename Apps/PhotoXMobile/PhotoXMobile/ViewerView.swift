@@ -1599,7 +1599,7 @@ struct UnsavedList: View {
                     }
                     if !shoot.unidentifiedChanges.isEmpty {
                         Section {
-                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain, because its file couldn’t be read (now, or when the change was made): \(shoot.unidentifiedChanges.map { String($0.location.sidecarName.dropLast(4)) }.joined(separator: ", ")). They aren’t written. They stay on this device until a later open can match them, or you discard them.")
+                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain, because its file couldn’t be read (now, or when the change was made): \(shoot.unidentifiedChanges.map { String($0.location.sidecarName.dropLast(4)) }.joined(separator: ", ")). They aren’t written. Open the folder again once its files can be read: the ones that can be matched then are saved. Discard the others.")
                                 .font(.footnote)
                             Button("Discard them", role: .destructive) { app.discardUnidentifiedChanges() }
                         }

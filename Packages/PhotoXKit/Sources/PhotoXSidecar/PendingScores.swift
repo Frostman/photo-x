@@ -19,12 +19,22 @@ public struct PhotoCheck: Sendable, Hashable, Codable {
     }
 
     /// `imageSize` of a photo whose main image's size or header couldn't
-    /// be read: it can't be told apart from another photo with its name.
+    /// be read: only its capture time, if known, can tell it apart from
+    /// another photo with its name.
     public static let unknownSize: Int64 = -1
 
-    /// False when the photo couldn't be identified (`unknownSize`): then a
-    /// change from another session is never matched to it, nor it to one.
+    /// False when the photo couldn't be fully identified (`unknownSize`).
     public var isKnown: Bool { imageSize >= 0 }
+
+    /// Whether this and `other` are the same photo; nil when that can't be
+    /// told. Two known checks are the same when equal. With a size unknown,
+    /// only the capture times can tell (to the sub-second as recorded), so
+    /// both must be known; without them it can't be told.
+    public func sameAs(_ other: PhotoCheck) -> Bool? {
+        if isKnown, other.isKnown { return self == other }
+        guard let mine = captureTime, let theirs = other.captureTime else { return nil }
+        return mine == theirs
+    }
 }
 
 /// One photo's score changes that aren't confirmed on disk yet.
@@ -37,6 +47,12 @@ public struct PendingScore: Sendable, Equatable, Codable {
     /// this photo: replay writes only while the disk still holds these.
     public var baseline: SidecarFields
     public var updated: Date
+
+    /// `photo`, with a recorded size of 0 taken as unknown: earlier builds
+    /// recorded 0 when the size couldn't be read.
+    public var recordedPhoto: PhotoCheck {
+        photo.imageSize > 0 ? photo : PhotoCheck(captureTime: photo.captureTime, imageSize: PhotoCheck.unknownSize)
+    }
 
     public init(location: SidecarLocation, photo: PhotoCheck, intent: SidecarIntent, baseline: SidecarFields, updated: Date) {
         self.location = location
@@ -55,9 +71,9 @@ public struct PendingScore: Sendable, Equatable, Codable {
         case changedElsewhere(onDisk: SidecarFields)
         /// Another photo now has this name: never written; ask the user.
         case differentPhoto
-        /// The photo now at this name, or the one the change was made on,
-        /// couldn't be identified (`PhotoCheck.isKnown`): never written;
-        /// kept until it can be matched or the user discards it.
+        /// Whether the photo now at this name is the one the change was made
+        /// on can't be told (`PhotoCheck.sameAs`): never written; kept until
+        /// a later open can tell, or the user discards it.
         case unidentified
     }
 
@@ -65,8 +81,11 @@ public struct PendingScore: Sendable, Equatable, Codable {
     /// `photo`: the photo now at this name (nil: no such photo).
     public func replay(photo current: PhotoCheck?, onDisk: SidecarFields) -> Replay {
         guard let current else { return .differentPhoto }
-        guard current.isKnown, photo.isKnown else { return .unidentified }
-        guard current == photo else { return .differentPhoto }
+        switch recordedPhoto.sameAs(current) {
+        case nil: return .unidentified
+        case false?: return .differentPhoto
+        case true?: break
+        }
         if intent.applied(to: onDisk) == onDisk { return .done }
         if onDisk == baseline { return .write }
         return .changedElsewhere(onDisk: onDisk)

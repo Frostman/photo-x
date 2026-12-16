@@ -190,6 +190,46 @@ struct JournalReplayTests {
         #expect(try PendingScoresJournal(url: url).records[W.location()]?.intent == W.five)
     }
 
+    /// Which photo a record is matched to when a size is unknown: by the
+    /// capture time when both are known, else never. A recorded size of 0
+    /// (earlier builds, after a failed lookup) counts as unknown.
+    @Test func aRecordWithoutItsSizeMatchesByCaptureTime() {
+        let t = CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 1, subsecondDigits: "42")
+        let t2 = CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 1, subsecondDigits: "43")
+        func replay(_ made: PhotoCheck, _ now: PhotoCheck) -> PendingScore.Replay {
+            PendingScore(location: W.location(), photo: made, intent: W.five, baseline: Self.green4, updated: Date())
+                .replay(photo: now, onDisk: Self.green4)
+        }
+        let known = PhotoCheck(captureTime: t, imageSize: 100)
+        #expect(replay(PhotoCheck(captureTime: t, imageSize: -1), known) == .write, "size unknown then, same capture time")
+        #expect(replay(PhotoCheck(captureTime: t, imageSize: 0), known) == .write, "an earlier build's unread size")
+        #expect(replay(known, PhotoCheck(captureTime: t, imageSize: -1)) == .write, "size unknown now, same capture time")
+        #expect(replay(PhotoCheck(captureTime: t, imageSize: -1), PhotoCheck(captureTime: t2, imageSize: 100)) == .differentPhoto)
+        #expect(replay(PhotoCheck(captureTime: nil, imageSize: -1), known) == .unidentified, "neither known: never")
+        #expect(replay(PhotoCheck(captureTime: nil, imageSize: 0), PhotoCheck(captureTime: nil, imageSize: 0)) == .unidentified)
+        #expect(replay(known, PhotoCheck(captureTime: nil, imageSize: -1)) == .unidentified)
+        #expect(replay(known, known) == .write)
+        #expect(replay(known, PhotoCheck(captureTime: t, imageSize: 101)) == .differentPhoto)
+    }
+
+    /// Size unknown when the change was made, capture time known: matched
+    /// to the photo with that capture time when the folder opens, and a tap
+    /// then merges into it.
+    @Test func aChangeMadeWithoutTheSizeIsWrittenOnceMatchedByCaptureTime() async throws {
+        let t = CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 1)
+        let url = try journalURL()
+        let fs = W.card()
+        try await leaveUnwritten(url, fs, photo: PhotoCheck(captureTime: t, imageSize: -1))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let now = PhotoCheck(captureTime: t, imageSize: 100)
+        let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (now, Self.green4)])
+        #expect(kept == SidecarWriteQueue.ReplayLeftovers())
+        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: now)
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
     /// A change made while the photo couldn't be identified is never
     /// matched to the photo under that name later, even one that can't be
     /// identified either: it may be another photo on a reused card.

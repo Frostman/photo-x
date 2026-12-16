@@ -65,7 +65,7 @@ struct WindowModelTests {
     }
 
     @Test func unsavedScoresFromAnEarlierSessionAreWrittenWhenTheFolderOpens() async throws {
-        let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "WindowModelTests-\(UUID().uuidString)")
+        let dir = try TestLaunch.makeSyntheticFolder(count: 3, folderName: "WindowModelTests-\(UUID().uuidString)", dated: true)
         let journalURL = FileManager.default.temporaryDirectory.appending(path: "journal-\(UUID().uuidString).log")
         defer {
             try? FileManager.default.removeItem(at: dir)
@@ -74,8 +74,10 @@ struct WindowModelTests {
         // An earlier session journaled 4★ for DSC00002 and was killed before writing it.
         let volume = try #require(try LocalFileSystem().volumeIdentity(of: dir))
         let location = SidecarLocation(folder: dir, volume: volume, sidecarName: "DSC00002.xmp")
+        let photo = try #require(try await Indexer.index(dir, using: LocalFileSystem()).photos.first { $0.photo.stem == "DSC00002" })
+        #expect(WindowModel.check(photo).imageSize > 0 && WindowModel.check(photo).captureTime != nil)
         try PendingScoresJournal(url: journalURL).record(.rating(of: Score(rating: Rating(4)!)), at: location,
-                                                         photo: PhotoCheck(captureTime: nil, imageSize: 0), baseline: .empty)
+                                                         photo: WindowModel.check(photo), baseline: .empty)
         let model = WindowModel(journalURL: journalURL)
         await model.open(dir)
         await model.queue.idle()

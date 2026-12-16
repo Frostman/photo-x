@@ -67,9 +67,9 @@ public actor SidecarWriteQueue {
         public var differentPhoto: [PendingScore] = []
         /// The photo's sidecar can't be read: kept until it can.
         public var unreadableSidecar: [PendingScore] = []
-        /// The photo couldn't be identified, now or when the change was
-        /// made (`PhotoCheck.isKnown`): never written; kept until it can be
-        /// matched or the user discards it.
+        /// Whether the photo now at the name is the one the change was made
+        /// on can't be told (`PhotoCheck.sameAs`): never written; kept until
+        /// a later open can tell, or the user discards it.
         public var unidentified: [PendingScore] = []
     }
 
@@ -165,14 +165,15 @@ public actor SidecarWriteQueue {
         var state = photos[location] ?? PhotoState(baseline: shownOnDisk, photo: photo)
         if let journal {
             // Journaled before it's queued, or not at all.
-            guard let check = state.photo ?? photo else { throw PendingScoresJournal.Failure(code: EINVAL) }
+            guard var check = state.photo ?? photo else { throw PendingScoresJournal.Failure(code: EINVAL) }
             if photos[location] == nil, let earlier = journal.records[location] {
                 // An earlier session's record the queue didn't take on (replay
                 // left it for the user) is never merged into nor replaced.
-                guard earlier.photo == check, check.isKnown else { throw PendingScoresJournal.Failure(code: EEXIST) }
+                guard earlier.recordedPhoto.sameAs(check) == true else { throw PendingScoresJournal.Failure(code: EEXIST) }
                 // This photo's, not replayed yet: taken on now, as replay
                 // would (against the baseline it was made on).
                 state = PhotoState(baseline: earlier.baseline, photo: earlier.photo, pending: earlier.intent)
+                check = earlier.photo
             }
             try journal.record(intent, at: location, photo: check, baseline: state.baseline, now: now())
         }
