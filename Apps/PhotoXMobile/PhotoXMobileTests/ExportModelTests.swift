@@ -30,6 +30,10 @@ struct ExportModelTests {
         func contents(_ name: String, in folder: URL? = nil) -> Data? {
             try? Data(contentsOf: (folder ?? target).appending(path: name))
         }
+
+        func names() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: target.path)) ?? []).sorted()
+        }
     }
 
     func model(_ f: Folders, read: any FileSystem = LocalFileSystem(), write: any ExportFileSystem = LocalFileSystem()) async throws -> ExportModel {
@@ -132,6 +136,7 @@ struct ExportModelTests {
             // A score lands (and, for "unsaved", is still being saved).
             model.scoresChanged(scores: [:], unsaved: [], saving: change == "unsaved")
             model.start(.keep)
+            #expect(model.waiting == .keep, "\(change): the choice waits")
             switch change {
             case "photos": model.destination = .photos
             case "kind": model.kind = .raw
@@ -141,10 +146,27 @@ struct ExportModelTests {
             if change != "close" { try await until { model.sidecars != nil } }
             try await Task.sleep(for: .milliseconds(300))
             #expect(model.run == .idle, "\(change): nothing started")
-            #expect(f.contents("DSC00001.HIF") == nil, "\(change)")
+            #expect(f.names() == ["notes.txt"], "\(change): nothing copied")
             if change == "unsaved" { #expect(model.reconfirm == 1, "asked again") }
             model.close()
         }
+    }
+
+    /// Scores that couldn't be saved after the alert opened: its choice
+    /// doesn't start; the alert asks again, with its warning.
+    @Test func aChoiceAfterNewUnsavedScoresAsksAgain() async throws {
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        try f.write("notes.txt", 5, in: f.target)
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        model.askToConfirm()
+        model.scoresChanged(scores: [:], unsaved: ["DSC00001"], saving: false)   // a save failed
+        try await until { model.sidecars != nil }
+        model.start(.keep)
+        #expect(model.run == .idle && model.reconfirm == 1)
+        model.close()
     }
 
     /// Room for the new file, not for replacing the one that differs too

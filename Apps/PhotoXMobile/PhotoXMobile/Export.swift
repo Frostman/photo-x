@@ -208,9 +208,7 @@ final class ExportModel {
                 if let choice = waiting {
                     if blocked == nil {
                         waiting = nil
-                        // Scores that couldn't be saved meanwhile: the alert
-                        // asks again, with its warning.
-                        if Set(unsaved).isSubset(of: confirmingUnsaved) { start(choice) } else { reconfirm += 1 }
+                        start(choice)
                     } else if !briefly {
                         waiting = nil
                     }
@@ -470,6 +468,12 @@ final class ExportModel {
             return
         }
         guard blocked == nil else { return }
+        // Scores that couldn't be saved since the alert was shown: it asks
+        // again, with its warning, instead of starting.
+        if destination == .folder, !Set(unsaved).isSubset(of: confirmingUnsaved) {
+            reconfirm += 1
+            return
+        }
         switch destination {
         case .folder: startCopy(differing)
         case .photos: startAdding()
