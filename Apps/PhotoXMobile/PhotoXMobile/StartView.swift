@@ -13,14 +13,21 @@ struct RootView: View {
         case .indexing(let state):
             IndexingView(state: state)
         case .shoot(let shoot):
-            Group {
-                if let viewer = model.viewer {
-                    ViewerView(model: viewer)
-                } else {
-                    GridView(shoot: shoot)
+            // One stack for both: on the iPhone Duo their buttons go in the
+            // system's column (see ColumnBar.swift).
+            ColumnBarHost {
+                Group {
+                    if let viewer = model.viewer {
+                        ViewerView(model: viewer)
+                    } else {
+                        GridView(shoot: shoot)
+                    }
                 }
+                .demoTourLayer(model)
             }
-            .demoTourLayer(model)
+            // The viewer hides the clock. Outside the stack: inside, it would
+            // take the Duo's column with it.
+            .statusBarHidden(model.viewer != nil)
             // While a shoot is open a TV shows it: the grid, or the photo
             // the phone shows.
             .tvAccessory(model.tv) { model.tvContent() }

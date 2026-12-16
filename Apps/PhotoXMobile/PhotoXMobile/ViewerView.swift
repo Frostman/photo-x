@@ -614,7 +614,6 @@ struct ViewerView: View {
         }
         .modifier(ScoringErrorAlert())
         .environment(\.colorScheme, .dark)
-        .statusBarHidden()
     }
 
     /// What the photo shows when not RAW: "HIF", "JPG" or a lone ARW's
