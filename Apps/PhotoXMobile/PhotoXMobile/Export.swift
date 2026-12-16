@@ -386,6 +386,15 @@ final class ExportModel {
         filesToCopy(differing).map { $0.reduce(0) { $0 + $1.fingerprint.size } }
     }
 
+    /// The target as the confirm alert shows it, frozen when it opened:
+    /// Replace goes over only the differing files it showed.
+    private(set) var confirming: TargetCheck?
+
+    /// Export needs a yes (`needsConfirmation`): freezes what the alert shows.
+    func askToConfirm() {
+        confirming = check
+    }
+
     /// Export needs a yes first: the folder has files, or scores aren't saved.
     var needsConfirmation: Bool {
         switch destination {
@@ -395,6 +404,8 @@ final class ExportModel {
         }
     }
 
+    /// `.replace`: the differing files the confirm alert showed go over
+    /// the ones there; any other differing file is kept.
     func start(_ differing: Differing) {
         guard blocked == nil, !isRunning else { return }
         switch destination {
@@ -408,8 +419,9 @@ final class ExportModel {
         stop.set(false)
         let files = plan.files, folder = folder, read = read, write = write, stop = stop
         let identical = check.identicalNames
-        let keep = differing == .keep ? check.differingNames : []
-        let replace = differing == .replace ? check.differingNames : []
+        // A file that came to differ after the alert opened is kept.
+        let replace = differing == .replace ? check.differingNames.intersection(confirming?.differingNames ?? []) : []
+        let keep = check.differingNames.subtracting(replace)
         begin(.copying(Exporter.Progress()))
         let finished = finished
         let last = Mutex<Double>(0)

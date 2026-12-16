@@ -48,7 +48,7 @@ struct ExportView: View {
                 .appTextSize()
         }
         .alert(confirmTitle, isPresented: $confirming) {
-            if model.destination == .folder, let check = model.check, !check.differing.isEmpty {
+            if model.destination == .folder, let check = model.confirming, !check.differing.isEmpty {
                 let n = check.differing.count
                 Button("Skip \(n == 1 ? "it" : "those \(n)")") { model.start(.keep) }
                 Button("Replace \(n == 1 ? "it" : "those \(n)")", role: .destructive) { model.start(.replace) }
@@ -553,11 +553,16 @@ struct ExportView: View {
     }
 
     private func export() {
-        if model.needsConfirmation { confirming = true } else { model.start(.replace) }
+        if model.needsConfirmation {
+            model.askToConfirm()
+            confirming = true
+        } else {
+            model.start(.keep)   // nothing there to replace
+        }
     }
 
     private var confirmTitle: String {
-        if !toPhotos, let check = model.check, !check.isEmpty, let target = model.target {
+        if !toPhotos, let check = model.confirming, !check.isEmpty, let target = model.target {
             return "Export into “\(target.lastPathComponent)”?"
         }
         return "Export now?"
@@ -565,7 +570,7 @@ struct ExportView: View {
 
     private var confirmMessage: String {
         var parts: [String] = []
-        if !toPhotos, let check = model.check, !check.isEmpty {
+        if !toPhotos, let check = model.confirming, !check.isEmpty {
             parts.append("It already has \(check.existingFiles.formatted()) \(check.existingFiles == 1 ? "file" : "files").")
             if !check.identical.isEmpty { parts.append("\(check.identical.count) identical \(check.identical.count == 1 ? "one is" : "ones are") skipped.") }
             if !check.differing.isEmpty {
