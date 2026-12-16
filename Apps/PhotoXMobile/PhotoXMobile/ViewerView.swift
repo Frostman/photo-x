@@ -37,9 +37,15 @@ final class ViewerModel {
     private(set) var rawProblem: String?
     /// Zoom as a share of 100% (1 = one photo pixel per screen pixel).
     var zoom: Double = 0
-    /// The photo width `zoom` was measured by (the image view's, which may
-    /// lag `photoWidth` for a moment when the image changes).
-    var zoomWidth: CGFloat = 0
+    /// Each zoom report with the photo width it was measured by (the image
+    /// view's, which may lag `photoWidth` for a moment when the image
+    /// changes): one value, so the two never come apart.
+    var zoomReport = ZoomReport(zoom: 0, width: 0)
+
+    struct ZoomReport: Equatable {
+        var zoom: Double
+        var width: CGFloat
+    }
     /// Zoomed in past fit, where swipes wait (the guided tour says so).
     var zoomedIn = false
     /// Bumped to toggle Fit ↔ 100% (Space).
@@ -71,7 +77,7 @@ final class ViewerModel {
     /// and the "100% is" mode it was measured in.
     private var lastZoom: Double?
     private var lastZoomPerPoint = false
-    /// The width 100% was measured by in that report (`photoWidth`).
+    /// The width 100% was measured by in that report.
     private var lastZoomWidth: CGFloat = 0
     /// The RAW's full width, upright, from its decode (`photoWidth` while
     /// it shows).
@@ -367,6 +373,7 @@ final class ViewerModel {
         // photo's would otherwise not count as a change, and a jump to 100%
         // would then look like the photo's first report, not a crossing.
         zoom = 0
+        zoomReport = ZoomReport(zoom: 0, width: 0)
         zoomedIn = false
         rawProblem = nil
         problem = nil
@@ -590,9 +597,9 @@ struct ViewerView: View {
             if now > 0 { model.screenChanged(pixels: now) }
             showOnTV()
         }
-        .onChange(of: model.zoom) { _, now in
-            model.zoomChanged(to: now, autoRAW: app.settings.switchToRAWAbove100,
-                              perPoint: app.settings.hundredPercentPerPoint, width: model.zoomWidth)
+        .onChange(of: model.zoomReport) { _, now in
+            model.zoomChanged(to: now.zoom, autoRAW: app.settings.switchToRAWAbove100,
+                              perPoint: app.settings.hundredPercentPerPoint, width: now.width)
         }
         .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
         .sheet(isPresented: $showingHelp) { KeyboardHelp().appTextSize() }
@@ -811,7 +818,7 @@ struct ViewerView: View {
                 ZoomableImage(image: image, photoWidth: model.photoWidth,
                               overlay: app.showAFOverlay ? model.current.metadata.flatMap(AFOverlay.init(metadata:)) : nil,
                               zoom: $model.zoom,
-                              zoomWidth: $model.zoomWidth,
+                              zoomReport: $model.zoomReport,
                               zoomedIn: $model.zoomedIn,
                               zoomToggles: model.zoomToggles,
                               perPoint: app.settings.hundredPercentPerPoint,
@@ -1077,8 +1084,8 @@ struct ZoomableImage: UIViewRepresentable {
     /// follows zoom and pan.
     var overlay: AFOverlay?
     @Binding var zoom: Double
-    /// The photo width `zoom` is measured by, set with each report.
-    @Binding var zoomWidth: CGFloat
+    /// `zoom` with the photo width it's measured by, set with each report.
+    @Binding var zoomReport: ViewerModel.ZoomReport
     /// Past fit (swipes wait).
     @Binding var zoomedIn: Bool
     /// Each bump toggles Fit ↔ 100% around the middle of the screen.
@@ -1349,9 +1356,9 @@ struct ZoomableImage: UIViewRepresentable {
 
         /// Zoom as a share of 100%.
         private func report(_ scroll: UIScrollView) {
-            // Its width first: the zoom's change is read with it.
-            if parent.zoomWidth != pixelsAcross { parent.zoomWidth = pixelsAcross }
-            parent.zoom = Double(scroll.zoomScale / hundredPercent(scroll))
+            let zoom = Double(scroll.zoomScale / hundredPercent(scroll))
+            parent.zoom = zoom
+            parent.zoomReport = ViewerModel.ZoomReport(zoom: zoom, width: pixelsAcross)
             let past = scroll.zoomScale > scroll.minimumZoomScale * 1.05
             if parent.zoomedIn != past { parent.zoomedIn = past }
         }

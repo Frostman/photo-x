@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import SwiftUI
+import UIKit
 import PhotoXFiles
 import PhotoXIndexing
 import PhotoXModel
@@ -221,5 +224,35 @@ struct RawViewerTests {
         #expect(model.variant == .raw, "the switch at 100% isn't blocked")
         try await settle(model)
         model.close()
+    }
+
+    /// The image view reports each zoom with the width it measured it by,
+    /// as one value: the RAW's width coming in gives a new pair, never a
+    /// new zoom read with the old width (or the other way round).
+    @Test func theImageViewReportsTheZoomWithItsWidth() throws {
+        final class Reports { var all: [ViewerModel.ZoomReport] = [] }
+        let reports = Reports()
+        let context = try #require(CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(context.makeImage())
+        func view(width: CGFloat) -> ZoomableImage {
+            ZoomableImage(image: image, photoWidth: width, overlay: nil, zoom: .constant(0),
+                          zoomReport: Binding(get: { reports.all.last ?? .init(zoom: 0, width: 0) },
+                                              set: { reports.all.append($0) }),
+                          zoomedIn: .constant(false), onNeedFullSize: {}, onSwipe: { _ in })
+        }
+        let coordinator = ZoomableImage.Coordinator(view(width: 4320))
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        coordinator.set(image, in: scroll)
+        let hif = try #require(reports.all.last)
+        #expect(hif.width == 4320 && hif.zoom > 0)
+
+        // The RAW comes in: twice as wide, so the same scale is half the zoom.
+        coordinator.parent = view(width: 8640)
+        coordinator.layout(scroll, resetZoom: false)
+        let raw = try #require(reports.all.last)
+        #expect(raw.width == 8640)
+        #expect(abs(raw.zoom - hif.zoom / 2) < 1e-9)
     }
 }
