@@ -46,6 +46,10 @@ public actor SidecarWriteQueue {
         case changedElsewhere(onDisk: SidecarFields, intended: SidecarFields)
         /// An interrupted write's temp file needs Apply or Discard first.
         case leftover(LeftoverTemp, intended: SidecarFields)
+        /// A write has run longer than `slowAfter` (the card or share isn't
+        /// answering). It keeps running and may still land; writes for other
+        /// photos wait behind it.
+        case slow(intended: SidecarFields)
     }
 
     public struct Event: Sendable, Equatable {
@@ -104,6 +108,8 @@ public actor SidecarWriteQueue {
         /// What an attempt that failed after its rename may have put on
         /// disk: finding exactly that is our own write, not a conflict.
         var mayHaveLanded: SidecarFields?
+        /// The write in flight has run longer than `slowAfter`.
+        var slow = false
     }
 
     private let fs: any SidecarFileSystem
@@ -111,6 +117,7 @@ public actor SidecarWriteQueue {
     private let journal: PendingScoresJournal?
     private let retryDelays: [Duration]
     private let now: @Sendable () -> Date
+    private let slowAfter: Duration
     private let clock = ContinuousClock()
     /// Where this queue's file I/O runs: its own thread, off Swift's pool,
     /// so reads stuck elsewhere (a dropped share) never hold up a write.
@@ -124,17 +131,22 @@ public actor SidecarWriteQueue {
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     /// The worker's sleep until the next retry; new work cuts it short.
     private var sleeper: Task<Void, Never>?
+    /// Counts the worker's runs of `process`, so a late watch of an earlier
+    /// run marks nothing.
+    private var run = 0
 
     public nonisolated let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
 
     public init(fs: any SidecarFileSystem, host: any SidecarQueueHost, journal: sending PendingScoresJournal? = nil,
                 retryDelays: [Duration] = [.milliseconds(200), .milliseconds(600), .seconds(2), .seconds(5)],
+                slowAfter: Duration = .seconds(10),
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.fs = fs
         self.host = host
         self.journal = journal
         self.retryDelays = retryDelays
+        self.slowAfter = slowAfter
         self.now = now
         (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     }
@@ -419,6 +431,14 @@ public actor SidecarWriteQueue {
 
     private func process(_ location: SidecarLocation) async {
         guard var state = photos[location] else { return }
+        // A write that runs too long is reported (`Status.slow`) until it
+        // returns; it is never timed out or abandoned: it may still land.
+        run += 1
+        let watch = Task { [slowAfter, run] in
+            try? await Task.sleep(for: slowAfter)
+            if !Task.isCancelled { self.markSlow(location, run: run) }
+        }
+        defer { watch.cancel() }
         state.inFlight = true
         let action = state.leftoverAction
         state.leftoverAction = nil
@@ -495,6 +515,7 @@ public actor SidecarWriteQueue {
                     }
                 }
                 state.inFlight = false
+                state.slow = false
                 state.blocked = .failed(failure)
                 photos[location] = state
                 emit(location)
@@ -502,6 +523,7 @@ public actor SidecarWriteQueue {
             }
             if state.pending.isEmpty {
                 state.inFlight = false
+                state.slow = false
                 photos[location] = state
                 emit(location)
                 forgetIfDone(location)
@@ -531,6 +553,7 @@ public actor SidecarWriteQueue {
         }
         state = photos[location]!
         state.inFlight = false
+        state.slow = false
         switch result {
         case .success(.written(let fields, _)), .success(.unchanged(let fields)):
             state.baseline = fields
@@ -575,6 +598,14 @@ public actor SidecarWriteQueue {
         forgetIfDone(location)
     }
 
+    /// The write of run `run` is still going after `slowAfter`.
+    private func markSlow(_ location: SidecarLocation, run: Int) {
+        guard run == self.run, var state = photos[location], state.inFlight, !state.slow else { return }
+        state.slow = true
+        photos[location] = state
+        emit(location)
+    }
+
     /// Pending changes left after `written` (a snapshot of `pending` when the
     /// write started) landed as `onDisk`: fields changed again meanwhile stay.
     static func remaining(_ pending: SidecarIntent, after written: SidecarIntent, onDisk: SidecarFields) -> SidecarIntent {
@@ -588,6 +619,7 @@ public actor SidecarWriteQueue {
 
     private static func status(of s: PhotoState) -> Status {
         let intended = s.pending.applied(to: s.baseline)
+        if s.inFlight, s.slow { return .slow(intended: intended) }
         switch s.blocked {
         case .failed(let e)?: return .failed(e, intended: intended)
         case .changedElsewhere(let onDisk)?: return .changedElsewhere(onDisk: onDisk, intended: intended)

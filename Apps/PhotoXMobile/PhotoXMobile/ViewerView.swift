@@ -1623,6 +1623,9 @@ struct UnsavedList: View {
             switch status {
             case .pending:
                 Label("\(name): saving…", systemImage: "arrow.triangle.2.circlepath")
+            case .slow:
+                Label("\(name): still saving, the card isn’t answering", systemImage: "hourglass")
+                Text("Keep the card in. Other scores wait until this one is saved.").font(.caption).foregroundStyle(.secondary)
             case .written:
                 EmptyView()
             case .failed(let error, let intended):

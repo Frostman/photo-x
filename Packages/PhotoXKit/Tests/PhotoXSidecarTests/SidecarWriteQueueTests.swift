@@ -68,6 +68,31 @@ struct SidecarWriteQueueTests {
         #expect(await q.unconfirmed.isEmpty)
     }
 
+    /// A write the card doesn't answer is reported as a problem once it has
+    /// run too long, and keeps running (it may still land): never timed
+    /// out or abandoned. Writes behind it wait.
+    @Test func aWriteThatHangsIsReportedUntilItReturns() async throws {
+        let fs = W.card()
+        fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
+        let gate = fs.hold(.rename)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [], slowAfter: .milliseconds(50))
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: Self.green4)
+        await gate.reached()
+        for _ in 0 ..< 200 where await q.statuses[W.location()] != .slow(intended: Self.five) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await q.statuses[W.location()] == .slow(intended: Self.five))
+        #expect(await q.statuses[W.location("DSC00002.xmp")] == .pending(intended: Self.five), "waiting behind it")
+        #expect(fs.counts.writeSteps.filter { $0.hasPrefix("create") }.count == 1, "the one write, still running")
+        gate.release()
+        await q.idle()
+        #expect(await q.statuses.isEmpty, "settled as written")
+        #expect(try W.fields(fs) == Self.five)
+        #expect(try W.fields(fs, "DSC00002.xmp") == Self.five)
+        #expect(fs.counts.writeSteps.filter { $0.hasPrefix("create") }.count == 2, "not written again")
+    }
+
     @Test func retryableFailuresAreRetried() async throws {
         let fs = W.card()
         fs.failNext(.rename, code: EIO)

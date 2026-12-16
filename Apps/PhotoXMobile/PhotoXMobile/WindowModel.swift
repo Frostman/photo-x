@@ -570,7 +570,10 @@ final class WindowModel {
             scores[photo.id] = shoot.scores[photo.id] ?? photo.score
             guard let status = shoot.statuses[photo.id] else { continue }
             unsaved.append(photo.photo.stem)
-            if case .pending = status { saving = true }
+            switch status {
+            case .pending, .slow: saving = true   // a slow write may still land
+            default: break
+            }
         }
         return (scores, unsaved, saving)
     }
