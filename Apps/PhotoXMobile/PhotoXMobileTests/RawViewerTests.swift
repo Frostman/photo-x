@@ -190,4 +190,35 @@ struct RawViewerTests {
         try await settle(model)
         model.close()
     }
+
+    /// The ARW can't be read; everything else reads as it is.
+    final class NoRAWFileSystem: FileSystem {
+        private let base = LocalFileSystem()
+        func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+        func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+        func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            if file.pathExtension.uppercased() == "ARW" { throw FileSystemError(.read, name: file.lastPathComponent, code: EIO) }
+            return try base.read(file, offset: offset, length: length)
+        }
+    }
+
+    /// "Show RAW" and back, then the RAW fails: no RAW error under the
+    /// HIF/JPG asked for, and the switch at 100% still works.
+    @Test(.enabled(if: hasSample, "needs the local sample/ shoot"))
+    func aRAWNoLongerAskedForFailingSaysNothing() async throws {
+        let photos = try await Indexer.index(Self.sample, using: LocalFileSystem()).photos
+        let i = try #require(photos.firstIndex { $0.photo.stem == "DSC04176" })
+        let model = ViewerModel(folder: Self.sample, photos: photos, startAt: photos[i].id, fs: NoRAWFileSystem(), screenPixels: 800,
+                                shown: { [i] })
+        model.toggleRAW()
+        model.toggleRAW()
+        try await settle(model)
+        #expect(model.image != nil && !model.showsRAW)
+        #expect(model.rawProblem == nil, "\(model.rawProblem ?? "")")
+        model.zoomChanged(to: 0.2, autoRAW: true)
+        model.zoomChanged(to: 1.0, autoRAW: true)
+        #expect(model.variant == .raw, "the switch at 100% isn't blocked")
+        try await settle(model)
+        model.close()
+    }
 }

@@ -474,13 +474,18 @@ final class ViewerModel {
         case .failure(let error):
             failures[key] = "Couldn’t show \(name): \(error)"
             if isCurrent, key.raw {
-                rawProblem = "The RAW couldn’t be shown: \(error)"
-                variant = .standard
-                plan()
-                return
+                // Said only while the RAW is asked for: one no longer wanted
+                // fails quietly (and doesn't block the switch at 100%).
+                if variant == .raw {
+                    rawProblem = "The RAW couldn’t be shown: \(error)"
+                    variant = .standard
+                    plan()
+                    return
+                }
+            } else {
+                if key.fullSize, isCurrent { fullSizeFailedAt = ProcessInfo.processInfo.systemUptime }
+                if isCurrent, image == nil { problem = failures[key] }
             }
-            if key.fullSize, isCurrent { fullSizeFailedAt = ProcessInfo.processInfo.systemUptime }
-            if isCurrent, image == nil { problem = failures[key] }
         }
         pump()
     }
