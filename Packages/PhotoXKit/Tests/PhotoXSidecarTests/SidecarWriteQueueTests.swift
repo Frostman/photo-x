@@ -170,6 +170,30 @@ struct SidecarWriteQueueTests {
         #expect(try W.fields(fs) == Self.five)
     }
 
+    /// A retry that hangs too is reported as running again: the writes
+    /// behind it wait, and the app says so.
+    @Test func aHungRetryIsReportedAsRunning() async throws {
+        let fs = W.card()
+        let first = fs.hold(.rename)
+        fs.failNext(.rename, code: EIO)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.milliseconds(100)], slowAfter: .milliseconds(50))
+        let log = StatusLog(q, W.location())
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        await first.reached()
+        let running = SidecarWriteQueue.Status.slow(intended: Self.five, running: true)
+        let waiting = SidecarWriteQueue.Status.slow(intended: Self.five, running: false)
+        for _ in 0 ..< 100 where log.statuses.last != running { try await Task.sleep(for: .milliseconds(10)) }
+        let second = fs.hold(.rename)
+        first.release()
+        await second.reached()
+        #expect(log.statuses.contains(waiting), "between the attempts")
+        for _ in 0 ..< 200 where log.statuses.last != running { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(log.statuses.last == running, "the app hears the second attempt hangs")
+        second.release()
+        await q.idle()
+        #expect(await q.statuses.isEmpty)
+    }
+
     /// After a slow write failed for good, Retry all starts afresh: pending,
     /// and slow again only if the new attempt hangs too.
     @Test func retryingASlowWriteThatFailedStartsAfresh() async throws {

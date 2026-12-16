@@ -127,6 +127,9 @@ public actor SidecarWriteQueue {
         /// A write ran longer than `slowAfter`; reported (`Status.slow`) until
         /// a write of this photo succeeds, it's blocked, or the user retries.
         var slow = false
+        /// The attempt in flight has run longer than `slowAfter` (reset as
+        /// each attempt starts): only then is the photo's write `running`.
+        var hanging = false
     }
 
     private let fs: any SidecarFileSystem
@@ -530,6 +533,7 @@ public actor SidecarWriteQueue {
         }
         defer { watch.cancel() }
         state.inFlight = true
+        state.hanging = false
         let action = state.leftoverAction
         state.leftoverAction = nil
         photos[location] = state
@@ -733,8 +737,9 @@ public actor SidecarWriteQueue {
 
     /// The write of run `run` is still going after `slowAfter`.
     private func markSlow(_ location: SidecarLocation, run: Int) {
-        guard run == self.run, var state = photos[location], state.inFlight, !state.slow else { return }
+        guard run == self.run, var state = photos[location], state.inFlight, !state.hanging else { return }
         state.slow = true
+        state.hanging = true
         photos[location] = state
         emit(location)
     }
@@ -752,7 +757,7 @@ public actor SidecarWriteQueue {
 
     private static func status(of s: PhotoState) -> Status {
         let intended = s.pending.applied(to: s.baseline)
-        if s.slow, s.blocked == nil { return .slow(intended: intended, running: s.inFlight) }
+        if s.slow, s.blocked == nil { return .slow(intended: intended, running: s.inFlight && s.hanging) }
         switch s.blocked {
         case .failed(let e)?: return .failed(e, intended: intended)
         case .changedElsewhere(let onDisk)?: return .changedElsewhere(onDisk: onDisk, intended: intended)
