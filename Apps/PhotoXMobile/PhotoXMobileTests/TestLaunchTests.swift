@@ -225,6 +225,26 @@ struct WindowModelTests {
         #expect(try PendingScoresJournal(url: journalURL).records.values.map(\.self) == [strays[1]])
     }
 
+    /// Labs' card test changes only a photo it can tell apart: a pin on a
+    /// photo whose size couldn't be read is refused.
+    @Test func aCardTestPinOnAnUnidentifiedPhotoIsRefused() async throws {
+        let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "WindowModelTests-\(UUID().uuidString)", sidecars: 2)
+        let journalURL = FileManager.default.temporaryDirectory.appending(path: "journal-\(UUID().uuidString).log")
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: journalURL)
+        }
+        let model = WindowModel(fileSystem: FailingLookups(failing: "DSC00002.ARW"), journalURL: journalURL)
+        await model.open(dir)
+        let photo = try #require(openShoot(model)?.photo("dsc00002"))
+        #expect(photo.unidentified)
+        let pin = WindowModel.CardTestPin(folder: dir, photo: WindowModel.check(photo))
+        #expect(await !model.score(.setRating(Rating(5)!), photo: "dsc00002", pin: pin))
+        await model.queue.idle()
+        let fields = try SidecarEditor.read(Data(contentsOf: dir.appending(path: "DSC00002.xmp")))
+        #expect(fields.rating == "2", "nothing written")
+    }
+
     @Test func indexesAFolderIntoAShoot() async throws {
         let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "WindowModelTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }

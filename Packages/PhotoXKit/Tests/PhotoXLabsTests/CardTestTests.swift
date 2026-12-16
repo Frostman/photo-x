@@ -29,6 +29,9 @@ struct CardTestTests {
         #expect(picks.allSatisfy { if case .fields = $0.sidecar { true } else { false } })
         #expect(picks.first?.photo.stem == "DSC00002" && picks.last?.photo.stem == "DSC00020")
         #expect(CardTest.candidates([Self.photo(1, .none), Self.photo(2, .unreadable("x"))]).isEmpty)
+        var unidentified = Self.photo(3, .fields(SidecarFields(rating: "2")))
+        unidentified.unidentified = true
+        #expect(CardTest.candidates([unidentified]).isEmpty, "a photo that can't be told apart is never tested")
     }
 
     @Test func ratingsCycleSoEachChangeDiffers() {
@@ -58,6 +61,8 @@ struct CardTestTests {
         // Same name, another photo (another card's numbering): not the test's.
         #expect(!record.holds(sidecarName: "DSC00001.xmp", photo: PhotoCheck(captureTime: nil, imageSize: 1)))
         #expect(!record.holds(sidecarName: "DSC00003.xmp", photo: Self.check))
+        // A photo under a tested name that can't be told apart may be the tested one.
+        #expect(record.holds(sidecarName: "DSC00001.xmp", photo: PhotoCheck(captureTime: nil, imageSize: PhotoCheck.unknownSize)))
     }
 
     @Test func storeSavesLoadsAndClears() throws {

@@ -18,9 +18,13 @@ public enum CardTest {
     public static let interval: Duration = .milliseconds(250)
 
     /// The photos a test may change: those with a sidecar the indexer could
-    /// read, spread through the shoot.
+    /// read, and that can be told apart from another photo with their name
+    /// (not `unidentified`), spread through the shoot.
     public static func candidates(_ photos: [IndexedPhoto]) -> [IndexedPhoto] {
-        Benchmark.spread(photos.filter { if case .fields = $0.sidecar { true } else { false } }, count: photoCount)
+        Benchmark.spread(photos.filter {
+            guard !$0.unidentified, case .fields = $0.sidecar else { return false }
+            return true
+        }, count: photoCount)
     }
 
     /// The rating set in round `round` (1★ to 5★ in turn), so each photo's
@@ -75,9 +79,10 @@ public struct CardTestRecord: Codable, Sendable, Equatable {
     }
 
     /// Whether the photo `sidecarName`, identified by `photo`, is one of the
-    /// test's photos.
+    /// test's photos, or may be (it can't be told apart: `PhotoCheck.sameAs`).
     public func holds(sidecarName: String, photo: PhotoCheck) -> Bool {
-        entries[sidecarName]?.photo == photo
+        guard let entry = entries[sidecarName] else { return false }
+        return entry.photo.sameAs(photo) != false
     }
 }
 

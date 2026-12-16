@@ -868,7 +868,7 @@ final class WindowModel {
         if let reason = scoringBlocked(id, forCardTest: pin != nil) { return refuse(reason) }
         if let pin {
             guard case .shoot(let open) = screen, open.folder == pin.folder,
-                  let photo = open.photo(id), Self.check(photo) == pin.photo,
+                  let photo = open.photo(id), pin.photo.isKnown, Self.check(photo) == pin.photo,
                   case .fields = photo.sidecar else {
                 return refuse("The tested shoot isn’t the open one any more.")
             }
