@@ -243,9 +243,10 @@ struct TVButton: View {
                     Toggle("Show photos on the TV", isOn: $tv.on)
                         .accessibilityIdentifier("tv.on")
                     if let size = tv.sizeText {
-                        Text("TV picture: \(size) pixels")
+                        Text("TV picture: \(size)")
                     }
-                    Text("To stop, open Control Center and tap Screen Mirroring, or unplug the cable.")
+                    // Menu rows cut text off after a few lines: keep it short.
+                    Text("To stop: Control Center → Screen Mirroring")
                 } label: { label }
                 .menuStyle(.button)
             } else {
