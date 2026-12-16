@@ -135,4 +135,33 @@ struct RawViewerTests {
         try await settle(model)
         model.close()
     }
+
+    /// The ARW reads as it is; anything else fails (a HIF/JPG that can't be read).
+    final class RAWOnlyFileSystem: FileSystem {
+        private let base = LocalFileSystem()
+        func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+        func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+        func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            guard file.pathExtension.uppercased() == "ARW" else { throw FileSystemError(.read, name: file.lastPathComponent, code: EIO) }
+            return try base.read(file, offset: offset, length: length)
+        }
+    }
+
+    /// "Show RAW" and back before anything showed: the RAW, decoded late,
+    /// isn't shown while the HIF/JPG is the one asked for.
+    @Test(.enabled(if: hasSample, "needs the local sample/ shoot"))
+    func aRAWNoLongerAskedForIsntShown() async throws {
+        let photos = try await Indexer.index(Self.sample, using: LocalFileSystem()).photos
+        let i = try #require(photos.firstIndex { $0.photo.stem == "DSC04176" })
+        // Only this photo is shown (a filter): no neighbours take the loads.
+        let model = ViewerModel(folder: Self.sample, photos: photos, startAt: photos[i].id, fs: RAWOnlyFileSystem(), screenPixels: 800,
+                                shown: { [i] })
+        #expect(model.image == nil && model.hasRAW)
+        model.toggleRAW()
+        model.toggleRAW()
+        #expect(model.variant == .standard)
+        try await settle(model)
+        #expect(!model.showsRAW, "a RAW shown while its HIF is the one asked for")
+        model.close()
+    }
 }

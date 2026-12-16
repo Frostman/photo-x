@@ -475,9 +475,11 @@ final class ViewerModel {
     }
 
     /// Whether `key`, just decoded for the current photo, should replace
-    /// what's on screen: anything beats nothing; then only the wanted
-    /// variant, and full size over screen size, never the other way.
+    /// what's on screen: never a RAW no longer asked for; the HIF/JPG beats
+    /// nothing; then only the wanted variant, and full size over screen
+    /// size, never the other way.
     private func accepts(_ key: Key) -> Bool {
+        if key.raw, variant != .raw { return false }
         guard let shown else { return true }
         guard key.raw == (variant == .raw) else { return false }
         return shown.raw != key.raw || key.fullSize || !shown.fullSize
