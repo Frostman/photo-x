@@ -179,6 +179,37 @@ struct ExportModelTests {
         }
     }
 
+    /// The alert asked for again shows once per ask, and not after the page
+    /// closed, the user left the app or chose Photos; another window's page
+    /// isn't asked.
+    @Test func theAlertIsAskedAgainOnlyOnAnOpenPageThatNeedsIt() async throws {
+        for change in ["none", "close", "left", "photos"] {
+            let f = try Folders()
+            try f.write("DSC00001.HIF", 100)
+            try f.write("notes.txt", 5, in: f.target)
+            let model = try await model(f)
+            let other = try await self.model(f)
+            model.choose(f.target)
+            try await until { model.check != nil }
+            model.askToConfirm()
+            model.scoresChanged(scores: [:], unsaved: ["DSC00001"], saving: false)   // a save failed
+            try await until { model.sidecars != nil }
+            model.start(.keep)
+            #expect(model.reconfirm == 1 && model.run == .idle, "\(change)")
+            switch change {
+            case "close": model.close()
+            case "left": model.leftApp()
+            case "photos": model.destination = .photos
+            default: break
+            }
+            #expect(model.takeReask() == (change == "none"), "\(change)")
+            #expect(!model.takeReask(), "\(change): once per ask (the page appearing again doesn't ask)")
+            #expect(!other.takeReask(), "another window's page")
+            model.close()
+            other.close()
+        }
+    }
+
     /// A closed page never starts: its folder's access and claim are given
     /// up (an alert shown late can't start a copy).
     @Test func aClosedPageNeverStarts() async throws {
