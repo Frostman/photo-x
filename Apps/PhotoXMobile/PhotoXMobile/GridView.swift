@@ -109,14 +109,11 @@ struct GridView: View {
                 }
                 .onChange(of: shoot.filter) { old, _ in
                     // The top row's first photo stays at the top if it's still
-                    // shown, else the nearest shown one after it. (The grid's
-                    // top can be any photo of its top row.) Right after coming
-                    // back from the viewer the grid has no top yet: then the
-                    // photo shown last.
-                    guard let top = topID ?? model.lastViewed else { return }
-                    let before = shoot.photos(matching: old)
-                    let rowStart = before.firstIndex { $0.id == top }.map { before[$0 - $0 % columns].id } ?? top
-                    guard let near = shoot.nearestShown(to: rowStart), let keep = model.gridTile(for: near) else { return }
+                    // shown, else the nearest shown one after it. Right after
+                    // coming back from the viewer the grid has no top yet:
+                    // then the photo shown last.
+                    guard let top = topID ?? model.lastViewed,
+                          let keep = model.gridTop(afterFilterChangeFrom: old, top: top, columns: columns) else { return }
                     // Through the grid's own position (exact after a big
                     // change in the list, where scrollTo lands on estimates).
                     topID = keep

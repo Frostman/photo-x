@@ -614,6 +614,24 @@ final class WindowModel {
         return shoot.index.photos[Shoot.pick(ArraySlice(frames), score: shoot.score(at:))].id
     }
 
+    /// The tile to keep at the grid's top when the filter changes from
+    /// `old`: the first of `top`'s row (`columns` across), if it's still
+    /// shown, else the nearest shown photo after it. (The grid's top can
+    /// be any photo of its top row.) Rows are counted in the tiles the grid
+    /// showed: with bursts collapsed, one per burst.
+    func gridTop(afterFilterChangeFrom old: PhotoFilter, top: String, columns: Int) -> String? {
+        guard case .shoot(let shoot) = screen, let topPosition = shoot.positions[top] else { return nil }
+        var then = shoot
+        then.filter = old
+        let before = burstsCollapsed ? then.collapsedPositions(expanded: expandedBursts) : then.shown
+        var rowStart = before.firstIndex(of: topPosition).map { before[$0 - $0 % columns] } ?? topPosition
+        // A collapsed burst's tile stands for all its frames: from its first.
+        if burstsCollapsed, let b = shoot.bursts.burst(at: rowStart), !expandedBursts.contains(b) {
+            rowStart = shoot.bursts.ranges[b].lowerBound
+        }
+        return shoot.nearestShown(to: shoot.index.photos[rowStart].id).flatMap(gridTile(for:))
+    }
+
     /// The open shoot's filter.
     var filter: PhotoFilter {
         get {

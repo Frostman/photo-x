@@ -103,6 +103,30 @@ struct FilterTests {
         #expect(WindowModel.Shoot.insertionPoint(of: 0, in: []) == 0)
     }
 
+    /// With bursts collapsed, the row a filter change keeps at the top is
+    /// counted in the tiles the grid showed (one per burst), not in every
+    /// photo. Bursts as in `TestLaunch.burstPlan`, scores by i % 6:
+    /// collapsed tiles 01 04 06 07 10 12 | 13 16 18 19 22 24 | …
+    @Test func aFilterChangeKeepsTheTopRowOfCollapsedBursts() async throws {
+        let dir = try TestLaunch.makeSyntheticFolder(count: 48, folderName: "FilterTests-\(UUID().uuidString)",
+                                                     mixedScores: true, bursts: true)
+        let journal = FileManager.default.temporaryDirectory.appending(path: "journal-\(UUID().uuidString).log")
+        defer { cleanUp(dir, journal) }
+        let model = WindowModel(journalURL: journal)
+        await model.open(dir)
+        model.burstsCollapsed = true
+        #expect(try shoot(model).collapsedPositions(expanded: []).prefix(8).map { $0 + 1 } == [1, 4, 6, 7, 10, 12, 13, 16])
+        // Four across, 13 in the second row: its row starts with 10's burst
+        // (10 and 11, 3★ and unrated). 3★ only: 10 stays.
+        model.filter = PhotoFilter(kinds: [.stars(3)])
+        #expect(model.gridTop(afterFilterChangeFrom: .none, top: "dsc00013", columns: 4) == "dsc00010")
+        // One across, 04's burst (02 rejected … 04 3★): rejected only hides
+        // its tile's frame but not 02, which now stands for the burst.
+        model.filter = PhotoFilter(kinds: [.rejected])
+        #expect(model.gridTop(afterFilterChangeFrom: .none, top: "dsc00004", columns: 1) == "dsc00002")
+        model.close()
+    }
+
     @Test func viewerStepsThroughShownPhotosOnly() async throws {
         let (model, dir, journal) = try await openShoot()
         defer { cleanUp(dir, journal) }
