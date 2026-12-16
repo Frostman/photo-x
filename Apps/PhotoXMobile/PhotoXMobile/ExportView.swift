@@ -12,6 +12,7 @@ struct ExportView: View {
     @Environment(WindowModel.self) private var app
     @Bindable var model: ExportModel
     @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.scenePhase) private var phase
     @State private var picking = false
     @State private var choosingAlbum = false
     @State private var confirming = false
@@ -63,6 +64,8 @@ struct ExportView: View {
             Text(confirmMessage)
         }
         .onChange(of: model.reconfirm) { reask() }
+        // A choice waiting when the user leaves never starts behind their back.
+        .onChange(of: phase) { if phase == .background { model.cancelWaiting() } }
         .onChange(of: picking) {
             // The page is locked while a choice waits; should the picker
             // open anyway, the choice is dropped.

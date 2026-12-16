@@ -190,6 +190,29 @@ final class ExportTests: XCTestCase {
         XCTAssertTrue(kind.isEnabled, "unlocked")
     }
 
+    /// Leaving the app drops a waiting choice: it never starts a copy long
+    /// after the user left.
+    @MainActor
+    func testLeavingTheAppDropsAWaitingChoice() throws {
+        let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "saving"])
+        _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
+        element(app, "export.start").tap()
+        let skip = app.alerts.buttons["Skip it"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
+        _ = try waitFor(app, "the choice waits") { $0.exportWaiting == true }
+        XCUIDevice.shared.press(.home)
+        // The iPhone Duo simulator (unfolded) keeps the app in front on Home.
+        guard app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended else {
+            throw XCTSkip("Home doesn't send the app to the background on this simulator")
+        }
+        Thread.sleep(forTimeInterval: 1)
+        app.activate()
+        let s = try waitFor(app, "dropped") { $0.exportWaiting == false }
+        XCTAssertEqual(s.exportState, "idle")
+        XCTAssertFalse(element(app, "export.waiting").exists)
+    }
+
     /// A score change that couldn't be saved lands while the confirm alert
     /// is up: its choice doesn't start, the alert comes back with the
     /// warning, and a choice there then exports.
