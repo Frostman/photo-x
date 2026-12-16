@@ -470,6 +470,8 @@ struct ViewerView: View {
     @Environment(\.displayScale) private var displayScale
     @State var model: ViewerModel
     @State private var showingSettings = false
+    /// The TV's own image being made from the full size (see `showOnTV`).
+    @State private var tvBase: Task<Void, Never>?
     @State private var showingHelp = false
     @State private var jumping = false
     /// "3 frames rejected" after G, for a moment (the number tells notes apart).
@@ -539,8 +541,10 @@ struct ViewerView: View {
         // A TV shows the photo too: decoded for its size, the photo before
         // kept on it until this one is ready.
         .onChange(of: tvKey, initial: true) { showOnTV() }
+        .onDisappear { tvBase?.cancel() }
         .onChange(of: app.tv.decodePixels, initial: true) { _, now in
             if now > 0 { model.screenChanged(pixels: now) }
+            showOnTV()
         }
         .onChange(of: model.zoom) { _, now in
             model.zoomChanged(to: now, autoRAW: app.settings.switchToRAWAbove100,
@@ -577,13 +581,42 @@ struct ViewerView: View {
     }
 
     private func showOnTV() {
-        // Screen size only: a full-size decode (zoomed in) would be held
-        // by the TV outside the viewer's bounded cache.
-        guard let image = model.image, let shown = model.shown, !shown.fullSize else { return }
+        guard let image = model.image, let shown = model.shown, shown.photoID == model.current.id else {
+            tvBase?.cancel()
+            app.tv.dropDetail()
+            return
+        }
+        let tv = app.tv
         let place = model.shownPlace
-        app.tv.show(image, photoID: shown.photoID, currentID: model.current.id,
-                    caption: TVModel.caption(name: model.current.id, position: place.position,
-                                             count: place.count, isShown: place.isShown))
+        let caption = TVModel.caption(name: model.current.id, position: place.position,
+                                      count: place.count, isShown: place.isShown)
+        // The full size (zoomed in) only while it's the image on the phone:
+        // the TV draws its sharp parts from the viewer's own copy, never
+        // keeping one past the viewer's bounded cache.
+        if shown.fullSize {
+            tv.showDetail(image, photoID: shown.photoID, currentID: model.current.id, raw: shown.raw)
+            // The TV's own image must be this one's kind (its RAW, cropped
+            // differently, lies over a HIF/JPG badly), and there may be none
+            // yet (the TV joined while zoomed in): one made from it, at the
+            // TV's size.
+            let pixels = tv.decodePixels
+            guard pixels > 0, tv.photoID != shown.photoID || tv.imageRAW != shown.raw else { return }
+            tvBase?.cancel()
+            let work = Task.detached(priority: .userInitiated) {
+                TVModel.render(image, unit: CGRect(x: 0, y: 0, width: 1, height: 1),
+                               pixels: CGSize(width: pixels, height: pixels))
+            }
+            tvBase = Task {
+                let made = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+                // Still this viewer's image (the viewer or the shoot may have closed).
+                guard !Task.isCancelled, let made, model.shown == shown, app.viewer === model else { return }
+                tv.show(made.0, photoID: shown.photoID, currentID: model.current.id, caption: caption, raw: shown.raw)
+            }
+            return
+        }
+        tvBase?.cancel()
+        tv.dropDetail()
+        tv.show(image, photoID: shown.photoID, currentID: model.current.id, caption: caption, raw: shown.raw)
     }
 
     private func setDetails(_ open: Bool) {
@@ -725,6 +758,9 @@ struct ViewerView: View {
                                   if up { setDetails(true) }
                                   else if app.detailsOpen { setDetails(false) }
                                   else { app.closeViewer(at: model.current.id) }
+                              },
+                              onViewport: { [tv = app.tv, id = model.current.id] rect, jumped in
+                                  tv.follow(rect, photoID: id, animated: jumped)
                               })
                     .ignoresSafeArea()
                     .id(model.current.id)
@@ -988,6 +1024,10 @@ struct ZoomableImage: UIViewRepresentable {
     var onSwipe: (Int) -> Void
     /// Up (true) or down at fit.
     var onSwipeVertical: (Bool) -> Void = { _ in }
+    /// The part of the photo on screen, in unit coordinates (nil: at fit),
+    /// and whether it jumped there (a double tap) rather than followed a
+    /// finger: for a TV showing the photo too.
+    var onViewport: (CGRect?, Bool) -> Void = { _, _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1031,6 +1071,16 @@ struct ZoomableImage: UIViewRepresentable {
     static func sameAspect(_ a: CGSize, _ b: CGSize) -> Bool {
         guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return false }
         return abs((a.width / a.height) / (b.width / b.height) - 1) < 0.01
+    }
+
+    /// The part of an image `size` big that `visible` (the scroll view's
+    /// bounds in the image's coordinates) shows, in unit coordinates.
+    static func unitRect(_ visible: CGRect, of size: CGSize) -> CGRect? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        let unit = CGRect(x: visible.minX / size.width, y: visible.minY / size.height,
+                          width: visible.width / size.width, height: visible.height / size.height)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        return unit.isNull || unit.isEmpty ? nil : unit
     }
 
     /// ⌘-scroll: scrolling up (content moving down, `dy` > 0) zooms in,
@@ -1152,6 +1202,7 @@ struct ZoomableImage: UIViewRepresentable {
             shown = image
             imageView.image = UIImage(cgImage: image)
             if relayout {
+                lastViewport = nil
                 // Laid out at the decoded size, back at fit. A later decode of
                 // the same shape (the full-size one) only swaps the pixels,
                 // keeping zoom and position; one of another shape (a cropped
@@ -1186,6 +1237,7 @@ struct ZoomableImage: UIViewRepresentable {
             }
             center(scroll)
             report(scroll)
+            reportViewport(scroll)
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -1194,7 +1246,29 @@ struct ZoomableImage: UIViewRepresentable {
             center(scroll)
             report(scroll)
             drawOverlay(scale: scroll.zoomScale)
+            reportViewport(scroll)
             if scroll.zoomScale > scroll.minimumZoomScale * 1.05 { parent.onNeedFullSize() }
+        }
+
+        func scrollViewDidScroll(_ scroll: UIScrollView) { reportViewport(scroll) }
+
+        /// The viewport last reported (`nil` inside: at fit).
+        private var lastViewport: CGRect??
+        /// A ⌘-scroll zoom is under way (it zooms without a finger down).
+        private var scrollZooming = false
+
+        /// What's on screen, for the TV: only when it changed. Near fit
+        /// counts as fit (as for swipes), so a bounce at fit stays still.
+        private func reportViewport(_ scroll: UIScrollView) {
+            guard shown != nil else { return }
+            let rect = scroll.zoomScale <= scroll.minimumZoomScale * 1.05 ? nil
+                : ZoomableImage.unitRect(scroll.convert(scroll.bounds, to: imageView), of: imageView.bounds.size)
+            guard lastViewport != .some(rect) else { return }
+            let following = scroll.isTracking || scroll.isZooming || scroll.isDecelerating || scrollZooming
+            // A first report (a new photo, or a new shape) is no jump either.
+            let first = lastViewport == nil
+            lastViewport = .some(rect)
+            parent.onViewport(rect, !following && !first)
         }
 
         private func center(_ scroll: UIScrollView) {
@@ -1245,6 +1319,7 @@ struct ZoomableImage: UIViewRepresentable {
             switch g.state {
             case .began:
                 scrollZoomApplied = 0
+                scrollZooming = true
                 scroll.panGestureRecognizer.isEnabled = false
             case .changed:
                 let dy = g.translation(in: scroll).y
@@ -1263,6 +1338,7 @@ struct ZoomableImage: UIViewRepresentable {
                 scroll.contentOffset = CGPoint(x: min(maxX, max(-inset.left, anchor.x * target - onScreen.x)),
                                                y: min(maxY, max(-inset.top, anchor.y * target - onScreen.y)))
             default:
+                scrollZooming = false
                 scroll.panGestureRecognizer.isEnabled = true
             }
         }

@@ -61,6 +61,10 @@ struct TestSnapshot: Codable, Equatable {
     var tvAvailable: Bool?
     var tvOn: Bool?
     var tvPresenting: Bool?
+    /// What the phone shows of its photo for the TV: x, y, width, height in
+    /// unit coordinates, to 3 places ([0, 0, 1, 1] at fit); its photo.
+    var tvViewport: [Double]?
+    var tvViewportPhoto: String?
     /// Labs: results kept, whether a benchmark runs, the newest run's counts.
     var labsRuns: Int
     var labsOpens: Int
@@ -158,6 +162,11 @@ struct TestSnapshot: Codable, Equatable {
         tvAvailable = model.tv.available
         tvOn = model.tv.on
         tvPresenting = model.tv.presenting
+        if let viewport = model.tv.viewport {
+            let r = viewport.rect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+            tvViewport = [r.minX, r.minY, r.width, r.height].map { (Double($0) * 1000).rounded() / 1000 }
+            tvViewportPhoto = viewport.photoID
+        }
         switch model.screen {
         case .start(let message):
             screen = "start"

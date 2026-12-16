@@ -12,6 +12,9 @@ final class TVTests: XCTestCase {
         var tvAvailable: Bool?
         var tvOn: Bool?
         var tvPresenting: Bool?
+        var tvViewport: [Double]?
+        var tvViewportPhoto: String?
+        var viewerZoomPercent: Int?
     }
 
     @MainActor
@@ -64,5 +67,34 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(s.tvOn, true, "photos go to a TV once one connects")
         XCTAssertEqual(s.tvPresenting, false)
         XCTAssertFalse(app.buttons["tv.button"].exists, "no TV button in the viewer without a TV")
+    }
+
+    /// Zooming and panning on the phone: the TV is told what part of the
+    /// photo shows (the TV picture itself is checked on a device).
+    @MainActor
+    func testTheTVFollowsZoomAndPan() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "demo"]
+        app.launch()
+        let tile = app.descendants(matching: .any)["grid.tile.DSC00101"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 30))
+        tile.tap()
+        let image = app.descendants(matching: .any)["viewer.image"]
+        XCTAssertTrue(image.waitForExistence(timeout: 10))
+        _ = try waitFor(app, "at fit") { $0.tvViewport == [0, 0, 1, 1] && $0.tvViewportPhoto == "dsc00101" }
+
+        image.doubleTap()
+        let zoomed = try waitFor(app, "zoomed in") {
+            ($0.viewerZoomPercent ?? 0) >= 99 && ($0.tvViewport?[2] ?? 1) < 0.9
+        }
+        let before = try XCTUnwrap(zoomed.tvViewport)
+        // Drag the photo right: the part shown moves left.
+        let from = image.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: image.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)))
+        let moved = try waitFor(app, "panned") { ($0.tvViewport?[0] ?? before[0]) < before[0] - 0.01 }
+        XCTAssertEqual(moved.tvViewport?[2] ?? 0, before[2], accuracy: 0.01, "same zoom")
+
+        image.doubleTap()
+        _ = try waitFor(app, "back at fit") { $0.tvViewport == [0, 0, 1, 1] }
     }
 }

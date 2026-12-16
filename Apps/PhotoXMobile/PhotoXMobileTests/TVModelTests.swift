@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import PhotoXMobile
 
@@ -60,5 +61,135 @@ struct TVModelTests {
         #expect(tv.photoID == "A" && tv.image != nil)
         tv.willShow("B")
         #expect(tv.photoID == nil && tv.image == nil && tv.caption.isEmpty)
+    }
+
+    /// The TV shows all of what the phone shows, as large as fits, never
+    /// below fit, stopping at the photo's edges.
+    @Test func theTVZoomsToWhatThePhoneShows() {
+        let tv = CGSize(width: 1920, height: 1080)
+        // At fit: a 3:2 photo fills the height, centred.
+        let fit = TVModel.placement(aspect: 1.5, region: nil, in: tv)
+        #expect(fit == CGRect(x: 0, y: 0, width: 1620, height: 1080).offsetBy(dx: 150, dy: 0))
+        // The whole photo as the region: the same.
+        #expect(TVModel.placement(aspect: 1.5, region: CGRect(x: 0, y: 0, width: 1, height: 1), in: tv) == fit)
+        // A quarter across and down, in the middle: 4× fit, centred on it.
+        let middle = TVModel.placement(aspect: 1.5, region: CGRect(x: 0.375, y: 0.375, width: 0.25, height: 0.25), in: tv)
+        #expect(middle.width == 6480 && middle.height == 4320)
+        #expect(middle.midX == 960 && middle.midY == 540)
+        #expect(TVModel.visible(middle, in: tv).contains(CGRect(x: 0.375, y: 0.375, width: 0.25, height: 0.25)))
+        // A portrait phone's tall region: its height decides; the TV shows more on the sides.
+        let tall = TVModel.placement(aspect: 1.5, region: CGRect(x: 0.4, y: 0.25, width: 0.1, height: 0.5), in: tv)
+        #expect(tall.height == 2160)
+        let seen = TVModel.visible(tall, in: tv)
+        #expect(abs(seen.height - 0.5) < 1e-9 && seen.width > 0.1)
+        // At the top left corner: the picture stops at the photo's edges.
+        let corner = TVModel.placement(aspect: 1.5, region: CGRect(x: 0, y: 0, width: 0.2, height: 0.2), in: tv)
+        #expect(corner.minX == 0 && corner.minY == 0)
+        let far = TVModel.placement(aspect: 1.5, region: CGRect(x: 0.8, y: 0.8, width: 0.2, height: 0.2), in: tv)
+        #expect(abs(far.maxX - 1920) < 1e-9 && abs(far.maxY - 1080) < 1e-9)
+    }
+
+    /// The phone's visible part, from the scroll view's bounds in the image.
+    @Test func thePhonesVisiblePart() {
+        let size = CGSize(width: 4000, height: 3000)
+        #expect(ZoomableImage.unitRect(CGRect(x: 1000, y: 750, width: 2000, height: 1500), of: size)
+                == CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        // Black around the photo isn't part of it.
+        #expect(ZoomableImage.unitRect(CGRect(x: -500, y: 0, width: 2500, height: 3000), of: size)
+                == CGRect(x: 0, y: 0, width: 0.5, height: 1))
+        #expect(ZoomableImage.unitRect(CGRect(x: 5000, y: 0, width: 100, height: 100), of: size) == nil)
+    }
+
+    /// The sharp part: the right pixels, no bigger than the TV needs.
+    @Test func theSharpPartIsCutFromTheFullSize() throws {
+        // 100×100, left half red, right half blue.
+        let context = CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 50, height: 100))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 50, y: 0, width: 50, height: 100))
+        let full = context.makeImage()!
+        let (part, rect) = try #require(TVModel.render(full, unit: CGRect(x: 0.6, y: 0.1, width: 0.2, height: 0.3),
+                                                       pixels: CGSize(width: 1000, height: 1000)))
+        #expect(part.width == 20 && part.height == 30, "never more pixels than the photo has")
+        #expect(abs(rect.minX - 0.6) < 1e-9 && abs(rect.width - 0.2) < 1e-9)
+        let (small, _) = try #require(TVModel.render(full, unit: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                                     pixels: CGSize(width: 10, height: 10)))
+        #expect(small.width == 10 && small.height == 10, "no more than the TV shows")
+        // The right half is blue: its middle pixel.
+        let data = try #require(part.dataProvider?.data as Data?)
+        let row = part.bytesPerRow, x = 10, y = 15
+        let blue = data[y * row + x * 4], red = data[y * row + x * 4 + 2]  // BGRA
+        #expect(blue > 200 && red < 50)
+        #expect(TVModel.render(full, unit: CGRect(x: 2, y: 2, width: 1, height: 1), pixels: CGSize(width: 10, height: 10)) == nil)
+
+        // Top and bottom the right way up: 100×100, top half green, bottom half white.
+        let tall = CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        tall.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        tall.fill(CGRect(x: 0, y: 0, width: 100, height: 50))  // (the context's origin is at the bottom)
+        tall.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        tall.fill(CGRect(x: 0, y: 50, width: 100, height: 50))
+        let (top, _) = try #require(TVModel.render(tall.makeImage()!, unit: CGRect(x: 0, y: 0, width: 1, height: 0.4),
+                                                   pixels: CGSize(width: 100, height: 100)))
+        let topData = try #require(top.dataProvider?.data as Data?)
+        let middle = 20 * top.bytesPerRow + 50 * 4
+        #expect(topData[middle] < 50 && topData[middle + 1] > 200 && topData[middle + 2] < 50, "the top part is green")
+    }
+
+    /// A portrait photo on a landscape TV: fitted to the height, then zoomed the same way.
+    @Test func aPortraitPhoto() {
+        let tv = CGSize(width: 1920, height: 1080)
+        let fit = TVModel.placement(aspect: 2.0 / 3, region: nil, in: tv)
+        #expect(fit.height == 1080 && fit.width == 720 && fit.minX == 600)
+        let zoomed = TVModel.placement(aspect: 2.0 / 3, region: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.25), in: tv)
+        #expect(zoomed.height == 4320, "the region's height fills the TV")
+        #expect(abs(TVModel.visible(zoomed, in: tv).midY - 0.375) < 1e-9)
+    }
+
+    /// The full size goes over the TV's image only when it's the same kind
+    /// and shape: a RAW, cropped differently, never over the HIF/JPG.
+    @Test func theFullSizeMatchesTheTVsImage() {
+        func sized(_ w: Int, _ h: Int) -> CGImage {
+            CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+        }
+        let tv = TVModel()
+        tv.show(sized(30, 20), photoID: "A", currentID: "A", caption: "A")
+        tv.showDetail(sized(300, 200), photoID: "A", currentID: "A", raw: true)
+        #expect(tv.matchingDetail == nil, "a RAW over the HIF")
+        tv.showDetail(sized(300, 200), photoID: "A", currentID: "A")
+        #expect(tv.matchingDetail != nil)
+        tv.showDetail(sized(300, 190), photoID: "A", currentID: "A")
+        #expect(tv.matchingDetail == nil, "another shape")
+        tv.show(sized(30, 19), photoID: "A", currentID: "A", caption: "A")
+        #expect(tv.matchingDetail != nil)
+        tv.show(sized(30, 19), photoID: "B", currentID: "B", caption: "B")
+        #expect(tv.matchingDetail == nil, "another photo")
+    }
+
+    /// The full-size image only while the phone shows it, and the
+    /// phone's zoom only for its own photo.
+    @Test func theFullSizeIsLetGo() {
+        let tv = TVModel()
+        tv.show(image(), photoID: "A", currentID: "A", caption: "A")
+        tv.showDetail(image(), photoID: "A", currentID: "B")
+        #expect(tv.detail == nil, "not the photo on the phone")
+        tv.showDetail(image(), photoID: "A", currentID: "A")
+        #expect(tv.detail != nil && tv.detailPhotoID == "A")
+        tv.dropDetail()
+        #expect(tv.detail == nil && tv.detailPhotoID == nil)
+        for drop in [{ tv.viewerClosed() }, { tv.willShow("A") }, { tv.clear() }] {
+            tv.show(image(), photoID: "A", currentID: "A", caption: "A")
+            tv.showDetail(image(), photoID: "A", currentID: "A")
+            tv.follow(CGRect(x: 0, y: 0, width: 0.5, height: 0.5), photoID: "A", animated: false)
+            drop()
+            #expect(tv.detail == nil && tv.viewport == nil)
+        }
+        tv.follow(nil, photoID: "A", animated: true)
+        #expect(tv.viewport == TVModel.Viewport(photoID: "A", rect: nil, animated: true))
     }
 }

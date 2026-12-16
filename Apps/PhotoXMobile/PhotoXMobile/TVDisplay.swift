@@ -25,30 +25,91 @@ final class TVModel {
     /// The photo on the TV: kept until the next one is decoded.
     private(set) var image: CGImage?
     private(set) var photoID: String?
+    /// `image` is the photo's RAW (else its HIF/JPG).
+    private(set) var imageRAW = false
     /// "DSC01234 · 12 of 340".
     private(set) var caption = ""
     /// Bumped with each new photo: the caption shows again, then fades.
     private(set) var captionToken = 0
     /// The phone grid's top photo: the TV grid keeps it in view.
     var gridTop: String?
+    /// What the phone shows of its photo: the TV zooms and pans along.
+    private(set) var viewport: Viewport?
+    /// The viewer's full-size image of its photo, while the phone shows it
+    /// (zoomed in): the TV draws the part it shows from it, sharp. Only
+    /// ever the image on the phone's screen, never a copy of its own, and
+    /// dropped as soon as the phone shows another image (`dropDetail`).
+    private(set) var detail: CGImage?
+    private(set) var detailPhotoID: String?
+    private(set) var detailRAW = false
+
+    /// The full-size image, if it fits over `image`: the same photo, the
+    /// same kind (a RAW and its HIF/JPG may be cropped differently) and shape.
+    var matchingDetail: CGImage? {
+        guard let detail, let image, detailPhotoID == photoID, detailRAW == imageRAW,
+              ZoomableImage.sameAspect(CGSize(width: detail.width, height: detail.height),
+                                       CGSize(width: image.width, height: image.height)) else { return nil }
+        return detail
+    }
+
+    /// The part of photo `photoID` the phone shows, in unit coordinates of
+    /// the photo (0…1, top left first); nil `rect`: all of it, at fit.
+    /// `animated`: a jump (a double tap to 100%), which the TV eases into;
+    /// a pinch or a pan it follows as it comes.
+    struct Viewport: Equatable {
+        var photoID: String
+        var rect: CGRect?
+        var animated = false
+    }
 
     /// A decoded image of the viewer's photo `id`. Only the photo on the
     /// phone counts: an image still on its way for the photo before isn't
     /// shown.
-    func show(_ image: CGImage, photoID id: String, currentID: String, caption: String) {
+    func show(_ image: CGImage, photoID id: String, currentID: String, caption: String, raw: Bool = false) {
         guard id == currentID else { return }
         if id != photoID || caption != self.caption { captionToken += 1 }
         self.image = image
+        imageRAW = raw
         photoID = id
         self.caption = caption
     }
 
+    /// The phone shows `image`, the full size of its photo `id`.
+    func showDetail(_ image: CGImage, photoID id: String, currentID: String, raw: Bool = false) {
+        guard id == currentID else { return }
+        detail = image
+        detailPhotoID = id
+        detailRAW = raw
+    }
+
+    /// The phone no longer shows the full-size image (another photo, its
+    /// RAW, the viewer closed): the TV lets go of it too.
+    func dropDetail() {
+        detail = nil
+        detailPhotoID = nil
+    }
+
+    /// The phone zoomed or panned (`rect` nil: at fit).
+    func follow(_ rect: CGRect?, photoID id: String, animated: Bool) {
+        let now = Viewport(photoID: id, rect: rect, animated: animated)
+        if now != viewport { viewport = now }
+    }
+
     /// The viewer opens at `id`: another photo's image isn't shown meanwhile.
     func willShow(_ id: String) {
+        viewport = nil
+        dropDetail()
         guard id != photoID else { return }
         image = nil
         photoID = nil
         caption = ""
+    }
+
+    /// The viewer closed: back to the grid, holding none of its images
+    /// but the screen-size one.
+    func viewerClosed() {
+        viewport = nil
+        dropDetail()
     }
 
     /// The shoot closed or another opened: nothing of it stays on the TV.
@@ -57,6 +118,7 @@ final class TVModel {
         photoID = nil
         caption = ""
         gridTop = nil
+        viewerClosed()
     }
 
     /// The system's word on whether a TV is there.
@@ -97,6 +159,64 @@ final class TVModel {
     nonisolated static func gridColumns(width: CGFloat) -> Int {
         min(max(Int(width / 240), 4), 10)
     }
+
+    /// Where the whole photo goes on a TV `screen` points big, so the TV
+    /// shows all of `region` (unit coordinates; nil: the whole photo) as
+    /// large as fits, centred on it. Never smaller than fit; at an edge of
+    /// the photo the picture stops there rather than show black, as the
+    /// phone does.
+    nonisolated static func placement(aspect: CGFloat, region: CGRect?, in screen: CGSize) -> CGRect {
+        guard aspect > 0, screen.width > 0, screen.height > 0 else { return .zero }
+        let fit = aspect > screen.width / screen.height
+            ? CGSize(width: screen.width, height: screen.width / aspect)
+            : CGSize(width: screen.height * aspect, height: screen.height)
+        var zoom: CGFloat = 1
+        if let region, region.width > 0, region.height > 0 {
+            zoom = max(1, min(screen.width / (region.width * fit.width), screen.height / (region.height * fit.height)))
+        }
+        let size = CGSize(width: fit.width * zoom, height: fit.height * zoom)
+        let middle = region.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: 0.5, y: 0.5)
+        func start(_ length: CGFloat, _ span: CGFloat, _ mid: CGFloat) -> CGFloat {
+            length <= span ? (span - length) / 2 : min(0, max(span - length, span / 2 - mid * length))
+        }
+        return CGRect(x: start(size.width, screen.width, middle.x), y: start(size.height, screen.height, middle.y),
+                      width: size.width, height: size.height)
+    }
+
+    /// The part of the photo a TV `screen` big shows with the photo at
+    /// `frame` (from `placement`), in unit coordinates.
+    nonisolated static func visible(_ frame: CGRect, in screen: CGSize) -> CGRect {
+        guard frame.width > 0, frame.height > 0 else { return .null }
+        return CGRect(x: -frame.minX / frame.width, y: -frame.minY / frame.height,
+                      width: screen.width / frame.width, height: screen.height / frame.height)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
+    /// The part `unit` of `image`, at most `pixels` big: what the TV lays
+    /// over its screen-size image once zoomed in past it. Returns the image
+    /// and the unit rect it covers (whole pixels of `image`).
+    nonisolated static func render(_ image: CGImage, unit: CGRect, pixels: CGSize) -> (CGImage, CGRect)? {
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let crop = CGRect(x: unit.minX * width, y: unit.minY * height, width: unit.width * width, height: unit.height * height)
+            .integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard !crop.isNull, crop.width >= 1, crop.height >= 1, pixels.width >= 1, pixels.height >= 1,
+              let part = image.cropping(to: crop) else { return nil }
+        let scale = min(1, pixels.width / crop.width, pixels.height / crop.height)
+        let w = max(1, Int((crop.width * scale).rounded())), h = max(1, Int((crop.height * scale).rounded()))
+        // Opaque: photos have no transparency.
+        let info = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let space = image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
+        let context = space.flatMap {
+            CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: $0, bitmapInfo: info)
+        } ?? CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info)
+        // Not wanted any more (the photo moved on): don't start the draw.
+        guard let context, !Task.isCancelled else { return nil }
+        context.interpolationQuality = .high
+        context.draw(part, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let out = context.makeImage() else { return nil }
+        return (out, CGRect(x: crop.minX / width, y: crop.minY / height, width: crop.width / width, height: crop.height / height))
+    }
 }
 
 /// What the window shows, for the TV: read while the TV draws, so it
@@ -132,11 +252,8 @@ struct TVView: View {
             if let now, !now.photoOpen {
                 TVGrid(tv: tv, content: now)
             } else if let image = tv.image {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // A new photo starts afresh: no easing out of the last one's zoom.
+                TVPhoto(tv: tv, image: image).id(tv.photoID)
                 if !tv.caption.isEmpty {
                     Text(tv.caption)
                         .font(.system(size: max(20, height * 0.028)).monospacedDigit())
@@ -158,6 +275,94 @@ struct TVView: View {
                 if !Task.isCancelled { captionShown = false }
             }
         }
+    }
+}
+
+/// The photo on the TV, zoomed and panned with the phone's. Its
+/// screen-size image follows at once; zoomed in past what that image holds,
+/// the part on the TV is drawn again from the phone's full-size image a
+/// moment after the phone stops moving, and laid over it.
+private struct TVPhoto: View {
+    let tv: TVModel
+    let image: CGImage
+    @Environment(\.displayScale) private var displayScale
+    @State private var sharp: Sharp?
+
+    /// A sharp part of the photo, from the full-size image `source` (not
+    /// held: only the viewer holds the full size).
+    private struct Sharp {
+        var image: CGImage
+        var rect: CGRect
+        var source: ObjectIdentifier
+    }
+
+    /// The sharp part wanted now.
+    private struct Want: Equatable {
+        var source: ObjectIdentifier
+        var rect: CGRect
+        var pixels: CGSize
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let screen = geo.size
+            let viewport = tv.viewport.flatMap { $0.photoID == tv.photoID ? $0 : nil }
+            let frame = TVModel.placement(aspect: CGFloat(image.width) / CGFloat(max(image.height, 1)),
+                                          region: viewport?.rect, in: screen)
+            let detail = tv.matchingDetail
+            // A jump (a double tap) eases for 0.3 s: the sharp part waits for it.
+            let settle = viewport?.animated == true ? 350 : 150
+            ZStack(alignment: .topLeading) {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX, y: frame.minY)
+                if let sharp, let detail, sharp.source == ObjectIdentifier(detail) {
+                    Image(decorative: sharp.image, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: sharp.rect.width * frame.width, height: sharp.rect.height * frame.height)
+                        .offset(x: frame.minX + sharp.rect.minX * frame.width, y: frame.minY + sharp.rect.minY * frame.height)
+                }
+            }
+            .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+            .clipped()
+            .animation(viewport?.animated == true ? .easeInOut(duration: 0.3) : nil, value: frame)
+            // Another full size (or none): its sharp part goes at once.
+            .onChange(of: detail.map(ObjectIdentifier.init)) { _, now in
+                if sharp?.source != now { sharp = nil }
+            }
+            .task(id: want(detail: detail, frame: frame, screen: screen)) {
+                // Once the phone holds still (and a jump has eased).
+                try? await Task.sleep(for: .milliseconds(settle))
+                guard !Task.isCancelled else { return }
+                guard let want = want(detail: detail, frame: frame, screen: screen), let detail else {
+                    sharp = nil
+                    return
+                }
+                let work = Task.detached(priority: .userInitiated) {
+                    TVModel.render(detail, unit: want.rect, pixels: want.pixels)
+                }
+                let made = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+                guard !Task.isCancelled, let made else { return }
+                sharp = Sharp(image: made.0, rect: made.1, source: ObjectIdentifier(detail))
+            }
+        }
+    }
+
+    /// A sharp part is wanted when the screen-size image has fewer pixels
+    /// across the TV than the TV has, and the phone's full-size image is there.
+    private func want(detail: CGImage?, frame: CGRect, screen: CGSize) -> Want? {
+        guard let detail, frame.width > 0,
+              CGFloat(image.width) < frame.width * displayScale * 0.9 else { return nil }
+        let rect = TVModel.visible(frame, in: screen)
+        guard !rect.isNull, rect.width > 0, rect.height > 0 else { return nil }
+        func round(_ v: CGFloat) -> CGFloat { (v * 10_000).rounded() / 10_000 }
+        return Want(source: ObjectIdentifier(detail),
+                    rect: CGRect(x: round(rect.minX), y: round(rect.minY), width: round(rect.width), height: round(rect.height)),
+                    pixels: CGSize(width: (rect.width * frame.width * displayScale).rounded(),
+                                   height: (rect.height * frame.height * displayScale).rounded()))
     }
 }
 

@@ -625,6 +625,7 @@ final class WindowModel {
         lastViewed = id
         viewer?.close()
         viewer = nil
+        tv.viewerClosed()
     }
 
     /// Cancel during indexing: stops it, drops what was read, releases the
