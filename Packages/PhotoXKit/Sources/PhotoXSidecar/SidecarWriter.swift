@@ -82,7 +82,7 @@ public enum SidecarWriteError: Error, Sendable, Equatable, CustomStringConvertib
         case .wrongVolume: "the folder is gone or on a different card"
         case .io(let e): "\(e)"
         case .readBackMismatch: "written, but it read back differently"
-        case .notTheSamePhoto: "not written: the photo under this name isn’t the one the folder showed (or couldn’t be checked)"
+        case .notTheSamePhoto: "not written: this photo’s file changed since the folder was opened, or couldn’t be read"
         case .notConfirmed(let e): "written, but not confirmed on disk (\(e))"
         }
     }

@@ -67,6 +67,8 @@ struct SidecarWriterTests {
                                         at: Self.location(), using: fs, now: Self.now, mainFile: other)
             }
             #expect(fs.counts.writeSteps == ["stat \(other.name)"], "only looked")
+            #expect(SidecarWriteError.notTheSamePhoto.description
+                     == "not written: this photo’s file changed since the folder was opened, or couldn’t be read")
             #expect(fs.contents(Self.folder.appending(path: "DSC00001.xmp").path) == Self.oldSidecar)
         }
         let fs = Self.card()

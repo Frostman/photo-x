@@ -1667,7 +1667,7 @@ struct UnsavedList: View {
                 Text(error.description).font(.caption).foregroundStyle(.secondary)
                 if error == .notTheSamePhoto {
                     // Retry all leaves it: only a reopen checks the photo again.
-                    Text("Retry all can’t save it. Open this folder again: if it’s still the same photo, PhotoX saves it; if not, the change is listed for you to discard.")
+                    Text("Open the folder again to save the change (Retry all can’t). If another photo now has this name, the change is listed for you to discard.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button("Discard my change", role: .destructive) { app.resolve(id, .discardChange) }
