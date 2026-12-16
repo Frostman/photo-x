@@ -135,6 +135,34 @@ struct RejectRestTests {
         #expect(model.lastError == "1 frame wasn’t rejected. \(WindowModel.earlierChangeBlocks)")
     }
 
+    /// Frames skipped for different reasons: G names each reason once, and
+    /// keeps a refusal from a frame it did try (here: the change couldn't
+    /// be saved on the device).
+    @Test func skippedFramesNameEachReasonAndKeepARefusal() async throws {
+        let id = UUID().uuidString
+        let dir = try TestLaunch.makeSyntheticFolder(count: 12, folderName: "RejectRest-\(id)", bursts: true)
+        let journal = FileManager.default.temporaryDirectory.appending(path: "journal-\(id).log")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: journal.path)
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: journal)
+        }
+        let volume = try #require(try LocalFileSystem().volumeIdentity(of: dir))
+        try PendingScoresJournal(url: journal).record(.label(.red), at: SidecarLocation(folder: dir, volume: volume, sidecarName: "DSC00004.xmp"),
+                                                      photo: PhotoCheck(captureTime: nil, imageSize: 1), baseline: .empty)
+        try Data("not xmp".utf8).write(to: dir.appending(path: "DSC00005.xmp"))
+        let model = WindowModel(journalURL: journal, labsURL: nil, cardTestURL: nil,
+                                defaults: UserDefaults(suiteName: "RejectRest-\(id)")!)
+        await model.open(dir)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: journal.path)
+        #expect(await model.rejectRest(of: "dsc00002") == 0)
+        let message = try #require(model.lastError)
+        #expect(message.hasPrefix("2 frames weren’t rejected."))
+        #expect(message.contains(WindowModel.earlierChangeBlocks))
+        #expect(message.contains("This photo’s sidecar can’t be read"))
+        #expect(message.contains("Couldn’t save the change on this device"), "the tried frame's refusal is kept")
+    }
+
     // Burst A is DSC00002–05 (positions 1–4).
     @Test func starsProtectAFrameALabelDoesnt() async throws {
         let (model, dir, journal) = try await open()

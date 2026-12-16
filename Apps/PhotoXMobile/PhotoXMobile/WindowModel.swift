@@ -934,9 +934,15 @@ final class WindowModel {
         defer { rejectingRest = false }
         let folder = shoot.folder, mine = generation
         let skipped = eligibleRest(of: id).compactMap { scoringBlocked($0) }
+        let errorBefore = lastError
         defer {
-            if let reason = skipped.first {
-                lastError = (skipped.count == 1 ? "1 frame wasn’t rejected. " : "\(skipped.count) frames weren’t rejected. ") + reason
+            if !skipped.isEmpty {
+                // Each reason once; a refusal from a frame it did try is kept.
+                var reasons: [String] = []
+                for r in skipped where !reasons.contains(r) { reasons.append(r) }
+                if let refused = lastError, refused != errorBefore, !reasons.contains(refused) { reasons.append(refused) }
+                lastError = (skipped.count == 1 ? "1 frame wasn’t rejected. " : "\(skipped.count) frames weren’t rejected. ")
+                    + reasons.joined(separator: "\n\n")
             }
         }
         var done = 0
