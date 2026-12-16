@@ -243,6 +243,29 @@ struct PhotosExportTests {
         #expect(record2.state(unclear.key) == .maybe && PhotosRecord(url: url).state(unclear.key) == .maybe)
     }
 
+    /// The page asks for every photo several times a render: a photo
+    /// without a capture time is looked up by its file, not by reading
+    /// the whole record.
+    @Test func lookingUpAPhotoWithoutATimeIsQuick() throws {
+        let s = try Scratch()
+        let url = s.root.appending(path: "r")
+        let lines = (0 ..< 20_000).map { "dsc\($0).hif|100|2026-12-05T09:14:02\tid-\($0)\n" }.joined()
+        try Data(lines.utf8).write(to: url)
+        let record = PhotosRecord(url: url)
+        let clock = ContinuousClock()
+        var sent = 0
+        let took = clock.measure {
+            for i in 0 ..< 20_000 where record.state("dsc\(i).hif|100|-") == .sent { sent += 1 }
+        }
+        #expect(sent == 20_000)
+        #expect(took < .milliseconds(500), "\(took)")
+        // Taken back: no longer found by its file either.
+        try record.sending("new.hif|5|2026-12-05T09:14:02")
+        #expect(record.state("new.hif|5|-") == .maybe)
+        try record.refused("new.hif|5|2026-12-05T09:14:02")
+        #expect(record.state("new.hif|5|-") == nil)
+    }
+
     /// A refusal is written as `-<TAB>key`: a build from before refusals
     /// reads that as a "sent" photo named "-", which nothing matches, and
     /// keeps the photo "maybe" (never "sent", which would hide it).

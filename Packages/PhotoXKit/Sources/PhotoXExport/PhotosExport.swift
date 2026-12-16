@@ -83,6 +83,8 @@ public final class PhotosRecord: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
     private var entries: [String: State] = [:]
+    /// Keys by their file (`name|size|`), for photos looked up without a time.
+    private var byFile: [String: Set<String>] = [:]
     /// Why the record couldn't be read: then export to Photos is off (it
     /// could add photos twice).
     public let problem: String?
@@ -107,11 +109,11 @@ public final class PhotosRecord: @unchecked Sendable {
             let key = String(parts[0])
             if key == "-" {
                 let refused = String(parts[1])
-                if entries[refused] == .maybe { entries[refused] = nil }
+                if entries[refused] == .maybe { set(refused, nil) }
             } else if parts[1] == "~" {
-                if entries[key] == nil { entries[key] = .maybe }
+                if entries[key] == nil { set(key, .maybe) }
             } else {
-                entries[key] = .sent
+                set(key, .sent)
             }
         }
     }
@@ -124,7 +126,7 @@ public final class PhotosRecord: @unchecked Sendable {
             guard let bar = key.lastIndex(of: "|") else { return entries[key] }
             let file = String(key[...bar])
             let found: [State?] = key[key.index(after: bar)...] == "-"
-                ? entries.filter { $0.key.hasPrefix(file) }.map(\.value)
+                ? (byFile[file] ?? []).map { entries[$0] }
                 : [entries[key], entries[file + "-"]]
             if found.contains(.sent) { return .sent }
             return found.contains(.maybe) ? .maybe : nil
@@ -139,11 +141,11 @@ public final class PhotosRecord: @unchecked Sendable {
     public func sending(_ key: String) throws -> Bool {
         try lock.withLock {
             let new = entries[key] == nil
-            if new { entries[key] = .maybe }
+            if new { set(key, .maybe) }
             do {
                 try append(key, "~")
             } catch {
-                if new { entries[key] = nil }
+                if new { set(key, nil) }
                 throw error
             }
             return new
@@ -156,7 +158,7 @@ public final class PhotosRecord: @unchecked Sendable {
         try lock.withLock {
             guard entries[key] == .maybe else { return }
             try append("-", key)
-            entries[key] = nil
+            set(key, nil)
         }
     }
 
@@ -164,8 +166,21 @@ public final class PhotosRecord: @unchecked Sendable {
     /// it down fails (the caller says so).
     public func add(_ key: String, identifier: String) throws {
         try lock.withLock {
-            entries[key] = .sent
+            set(key, .sent)
             try append(key, identifier)
+        }
+    }
+
+    /// Sets a key's state, keeping `byFile` in step (under the lock, or in init).
+    private func set(_ key: String, _ state: State?) {
+        entries[key] = state
+        guard let bar = key.lastIndex(of: "|") else { return }
+        let file = String(key[...bar])
+        if state != nil {
+            byFile[file, default: []].insert(key)
+        } else {
+            byFile[file]?.remove(key)
+            if byFile[file]?.isEmpty == true { byFile[file] = nil }
         }
     }
 
