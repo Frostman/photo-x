@@ -190,8 +190,9 @@ final class LayoutTests: XCTestCase {
         let pose = duoPose
         // The window's size once it has settled (right after launch it can
         // briefly report a part-size frame).
+        // (Closed: the outer screen's 466 × 678 pt, not a part-size frame.)
         let fits = { (f: CGRect) in
-            pose == "closed" ? max(f.width, f.height) < 700 : min(f.width, f.height) > 600
+            pose == "closed" ? max(f.width, f.height) < 700 && min(f.width, f.height) > 400 : min(f.width, f.height) > 600
         }
         var f = app.windows.firstMatch.frame
         for _ in 0 ..< 25 where !fits(f) {
@@ -200,6 +201,7 @@ final class LayoutTests: XCTestCase {
         }
         if pose == "closed" {
             XCTAssertLessThan(max(f.width, f.height), 700, "the Duo is open (window \(f)); this run is for it closed")
+            XCTAssertGreaterThan(min(f.width, f.height), 400, "the window never settled (\(f))")
         } else {
             XCTAssertGreaterThan(min(f.width, f.height), 600, "the Duo is folded (window \(f)); this run is for it \(pose)")
         }
