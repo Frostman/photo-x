@@ -217,11 +217,13 @@ duo_shows() { # udid, pattern for the active screen
 }
 
 # Turns the unfolded Duo to portrait; XCUIDevice can't turn its inner
-# screen from inside a test.
+# screen from inside a test. Non-zero when it doesn't get there.
 duo_portrait() { # udid
   axe rotate left --udid "$1" >/dev/null 2>&1 || true
-  duo_shows "$1" "inner.*portrait" \
-    || die "couldn't turn the ${PREFIX} ${DUO} to portrait: $(duo_displays "$1")"
+  if ! duo_shows "$1" "inner.*portrait"; then
+    log "couldn't turn the ${PREFIX} ${DUO} to portrait: $(duo_displays "$1")"
+    return 1
+  fi
   log "${PREFIX} ${DUO}: turned, $(duo_screen "$1")"
 }
 
@@ -243,7 +245,8 @@ duo_half_open() { # udid
 duo_tabletop() { # udid
   local out
   out=$(axe hinge set tabletop --timeout 15 --udid "$1" 2>&1) || log "axe hinge set tabletop: ${out}"
-  if ! duo_half_open "$1" || ! duo_shows "$1" "inner.*portrait"; then
+  # The screen first: duo_shows waits for it to settle before the angle is read.
+  if ! duo_shows "$1" "inner.*portrait" || ! duo_half_open "$1"; then
     log "couldn't half open the ${PREFIX} ${DUO}: hinge $(duo_angle "$1")°, $(duo_displays "$1")"
     return 1
   fi
@@ -333,11 +336,14 @@ cmd_ui() {
   esac
   grep -q "Test case " build/mobile/ui-test.log || layout=""
   if [[ -n "${duo}" && -n "${layout}" ]]; then
-    local prc=0
-    duo_portrait "${duo}"
-    duo_layout_pass "${duo}" "${layout}" portrait "inner.*portrait" || prc=$?
-    [[ "${drc}" -eq 0 ]] && drc="${prc}"
     # A pose that can't be reached fails its pass; the next one still runs.
+    local prc=0
+    if duo_portrait "${duo}"; then
+      duo_layout_pass "${duo}" "${layout}" portrait "inner.*portrait" || prc=$?
+    else
+      prc=1
+    fi
+    [[ "${drc}" -eq 0 ]] && drc="${prc}"
     prc=0
     if duo_tabletop "${duo}"; then
       duo_layout_pass "${duo}" "${layout}" tabletop "inner.*portrait" || prc=$?
