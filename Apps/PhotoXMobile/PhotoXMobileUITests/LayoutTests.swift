@@ -166,8 +166,17 @@ final class LayoutTests: XCTestCase {
     @MainActor
     private func checkDuoIsOpen(_ app: XCUIApplication) {
         guard isDuo else { return }
-        let f = app.windows.firstMatch.frame
         let pose = duoPose
+        // The window's size once it has settled (right after launch it can
+        // briefly report a part-size frame).
+        let fits = { (f: CGRect) in
+            pose == "closed" ? max(f.width, f.height) < 700 : min(f.width, f.height) > 600
+        }
+        var f = app.windows.firstMatch.frame
+        for _ in 0 ..< 25 where !fits(f) {
+            Thread.sleep(forTimeInterval: 0.2)
+            f = app.windows.firstMatch.frame
+        }
         if pose == "closed" {
             XCTAssertLessThan(max(f.width, f.height), 700, "the Duo is open (window \(f)); this run is for it closed")
         } else {
@@ -243,12 +252,16 @@ final class LayoutTests: XCTestCase {
             checkColumnShows(app, side, "grid \(name)")
             if let side {
                 // The Duo: the header's buttons are the column's items, and
-                // the thumbnails run on under it.
+                // the thumbnails stop at it.
                 checkInColumn(app, ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.filter"], side, "grid \(name)")
                 let strip = columnStrip(app, side)
                 let tiles = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'grid.tile.'"))
-                let under = tiles.allElementsBoundByIndex.contains { $0.frame.intersects(strip) }
-                XCTAssertTrue(under, "thumbnails run under the column (grid \(name))")
+                // Every tile clear of the column, so all of each can be tapped.
+                for tile in tiles.allElementsBoundByIndex {
+                    let f = tile.frame
+                    let overlap = f.intersection(strip)
+                    XCTAssertFalse(overlap.width > 0.5 && overlap.height > 0.5, "\(tile.identifier) \(f) under the column (grid \(name))")
+                }
                 // Export's close is the column's item too.
                 element(app, "grid.export").tap()
                 checkInColumn(app, ["export.close"], side, "export \(name)")

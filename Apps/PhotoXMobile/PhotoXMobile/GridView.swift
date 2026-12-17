@@ -135,8 +135,6 @@ struct GridView: View {
                     if let anchor = pinch?.anchor ?? pinchAnchor ?? topID { proxy.scrollTo(anchor, anchor: .top) }
                 }
                 .scrollIndicators(.visible)
-                // Thumbnails run on under the Duo's column, as the photo does in the viewer.
-                .ignoresSafeArea(.container, edges: column == .leading ? .leading : column == .trailing ? .trailing : [])
                 .modifier(ScoringErrorAlert())
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
                 .sheet(isPresented: $showingFolderInfo) { FolderInfoView(shoot: shoot).appTextSize() }
