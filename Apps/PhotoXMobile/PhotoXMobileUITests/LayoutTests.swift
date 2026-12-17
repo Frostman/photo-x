@@ -428,6 +428,33 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(star.label.contains("4"), "Tap sets 4★ now: \(star.label)")
     }
 
+    /// On the Duo, Show on TV says how to connect one even when the column
+    /// has no room for it (the largest text, bursts on): from its "…" menu.
+    @MainActor
+    func testTVHelpFromTheColumn() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:24", "-PhotoXFixtureBursts", "YES",
+                               "-textSize", "accessibility3"]
+        app.launch()
+        XCTAssertTrue(element(app, "grid.tile.DSC00001").waitForExistence(timeout: 20))
+        checkDuoIsOpen(app)
+        try XCTSkipIf(try barColumn(app) == nil, "no column here (TVTests covers the header's button)")
+        let tv = app.buttons["tv.button"].firstMatch
+        if tv.exists && tv.isHittable {
+            tv.tap()
+        } else {
+            // In the column's overflow menu.
+            let more = app.buttons["More"].firstMatch
+            XCTAssertTrue(more.waitForExistence(timeout: 5), "the column's … button")
+            more.tap()
+            let item = app.buttons["Show on TV"].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5), "Show on TV in the … menu")
+            item.tap()
+        }
+        XCTAssertTrue(element(app, "tv.help").waitForExistence(timeout: 5), "how to connect a TV")
+        screenshot(app, "tv-help-\(rotate(app, nil))")
+    }
+
     /// The unsaved-scores list's Retry all is on screen and tappable in
     /// every pose (on the closed Duo, the sheet's bar is a column that
     /// shows only items with an icon).

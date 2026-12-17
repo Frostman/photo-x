@@ -462,6 +462,9 @@ struct TVButton: View {
     let tv: TVModel
     /// An item in the iPhone Duo's column (the system draws it).
     var inColumn = false
+    /// Shows how to connect a TV from outside the button: in the column the
+    /// item may be in the overflow menu, where its own popover can't show.
+    var showHelp: (() -> Void)? = nil
     @State private var showingHelp = false
 
     var body: some View {
@@ -481,7 +484,7 @@ struct TVButton: View {
             } else {
                 // (`showingHelp` is reset when a TV connects, so the help
                 // doesn't come back by itself when it disconnects.)
-                Button { showingHelp = true } label: { label }
+                Button { if let showHelp { showHelp() } else { showingHelp = true } } label: { label }
                     .popover(isPresented: $showingHelp) {
                         TVHelp().presentationCompactAdaptation(.popover)
                     }
@@ -505,7 +508,7 @@ struct TVButton: View {
 }
 
 /// How to get PhotoX onto a TV.
-private struct TVHelp: View {
+struct TVHelp: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Show on your TV").font(.headline)

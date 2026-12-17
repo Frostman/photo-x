@@ -27,6 +27,8 @@ struct GridView: View {
     @State private var pinchAnchor: String?
     @State private var showingSettings = false
     @State private var showingFolderInfo = false
+    /// How to connect a TV, from the Duo's column (see TVButton.showHelp).
+    @State private var showingTVHelp = false
     #if DEBUG
     /// `-PhotoXUnsavedList YES` (UI tests).
     @State private var testUnsavedList = false
@@ -142,6 +144,7 @@ struct GridView: View {
                 .modifier(ScoringErrorAlert())
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
                 .sheet(isPresented: $showingFolderInfo) { FolderInfoView(shoot: shoot).appTextSize() }
+                .sheet(isPresented: $showingTVHelp) { TVHelp().presentationDetents([.medium]).appTextSize() }
                 #if DEBUG
                 .sheet(isPresented: $testUnsavedList) { UnsavedList().appTextSize() }
                 .onAppear { if TestLaunch.current.unsavedList { testUnsavedList = true } }
@@ -198,7 +201,9 @@ struct GridView: View {
                     .disabled(shoot.shown.isEmpty)
                     .accessibilityIdentifier("grid.export")
             }
-            ToolbarItem(placement: .topBarTrailing) { TVButton(tv: model.tv, inColumn: true) }
+            ToolbarItem(placement: .topBarTrailing) {
+                TVButton(tv: model.tv, inColumn: true, showHelp: { showingTVHelp = true })
+            }
                 .visibilityPriority(.low)
             if !shoot.bursts.isEmpty {
                 ToolbarItem(placement: .bottomBar) {
