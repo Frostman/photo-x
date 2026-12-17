@@ -656,9 +656,10 @@ mobile-unit filter="": mobile-gen
     ./scripts/mobile-sim.sh unit {{quote(filter)}}
 
 # filter: a test class or Class/testMethod in PhotoXMobileUITests.
-# The iPhone Duo runs unfolded (inner screen, landscape) and LayoutTests
-# run there a second time turned to portrait. Needs `axe`
-# (brew install cameroncooke/axe/axe) to unfold and turn the Duo.
+# The iPhone Duo runs unfolded (inner screen, landscape); LayoutTests then
+# run there three more times: turned to portrait, half open (tabletop) and
+# closed. Needs `axe` (brew install cameroncooke/axe/axe) to fold, unfold
+# and turn the Duo.
 # App UI tests on the four PhotoX simulators.
 mobile-ui filter="": mobile-gen
     ./scripts/mobile-sim.sh ui {{quote(filter)}}
