@@ -1895,7 +1895,9 @@ struct UnsavedList: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { SheetBarButton(title: "Done", systemImage: "checkmark") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Retry all") { app.retryUnsaved() }.accessibilityIdentifier("banner.retry")
+                    // Never dropped from the closed Duo's sheet column.
+                    SheetBarButton(title: "Retry all", systemImage: "arrow.clockwise") { app.retryUnsaved() }
+                        .accessibilityIdentifier("banner.retry")
                 }
             }
         }

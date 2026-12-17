@@ -27,6 +27,10 @@ struct GridView: View {
     @State private var pinchAnchor: String?
     @State private var showingSettings = false
     @State private var showingFolderInfo = false
+    #if DEBUG
+    /// `-PhotoXUnsavedList YES` (UI tests).
+    @State private var testUnsavedList = false
+    #endif
     /// The filter bar's date list (here, so it survives header relayouts).
     @State private var showingDays = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -138,6 +142,10 @@ struct GridView: View {
                 .modifier(ScoringErrorAlert())
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
                 .sheet(isPresented: $showingFolderInfo) { FolderInfoView(shoot: shoot).appTextSize() }
+                #if DEBUG
+                .sheet(isPresented: $testUnsavedList) { UnsavedList().appTextSize() }
+                .onAppear { if TestLaunch.current.unsavedList { testUnsavedList = true } }
+                #endif
                 .fullScreenCover(isPresented: Binding { model.export != nil } set: { if !$0 { model.closeExport() } }) {
                     if let export = model.export { ColumnBarHost(reportsColumn: false) { ExportView(model: export) }.appTextSize() }
                 }

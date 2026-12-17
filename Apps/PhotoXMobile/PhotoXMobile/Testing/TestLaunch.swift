@@ -34,6 +34,8 @@ import UniformTypeIdentifiers
 ///   purple, none).
 /// - `-PhotoXFilterDays <days>`: and only these days, e.g. `2026-12-05,none`.
 /// - `-PhotoXFilterBar YES`: the filter bar starts open.
+/// - `-PhotoXUnsavedList YES`: the grid opens the unsaved-scores list (its
+///   bar's buttons are checked in every pose).
 /// - `-PhotoXExportTarget empty|existing|source`: the Export page starts
 ///   with a target chosen (no picker): a fresh empty folder in the app's
 ///   temp directory; one holding a copy of DSC00001.HIF (identical), a
@@ -65,6 +67,7 @@ enum TestLaunch {
         var filter = PhotoFilter.none
         var filterDays: [String] = []
         var filterBar = false
+        var unsavedList = false
         var exportTarget: String?
         var exportScoreLands: String?
         var exportReaskDelayMs = 0
@@ -107,6 +110,8 @@ enum TestLaunch {
                 for item in (value ?? "").split(separator: ",") { pick(String(item), in: &options.filter) }
             case "-PhotoXFilterBar":
                 options.filterBar = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXUnsavedList":
+                options.unsavedList = value == "YES" || value == "1" || value == "true"
             case "-PhotoXPhotosFake":
                 options.photosFake = value == "YES" || value == "1" || value == "true"
             case "-PhotoXExportTarget":

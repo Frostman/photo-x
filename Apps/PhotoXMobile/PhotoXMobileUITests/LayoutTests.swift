@@ -428,6 +428,22 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(star.label.contains("4"), "Tap sets 4★ now: \(star.label)")
     }
 
+    /// The unsaved-scores list's Retry all is on screen and tappable in
+    /// every pose (on the closed Duo, the sheet's bar is a column that
+    /// shows only items with an icon).
+    @MainActor
+    func testUnsavedListRetryAll() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:6", "-PhotoXUnsavedList", "YES"]
+        app.launch()
+        checkDuoIsOpen(app)
+        let retry = app.buttons["banner.retry"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 20), "Retry all")
+        XCTAssertTrue(retry.isHittable, "Retry all tappable")
+        XCTAssertTrue(app.buttons["Done"].firstMatch.isHittable, "Done tappable")
+        screenshot(app, "unsaved-list-\(rotate(app, nil))")
+    }
+
     /// The largest text size the app is checked at: every screen's controls
     /// stay on screen, tappable and apart (the text size setting, set for
     /// this launch only).
