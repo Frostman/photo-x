@@ -57,10 +57,10 @@ final class TVTests: XCTestCase {
         XCTAssertTrue(help.waitForExistence(timeout: 5), "how to connect a TV")
         XCTAssertTrue(app.staticTexts["Show on your TV"].exists)
         // Away from the popover: it closes. (From the Duo's column the help
-        // is a sheet: swiped down.)
+        // is a sheet, with Done.)
         let away = app.otherElements["PopoverDismissRegion"]
         if app.barColumn != nil {
-            help.swipeDown(velocity: .fast)
+            app.buttons["tv.help.done"].firstMatch.tap()
         } else if away.exists {
             away.tap()
         } else {

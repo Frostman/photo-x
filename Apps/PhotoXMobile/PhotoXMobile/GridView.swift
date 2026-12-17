@@ -144,7 +144,19 @@ struct GridView: View {
                 .modifier(ScoringErrorAlert())
                 .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
                 .sheet(isPresented: $showingFolderInfo) { FolderInfoView(shoot: shoot).appTextSize() }
-                .sheet(isPresented: $showingTVHelp) { TVHelp().presentationDetents([.medium]).appTextSize() }
+                .sheet(isPresented: $showingTVHelp) {
+                    // A sheet can't be tapped away like the popover: Done.
+                    NavigationStack {
+                        TVHelp().toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                SheetBarButton(title: "Done", systemImage: "checkmark") { showingTVHelp = false }
+                                    .accessibilityIdentifier("tv.help.done")
+                            }
+                        }
+                    }
+                    .presentationDetents([.medium])
+                    .appTextSize()
+                }
                 #if DEBUG
                 .sheet(isPresented: $testUnsavedList) { UnsavedList().appTextSize() }
                 .onAppear { if TestLaunch.current.unsavedList { testUnsavedList = true } }
