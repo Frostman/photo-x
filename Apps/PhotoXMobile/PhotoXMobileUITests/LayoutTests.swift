@@ -454,14 +454,26 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
         for o in orientations {
             let name = rotate(app, o)
+            let viewerControls = ["viewer.close", "viewer.details", "viewer.share", "viewer.info", "viewer.exposure", "viewer.position",
+                                  "score.pill", "rating.star", "rating.label", "rating.reject", "rating.blockedReason"]
             if isDuo && duoPose == "closed" {
-                // Known: closed and turned, with the column on the left,
-                // the read-only note above the buttons reaches the name pill.
-                XCTExpectFailure("closed Duo: the rating stack meets the top pills at the largest text", strict: false)
+                // Known: closed and turned, with the column on the left, the
+                // read-only note above the buttons reaches the name pill.
+                // Only that overlap is expected; anything else still fails,
+                // and the checks after it still run.
+                let options = XCTExpectedFailure.Options()
+                options.isStrict = false
+                options.issueMatcher = { issue in
+                    issue.compactDescription.contains("rating.blockedReason") && issue.compactDescription.contains("overlaps viewer.info")
+                }
+                continueAfterFailure = true
+                XCTExpectFailure("closed Duo: the read-only note meets the name pill at the largest text", options: options) {
+                    checkControls(app, viewerControls, "large text viewer \(name)")
+                }
+                continueAfterFailure = false
+            } else {
+                checkControls(app, viewerControls, "large text viewer \(name)")
             }
-            checkControls(app, ["viewer.close", "viewer.details", "viewer.share", "viewer.info", "viewer.exposure", "viewer.position",
-                                "score.pill", "rating.star", "rating.label", "rating.reject", "rating.blockedReason"],
-                          "large text viewer \(name)")
             screenshot(app, "large-viewer-\(name)")
             app.buttons["viewer.details"].tap()
             XCTAssertTrue(element(app, "details.panel").waitForExistence(timeout: 5))
