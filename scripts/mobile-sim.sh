@@ -225,43 +225,72 @@ duo_portrait() { # udid
   log "${PREFIX} ${DUO}: turned, $(duo_screen "$1")"
 }
 
+# The hinge angle in whole degrees (empty when axe can't read it).
+duo_angle() { # udid
+  axe hinge read --udid "$1" 2>/dev/null | sed -nE 's/^Hinge +([0-9]+)(\.[0-9]+)?°.*/\1/p' | head -1 || true
+}
+
+# Half open: neither closed nor flat (tabletop is 90°). The screen alone
+# can't tell: open and half open both show the inner screen in portrait.
+duo_half_open() { # udid
+  local a
+  a=$(duo_angle "$1")
+  [[ "${a}" =~ ^[0-9]+$ ]] && ((a > 30 && a < 150))
+}
+
 # Half opens the Duo (90°, as on a table): its inner screen, in portrait.
+# Non-zero when it doesn't get there.
 duo_tabletop() { # udid
-  axe hinge set tabletop --timeout 15 --udid "$1" >/dev/null 2>&1 || true
-  duo_shows "$1" "inner.*portrait" \
-    || die "couldn't half open the ${PREFIX} ${DUO}: $(duo_displays "$1")"
-  log "${PREFIX} ${DUO}: half open, $(duo_screen "$1")"
+  local out
+  out=$(axe hinge set tabletop --timeout 15 --udid "$1" 2>&1) || log "axe hinge set tabletop: ${out}"
+  if ! duo_half_open "$1" || ! duo_shows "$1" "inner.*portrait"; then
+    log "couldn't half open the ${PREFIX} ${DUO}: hinge $(duo_angle "$1")°, $(duo_displays "$1")"
+    return 1
+  fi
+  log "${PREFIX} ${DUO}: half open ($(duo_angle "$1")°), $(duo_screen "$1")"
 }
 
 # Closes the Duo: its outer screen (the app takes the way it's held).
+# Non-zero when it doesn't get there.
 duo_closed() { # udid
-  axe hinge set closed --timeout 15 --udid "$1" >/dev/null 2>&1 || true
-  duo_shows "$1" "outer" \
-    || die "couldn't close the ${PREFIX} ${DUO}: $(duo_displays "$1")"
+  local out
+  out=$(axe hinge set closed --timeout 15 --udid "$1" 2>&1) || log "axe hinge set closed: ${out}"
+  if ! duo_shows "$1" "outer"; then
+    log "couldn't close the ${PREFIX} ${DUO}: $(duo_displays "$1")"
+    return 1
+  fi
   log "${PREFIX} ${DUO}: closed, $(duo_screen "$1")"
 }
 
 # One more LayoutTests run on the Duo, in the pose it's in. The tests get the
 # pose as PHOTOX_DUO_POSE (xcodebuild passes TEST_RUNNER_ variables to the
-# test runner without the prefix) and fail if the app isn't in it.
+# test runner without the prefix) and fail if the app isn't in it. Returns
+# non-zero on any failure, never exits, so the next pose still runs.
 duo_layout_pass() { # udid, -only-testing value, pose (portrait|tabletop|closed), pattern for the active screen
   local u="$1" only="$2" pose="$3" want="$4" prc=0
   local out="build/mobile/ui-duo-${pose}"
-  rm -rf "${out}.xcresult" "${out}-test.log" "build/mobile/ui-attachments/duo-${pose}"
+  rm -rf "${out}.xcresult" "${out}-test.log" "build/mobile/ui-attachments/duo-${pose}" \
+    || { log "couldn't clear the ${pose} pass's old results"; return 1; }
   log "UI tests (${only}) on ${PREFIX} ${DUO}, ${pose} → ${out}-test.log"
   TEST_RUNNER_PHOTOX_DUO_POSE="${pose}" xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" \
     -derivedDataPath "${DERIVED}" -only-testing:"${only}" -resultBundlePath "${out}.xcresult" \
     -destination "platform=iOS Simulator,id=${u}" > "${out}-test.log" 2>&1 || prc=$?
   # One destination prints "Test Case", several print "Test case".
   grep -E "Test [Cc]ase .*(passed|failed)|error:" "${out}-test.log" || true
-  mkdir -p "build/mobile/ui-attachments/duo-${pose}"
-  xcrun xcresulttool export attachments --path "${out}.xcresult" \
-    --output-path "build/mobile/ui-attachments/duo-${pose}" >/dev/null 2>&1 || true
-  duo_shows "${u}" "${want}" || {
+  # Screenshots only: a failed export leaves the results in the bundle.
+  if ! mkdir -p "build/mobile/ui-attachments/duo-${pose}" \
+    || ! xcrun xcresulttool export attachments --path "${out}.xcresult" \
+      --output-path "build/mobile/ui-attachments/duo-${pose}" >/dev/null 2>&1; then
+    log "couldn't export the ${pose} pass's attachments"
+  fi
+  if ! duo_shows "${u}" "${want}" || { [[ "${pose}" == tabletop ]] && ! duo_half_open "${u}"; }; then
     log "${PREFIX} ${DUO} wasn't confirmed ${pose} at the end of the run"
     [[ "${prc}" -eq 0 ]] && prc=1
-  }
-  [[ "${prc}" -eq 0 ]] && require_tests_ran "${out}-test.log" "Test [Cc]ase .* passed"
+  fi
+  if [[ "${prc}" -eq 0 ]] && ! grep -qE "Test [Cc]ase .* passed" "${out}-test.log"; then
+    log "no test ran in the ${pose} pass — see ${out}-test.log"
+    prc=1
+  fi
   return "${prc}"
 }
 
@@ -308,13 +337,20 @@ cmd_ui() {
     duo_portrait "${duo}"
     duo_layout_pass "${duo}" "${layout}" portrait "inner.*portrait" || prc=$?
     [[ "${drc}" -eq 0 ]] && drc="${prc}"
+    # A pose that can't be reached fails its pass; the next one still runs.
     prc=0
-    duo_tabletop "${duo}"
-    duo_layout_pass "${duo}" "${layout}" tabletop "inner.*portrait" || prc=$?
+    if duo_tabletop "${duo}"; then
+      duo_layout_pass "${duo}" "${layout}" tabletop "inner.*portrait" || prc=$?
+    else
+      prc=1
+    fi
     [[ "${drc}" -eq 0 ]] && drc="${prc}"
     prc=0
-    duo_closed "${duo}"
-    duo_layout_pass "${duo}" "${layout}" closed "outer" || prc=$?
+    if duo_closed "${duo}"; then
+      duo_layout_pass "${duo}" "${layout}" closed "outer" || prc=$?
+    else
+      prc=1
+    fi
     [[ "${drc}" -eq 0 ]] && drc="${prc}"
   fi
   shutdown_ours
