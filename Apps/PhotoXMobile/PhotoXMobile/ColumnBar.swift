@@ -37,6 +37,7 @@ private struct ColumnBarContent<Content: View>: View {
     let top: CGFloat
     let reportsColumn: Bool
     @Environment(\.toolbarVerticalEdge) private var edge
+    @Environment(\.scenePhase) private var phase
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -50,8 +51,11 @@ private struct ColumnBarContent<Content: View>: View {
             .ignoresSafeArea(.container, edges: edge != nil ? .top : [])
             .safeAreaPadding(.top, edge != nil ? top : 0)
             .environment(\.barColumn, edge)
-            // What the window gives its content, again in the new host.
+            // What the window gives its content, again in the new host
+            // (Export drops a waiting choice when the app goes to the
+            // background).
             .modifier(TextSizeSetting(size: model.settings.textSize))
+            .environment(\.scenePhase, phase)
             .environment(model))
             .ignoresSafeArea()
             .columnBarVisibility(edge)
@@ -59,7 +63,10 @@ private struct ColumnBarContent<Content: View>: View {
     }
 }
 
-/// A plain UIHostingController for the stack's content.
+/// A plain UIHostingController for the stack's content. SwiftUI's
+/// environment values and preferences don't cross it: anything new set
+/// above ShootRoot (or around Export's page) has to be passed in above, as
+/// the text size, scene phase and window model are.
 private struct ContentHost<Root: View>: UIViewControllerRepresentable {
     let root: Root
 
