@@ -43,6 +43,9 @@ struct TestSnapshot: Codable, Equatable {
     var barColumn: String?
     /// A foldable's hinge: "closed", "partiallyOpen", "fullyOpen"; nil: none.
     var hinge: String?
+    /// The screen's cameras and other occluded regions, in the window:
+    /// x, y, width, height each (the Duo's outer screen has its camera).
+    var occlusions: [[Double]]?
     /// The last key press the viewer's key responder saw.
     var lastPress: String?
     /// How far the details panel was pulled past its top, at most.
@@ -243,6 +246,7 @@ struct TestSnapshot: Codable, Equatable {
 struct TestSnapshotView: View {
     @Environment(WindowModel.self) private var model
     @State private var hinge: String?
+    @State private var occlusions: [[Double]]?
 
     var body: some View {
         if TestLaunch.current.uiTest {
@@ -253,13 +257,57 @@ struct TestSnapshotView: View {
                 .accessibilityValue(json)
                 .allowsHitTesting(false)
                 .background(HingeReader { hinge = $0 })
+                .background(OcclusionReader { occlusions = $0 })
         }
     }
 
     private var json: String {
         var snapshot = TestSnapshot(model)
         snapshot.hinge = hinge
+        snapshot.occlusions = occlusions
         return snapshot.json
+    }
+}
+
+/// The window's occluded regions from UIKit, read every half second (the
+/// regions move with a fold or a turn, which this 1 pt view doesn't see).
+private struct OcclusionReader: UIViewRepresentable {
+    let report: ([[Double]]?) -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe(report: report) }
+    func updateUIView(_ probe: Probe, context: Context) { probe.report = report }
+
+    final class Probe: UIView {
+        var report: ([[Double]]?) -> Void
+        private var last: [[Double]]?
+        private var timer: Timer?
+
+        init(report: @escaping ([[Double]]?) -> Void) {
+            self.report = report
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            timer?.invalidate()
+            guard window != nil else { return }
+            read()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.read() }
+            }
+        }
+
+        private func read() {
+            guard let window else { return }
+            let now = window.reservedRegions(kind: .occlusion).map {
+                [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height].map { Double(($0 * 10).rounded() / 10) }
+            }
+            guard now != last else { return }
+            last = now
+            report(now)
+        }
     }
 }
 

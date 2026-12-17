@@ -44,6 +44,7 @@ final class LayoutTests: XCTestCase {
         var barColumn: String?
         var rated: Int?
         var hinge: String?
+        var occlusions: [[Double]]?
     }
 
     /// The side of the iPhone Duo's column of toolbar items, as the app
@@ -153,6 +154,26 @@ final class LayoutTests: XCTestCase {
             }
             frames.append((id, f))
         }
+        // The closed Duo: clear of its outer camera too.
+        if isDuo && duoPose == "closed" {
+            let cameras = cameraRegions(app)
+            XCTAssertFalse(cameras.isEmpty, "the closed Duo reports its camera (\(`where`))", file: file, line: line)
+            for (id, f) in frames {
+                for c in cameras where f.intersection(c).width > 0.5 && f.intersection(c).height > 0.5 {
+                    XCTFail("\(id) \(f) over the camera region \(c) (\(`where`))", file: file, line: line)
+                }
+            }
+        }
+    }
+
+    /// The window's occluded regions (the outer screen's camera), from the
+    /// Debug snapshot.
+    @MainActor
+    private func cameraRegions(_ app: XCUIApplication) -> [CGRect] {
+        let e = element(app, "test.snapshot").firstMatch
+        guard e.waitForExistence(timeout: 5), let json = e.value as? String,
+              let regions = try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)).occlusions else { return [] }
+        return regions.filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
     }
 
     /// The pose `mobile-sim.sh ui` holds the Duo in for this run
