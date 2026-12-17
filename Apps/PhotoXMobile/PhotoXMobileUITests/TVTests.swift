@@ -56,10 +56,17 @@ final class TVTests: XCTestCase {
         let help = app.descendants(matching: .any)["tv.help"]
         XCTAssertTrue(help.waitForExistence(timeout: 5), "how to connect a TV")
         XCTAssertTrue(app.staticTexts["Show on your TV"].exists)
-        // Away from the popover: it closes.
+        // Away from the popover: it closes. (From the Duo's column the help
+        // is a sheet: swiped down.)
         let away = app.otherElements["PopoverDismissRegion"]
-        if away.exists { away.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap() }
-        XCTAssertTrue(help.waitForNonExistence(timeout: 5), "the popover closes")
+        if app.barColumn != nil {
+            help.swipeDown(velocity: .fast)
+        } else if away.exists {
+            away.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        }
+        XCTAssertTrue(help.waitForNonExistence(timeout: 5), "the help closes")
 
         tile.tap()
         XCTAssertTrue(app.buttons["viewer.share"].waitForExistence(timeout: 10), "the viewer opens")

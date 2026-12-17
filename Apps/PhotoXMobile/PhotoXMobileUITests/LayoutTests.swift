@@ -205,7 +205,7 @@ final class LayoutTests: XCTestCase {
         }
         let want = pose == "closed" ? "closed" : pose == "tabletop" ? "partiallyOpen" : "fullyOpen"
         var hinge: String?
-        for _ in 0 ..< 15 {
+        for _ in 0 ..< 40 {
             hinge = try? hingeStatus(app)
             if hinge == want { break }
             Thread.sleep(forTimeInterval: 0.2)

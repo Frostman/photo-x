@@ -269,8 +269,10 @@ struct TestSnapshotView: View {
     }
 }
 
-/// The window's occluded regions from UIKit, read every half second (the
-/// regions move with a fold or a turn, which this 1 pt view doesn't see).
+/// The window's occluded regions from UIKit: read when the probe joins a
+/// window and when the size classes change (a fold or a turn), plus once
+/// shortly after each, as the screen settles. No repeating timer: UI tests
+/// wait for the app to be idle.
 private struct OcclusionReader: UIViewRepresentable {
     let report: ([[Double]]?) -> Void
 
@@ -280,22 +282,27 @@ private struct OcclusionReader: UIViewRepresentable {
     final class Probe: UIView {
         var report: ([[Double]]?) -> Void
         private var last: [[Double]]?
-        private var timer: Timer?
 
         init(report: @escaping ([[Double]]?) -> Void) {
             self.report = report
             super.init(frame: .zero)
             isUserInteractionEnabled = false
+            registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (probe: Probe, _) in
+                probe.readSoon()
+            }
         }
         required init?(coder: NSCoder) { nil }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            timer?.invalidate()
-            guard window != nil else { return }
+            readSoon()
+        }
+
+        private func readSoon() {
             read()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.read() }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                self?.read()
             }
         }
 
@@ -311,26 +318,43 @@ private struct OcclusionReader: UIViewRepresentable {
     }
 }
 
-/// The hinge's status from UIKit, which reports it as soon as the view is
-/// in a window (and again on every change).
+/// The hinge's status from UIKit, which reports it once the interaction is
+/// in a window (and again on every change). Added when the probe joins a
+/// window: added before, its first report can be "no hinge".
 private struct HingeReader: UIViewRepresentable {
     let report: (String?) -> Void
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        view.addInteraction(UIHingeInteraction { _, update in
-            let status: String? = switch update.hinge?.status {
-            case .closed?: "closed"
-            case .partiallyOpen?: "partiallyOpen"
-            case .fullyOpen?: "fullyOpen"
-            default: nil
-            }
-            report(status)
-        })
-        return view
-    }
+    func makeUIView(context: Context) -> Probe { Probe(report: report) }
+    func updateUIView(_ probe: Probe, context: Context) { probe.report = report }
 
-    func updateUIView(_ view: UIView, context: Context) {}
+    final class Probe: UIView {
+        var report: (String?) -> Void
+        private var interaction: UIHingeInteraction?
+
+        init(report: @escaping (String?) -> Void) {
+            self.report = report
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let interaction { removeInteraction(interaction) }
+            interaction = nil
+            guard window != nil else { return }
+            let added = UIHingeInteraction { [weak self] _, update in
+                let status: String? = switch update.hinge?.status {
+                case .closed?: "closed"
+                case .partiallyOpen?: "partiallyOpen"
+                case .fullyOpen?: "fullyOpen"
+                default: nil
+                }
+                self?.report(status)
+            }
+            addInteraction(added)
+            interaction = added
+        }
+    }
 }
 #endif
