@@ -22,9 +22,6 @@ final class AppModel {
     /// is scored (a change must be saved on the device before it's written).
     private(set) var scoringUnavailable: String?
     let settings: AppSettings
-    /// A window has shown the iPhone Duo's column in this run: the device
-    /// has one, and the grid and viewer keep the stack that holds it.
-    var columnSeen = false
     /// The start screen's "New to PhotoX?" card is done with: dismissed,
     /// the demo started or a folder opened. It shows once to everyone,
     /// existing users too (the key is new with it).

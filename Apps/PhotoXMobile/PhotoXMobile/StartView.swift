@@ -12,30 +12,50 @@ struct RootView: View {
             StartView(message: message)
         case .indexing(let state):
             IndexingView(state: state)
-        case .shoot(let shoot):
-            // One stack for both: on the iPhone Duo their buttons go in the
-            // system's column (see ColumnBar.swift).
-            ColumnBarHost { ShootScreen(shoot: shoot) }
-            // The viewer hides the clock. Outside the stack: inside, it would
-            // take the Duo's column with it.
+        case .shoot:
+            ShootRoot()
+        }
+    }
+}
+
+/// An open shoot: the grid or the viewer in the column's stack. Nothing is
+/// passed in: the shoot and the viewer are read inside the stack, so a
+/// change (a score, a filter) reaches what shows it directly instead of
+/// being handed down through the stack, where it was sometimes drawn only
+/// with the next change.
+struct ShootRoot: View {
+    var body: some View {
+        // One stack for both: on the iPhone Duo their buttons go in the
+        // system's column (see ColumnBar.swift).
+        ColumnBarHost { ShootScreen() }
+            .modifier(ShootChrome())
+    }
+}
+
+/// What a shoot's screens set outside the stack.
+private struct ShootChrome: ViewModifier {
+    @Environment(WindowModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
+            // The viewer hides the clock. Outside the stack: inside, it
+            // would take the Duo's column with it.
             .statusBarHidden(model.viewer != nil)
             // While a shoot is open a TV shows it: the grid, or the photo
             // the phone shows.
             .tvAccessory(model.tv) { model.tvContent() }
-        }
     }
 }
 
 /// The grid, or the viewer over it, with the tour's layer.
 struct ShootScreen: View {
     @Environment(WindowModel.self) private var model
-    var shoot: WindowModel.Shoot
 
     var body: some View {
         Group {
             if let viewer = model.viewer {
                 ViewerView(model: viewer)
-            } else {
+            } else if case .shoot(let shoot) = model.screen {
                 GridView(shoot: shoot)
             }
         }
