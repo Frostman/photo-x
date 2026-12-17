@@ -197,7 +197,7 @@ struct FolderInfoView: View {
             }
             .navigationTitle(Text(verbatim: shoot.folderName))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { SheetBarButton(title: "Done", systemImage: "checkmark") { dismiss() } } }
         }
         .accessibilityIdentifier("folderInfo.sheet")
         .task {

@@ -37,7 +37,7 @@ struct AlbumPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.accessibilityIdentifier("album.cancel")
+                    SheetBarButton(title: "Cancel", systemImage: "xmark") { dismiss() }.accessibilityIdentifier("album.cancel")
                 }
             }
         }

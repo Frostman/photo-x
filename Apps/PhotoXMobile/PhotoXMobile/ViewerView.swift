@@ -1893,7 +1893,7 @@ struct UnsavedList: View {
             .navigationTitle("Unsaved scores")
             .modifier(ScoringErrorAlert())
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { SheetBarButton(title: "Done", systemImage: "checkmark") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Retry all") { app.retryUnsaved() }.accessibilityIdentifier("banner.retry")
                 }

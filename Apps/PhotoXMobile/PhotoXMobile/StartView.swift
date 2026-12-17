@@ -209,14 +209,14 @@ private struct AboutSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: close).accessibilityIdentifier("about.done")
+                    SheetBarButton(title: "Done", systemImage: "checkmark", action: close).accessibilityIdentifier("about.done")
                 }
             }
             .navigationDestination(for: Page.self) { _ in
                 LabsView(shootFolder: nil)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Done", action: close).accessibilityIdentifier("labs.done")
+                            SheetBarButton(title: "Done", systemImage: "checkmark", action: close).accessibilityIdentifier("labs.done")
                         }
                     }
             }

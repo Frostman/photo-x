@@ -260,7 +260,7 @@ struct KeyboardHelp: View {
                 }
             }
             .navigationTitle("Keyboard Shortcuts")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { SheetBarButton(title: "Done", systemImage: "checkmark") { dismiss() } } }
         }
     }
 }

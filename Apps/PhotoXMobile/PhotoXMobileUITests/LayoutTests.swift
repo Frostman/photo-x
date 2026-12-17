@@ -370,11 +370,12 @@ final class LayoutTests: XCTestCase {
         for _ in 0 ..< 12 where !bursts.exists && !setting.exists { form.swipeUp(velocity: .slow) }
         XCTAssertTrue(bursts.exists || setting.exists, "Settings' Bursts section")
         XCTAssertEqual(setting.exists, side != nil, "the setting (\(name))")
-        // Afresh rather than through Done (on the closed Duo the sheet's
-        // text-only Done isn't shown).
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(element(app, "grid.tile.DSC00001").waitForExistence(timeout: 20))
+        // Done is there in every pose (on the closed Duo, in the sheet's column).
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Settings' Done (\(name))")
+        XCTAssertTrue(done.isHittable, "Settings' Done tappable (\(name))")
+        done.tap()
+        XCTAssertTrue(bursts.waitForNonExistence(timeout: 5))
 
         element(app, "grid.tile.DSC00001").tap()
         XCTAssertTrue(element(app, "score.pill").waitForExistence(timeout: 10))

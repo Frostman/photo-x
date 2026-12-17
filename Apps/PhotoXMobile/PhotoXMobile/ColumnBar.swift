@@ -82,6 +82,24 @@ extension View {
     }
 }
 
+/// A sheet's Done or Cancel: its text as always; where the system draws
+/// the sheet's bars as a vertical column (the closed Duo), with an icon as
+/// well, without which that column doesn't show it.
+struct SheetBarButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+    @Environment(\.toolbarVerticalEdge) private var edge
+
+    var body: some View {
+        if edge != nil {
+            Button(title, systemImage: systemImage, action: action)
+        } else {
+            Button(title, action: action)
+        }
+    }
+}
+
 /// The glass of PhotoX's own icon buttons; none on an item in the column,
 /// which the system draws.
 struct GlassUnlessInColumn: ViewModifier {
