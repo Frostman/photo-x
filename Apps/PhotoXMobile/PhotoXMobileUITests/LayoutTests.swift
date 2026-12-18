@@ -9,7 +9,8 @@ import XCTest
 /// twice: landscape (as it unfolds), then turned to portrait with `axe`.
 final class LayoutTests: XCTestCase {
     private var deviceName: String {
-        ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.name
+        if let name = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] { return name }
+        return MainActor.assumeIsolated { UIDevice.current.name }
     }
 
     private var isDuo: Bool { deviceName.contains("Duo") }
@@ -21,11 +22,11 @@ final class LayoutTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        if !isDuo { XCUIDevice.shared.orientation = .portrait }
+        if !isDuo { MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait } }
     }
 
     override func tearDown() {
-        if !isDuo { XCUIDevice.shared.orientation = .portrait }
+        if !isDuo { MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait } }
     }
 
     private var sample: URL {

@@ -5,7 +5,7 @@ import XCTest
 final class GridAndRawTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
+        MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait }
     }
 
     private struct Snapshot: Decodable {
