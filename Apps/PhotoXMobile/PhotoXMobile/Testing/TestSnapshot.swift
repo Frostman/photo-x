@@ -270,9 +270,10 @@ struct TestSnapshotView: View {
 }
 
 /// The window's occluded regions from UIKit: read when the probe joins a
-/// window and when the size classes change (a fold or a turn), plus once
-/// shortly after each, as the screen settles. No repeating timer: UI tests
-/// wait for the app to be idle.
+/// window and when the size classes change (a fold or a turn), then again a
+/// few times over the next seconds while it reads none, as the screen
+/// settles (the closed Duo can report its camera late). No repeating timer:
+/// UI tests wait for the app to be idle.
 private struct OcclusionReader: UIViewRepresentable {
     let report: ([[Double]]?) -> Void
 
@@ -301,8 +302,12 @@ private struct OcclusionReader: UIViewRepresentable {
         private func readSoon() {
             read()
             Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
-                self?.read()
+                for delay in [0.5, 1, 1, 2, 2] {
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard let self else { return }
+                    self.read()
+                    if self.last?.isEmpty == false { return }
+                }
             }
         }
 

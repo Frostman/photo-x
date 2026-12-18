@@ -61,10 +61,24 @@ final class LayoutTests: XCTestCase {
     /// The column's width on the Duo (measured: 84 pt in every pose).
     private let columnWidth: CGFloat = 84
 
+    /// The window's frame once it has stopped moving (two equal reads):
+    /// on the Duo it can still be scaling in from a launch or a fold.
+    @MainActor
+    private func settledWindow(_ app: XCUIApplication) -> CGRect {
+        var last = app.windows.firstMatch.frame
+        for _ in 0 ..< 30 {
+            Thread.sleep(forTimeInterval: 0.1)
+            let now = app.windows.firstMatch.frame
+            if now == last { return now }
+            last = now
+        }
+        return last
+    }
+
     /// The strip of the window the column takes.
     @MainActor
     private func columnStrip(_ app: XCUIApplication, _ side: String) -> CGRect {
-        let w = app.windows.firstMatch.frame
+        let w = settledWindow(app)
         return side == "leading"
             ? CGRect(x: w.minX, y: w.minY, width: columnWidth, height: w.height)
             : CGRect(x: w.maxX - columnWidth, y: w.minY, width: columnWidth, height: w.height)
@@ -75,7 +89,7 @@ final class LayoutTests: XCTestCase {
     @MainActor
     private func checkColumnShows(_ app: XCUIApplication, _ side: String?, _ where: String,
                                   file: StaticString = #filePath, line: UInt = #line) {
-        let w = app.windows.firstMatch.frame
+        let w = settledWindow(app)
         let expected = isDuo && (w.width > w.height || max(w.width, w.height) < 700)
         XCTAssertEqual(side != nil, expected, "column: \(side ?? "none") (\(`where`))", file: file, line: line)
     }
@@ -142,7 +156,7 @@ final class LayoutTests: XCTestCase {
     @MainActor
     private func checkControls(_ app: XCUIApplication, _ ids: [String], _ where: String,
                                file: StaticString = #filePath, line: UInt = #line) {
-        let window = app.windows.firstMatch.frame
+        let window = settledWindow(app)
         var frames: [(String, CGRect)] = []
         for id in ids {
             let e = element(app, id)
@@ -169,12 +183,22 @@ final class LayoutTests: XCTestCase {
 
     /// The window's occluded regions (the outer screen's camera), from the
     /// Debug snapshot.
+    /// Waits up to about 8 s for them: the closed Duo can report its camera late.
     @MainActor
     private func cameraRegions(_ app: XCUIApplication) -> [CGRect] {
         let e = element(app, "test.snapshot").firstMatch
-        guard e.waitForExistence(timeout: 5), let json = e.value as? String,
-              let regions = try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)).occlusions else { return [] }
-        return regions.filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+        guard e.waitForExistence(timeout: 5) else { return [] }
+        func read() -> [CGRect] {
+            guard let json = e.value as? String,
+                  let regions = try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)).occlusions else { return [] }
+            return regions.filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+        }
+        for _ in 0 ..< 16 {
+            let now = read()
+            if !now.isEmpty { return now }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return read()
     }
 
     /// The pose `mobile-sim.sh ui` holds the Duo in for this run
@@ -321,7 +345,7 @@ final class LayoutTests: XCTestCase {
                             "rating.blockedReason"]
             for o in orientations {
                 let name = rotate(app, o)
-                let window = app.windows.firstMatch.frame
+                let window = settledWindow(app)
                 checkControls(app, controls, "viewer \(name) \(hand)")
                 let side = try barColumn(app)
                 checkColumnShows(app, side, "viewer \(name) \(hand)")
@@ -416,7 +440,7 @@ final class LayoutTests: XCTestCase {
 
         element(app, "grid.tile.DSC00001").tap()
         XCTAssertTrue(element(app, "score.pill").waitForExistence(timeout: 10))
-        let window = app.windows.firstMatch.frame
+        let window = settledWindow(app)
         guard let side else {
             // PhotoX's own buttons, where they always are.
             checkControls(app, ["viewer.close", "viewer.details", "score.pill", "rating.star", "rating.label", "rating.reject"], "viewer \(name)")
