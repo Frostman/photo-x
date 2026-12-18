@@ -60,6 +60,15 @@ final class DemoTourTests: XCTestCase {
         return hand.exists && target.exists && target.frame.insetBy(dx: -4, dy: -4).contains(CGPoint(x: hand.frame.midX, y: hand.frame.midY))
     }
 
+    /// A screenshot kept with the results, to look at.
+    @MainActor
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     @MainActor
     func testChaptersOneAndTwoByRealGestures() throws {
         let app = XCUIApplication()
@@ -144,12 +153,14 @@ final class DemoTourTests: XCTestCase {
         // 5.1–5.3: Filter, 5★, Export.
         try waitFor(app, step: "5.1")
         XCTAssertTrue(handIsOn(app, "grid.filter"), "hand on Filter")
+        keep(app, "hint-filter")
         element(app, "grid.filter").tap()
         try waitFor(app, step: "5.2")
         XCTAssertTrue(handIsOn(app, "filter.kind.5"), "hand on 5★")
         element(app, "filter.kind.5").tap()
         try waitFor(app, step: "5.3")
         XCTAssertTrue(handIsOn(app, "grid.export"), "hand on Export")
+        keep(app, "hint-export")
         element(app, "grid.export").tap()
 
         // The demo stops at the Export screen; the end card waits under it.
@@ -159,8 +170,20 @@ final class DemoTourTests: XCTestCase {
         let card = element(app, "demo.chapterDone")
         XCTAssertTrue(card.waitForExistence(timeout: 5), "the end card once Export closes")
         XCTAssertTrue(app.staticTexts["That’s PhotoX"].exists)
+        XCTAssertTrue(element(app, "demo.stay").exists, "Stay in the demo on the end card")
+        keep(app, "end-card")
 
-        // Open folder: the demo closes and the start screen opens the picker.
+        // Phones: Done closes the demo, back to the start screen.
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            element(app, "demo.done").tap()
+            let home = try waitFor(app, step: nil)
+            XCTAssertEqual(home.screen, "start")
+            XCTAssertNotEqual(home.demo, true)
+            XCTAssertTrue(element(app, "start.openFolder").waitForExistence(timeout: 5), "the start screen shows")
+            XCTAssertFalse(app.buttons.matching(identifier: "Cancel").firstMatch.waitForExistence(timeout: 3), "no folder picker")
+            return
+        }
+        // iPads: Open folder: the demo closes and the start screen opens the picker.
         element(app, "demo.openFolder").tap()
         let closed = try waitFor(app, step: nil)
         XCTAssertEqual(closed.screen, "start")

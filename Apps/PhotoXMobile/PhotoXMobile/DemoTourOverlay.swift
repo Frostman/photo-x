@@ -34,6 +34,8 @@ private struct DemoTourLayer: ViewModifier {
             .overlayPreferenceValue(TourTargetsKey.self) { targets in
                 if let tour {
                     DemoTourOverlay(tour: tour, targets: targets, barAtTop: inViewer, stop: { model.stopTour() },
+                                    // The end card's Done: back to the start screen (closing ends the demo).
+                                    finish: { model.close() },
                                     tryKeys: {
                                         // Every photo again: the keys go through what's shown.
                                         model.filter = .none
@@ -59,6 +61,7 @@ struct DemoTourOverlay: View {
     let targets: [DemoTour.Target: Anchor<CGRect>]
     let barAtTop: Bool
     let stop: () -> Void
+    let finish: () -> Void
     let tryKeys: () -> Void
     let openFolder: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -239,7 +242,7 @@ struct DemoTourOverlay: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Image(systemName: hint.gesture.symbol)
-                Text(hint.text).fontWeight(.semibold)
+                Self.withIcons(hint.text).fontWeight(.semibold)
                 if let key = hint.key, keysShown, hint.gesture != .key {
                     Text(key).font(.caption.monospaced().weight(.semibold))
                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -250,7 +253,7 @@ struct DemoTourOverlay: View {
                 }
             }
             if let why = hint.why {
-                Text(why).font(.footnote).foregroundStyle(.secondary)
+                Self.withIcons(why).font(.footnote).foregroundStyle(.secondary)
             }
         }
         .font(.subheadline)
@@ -260,6 +263,30 @@ struct DemoTourOverlay: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(hintLabel(hint))
         .accessibilityIdentifier("demo.hint")
+    }
+
+    /// The grid buttons a hint names, by their icons: "Tap Filter" shows
+    /// the Filter button's icon before its name, since the buttons show
+    /// only their icons.
+    private static let buttonIcons = [("Filter", "line.3.horizontal.decrease"), ("Export", "square.and.arrow.up")]
+
+    static func withIcons(_ line: String) -> Text {
+        var text = Text(verbatim: "")
+        var rest = Substring(line)
+        while let match = nextIcon(in: rest) {
+            let (range, symbol) = match
+            // Verbatim pieces (no markdown); the icon stays with its name.
+            text = Text("\(text)\(Text(verbatim: String(rest[..<range.lowerBound])))\(Image(systemName: symbol))\(Text(verbatim: "\u{00A0}" + rest[range]))")
+            rest = rest[range.upperBound...]
+        }
+        return Text("\(text)\(Text(verbatim: String(rest)))")
+    }
+
+    /// The first button name in `line`, and its icon.
+    private static func nextIcon(in line: Substring) -> (Range<Substring.Index>, String)? {
+        buttonIcons
+            .compactMap { name, symbol in line.range(of: name).map { ($0, symbol) } }
+            .min { $0.0.lowerBound < $1.0.lowerBound }
     }
 
     private func hintLabel(_ hint: DemoTour.Hint) -> String {
@@ -323,15 +350,19 @@ struct DemoTourOverlay: View {
                 Button("Open folder", systemImage: "plus", action: openFolder)
                     .buttonStyle(.glassProminent)
                     .accessibilityIdentifier("demo.openFolder")
+                if tour.canTryKeys && keyboard {
+                    Button("Try the keys", action: tryKeys)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("demo.tryKeys")
+                }
                 HStack(spacing: 10) {
-                    Button("Done", action: stop)
+                    // Stay: the tour ends, the demo stays open to try more.
+                    Button("Stay in the demo", action: stop)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("demo.stay")
+                    Button("Done", action: finish)
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("demo.done")
-                    if tour.canTryKeys && keyboard {
-                        Button("Try the keys", action: tryKeys)
-                            .buttonStyle(.glass)
-                            .accessibilityIdentifier("demo.tryKeys")
-                    }
                 }
             }
         }
