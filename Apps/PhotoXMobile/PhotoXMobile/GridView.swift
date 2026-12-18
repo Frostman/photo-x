@@ -147,16 +147,19 @@ struct GridView: View {
                 .sheet(isPresented: $showingTVHelp) {
                     // A sheet can't be tapped away like the popover: Done.
                     NavigationStack {
-                        TVHelp().toolbar {
+                        // Scrolls at large text sizes on the closed Duo.
+                        ScrollView { TVHelp() }.toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 SheetBarButton(title: "Done", systemImage: "checkmark") { showingTVHelp = false }
                                     .accessibilityIdentifier("tv.help.done")
                             }
                         }
                     }
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
                     .appTextSize()
                 }
+                // Connected: the how-to is done, as with the popover.
+                .onChange(of: model.tv.available) { showingTVHelp = false }
                 #if DEBUG
                 .sheet(isPresented: $testUnsavedList) { UnsavedList().appTextSize() }
                 .onAppear { if TestLaunch.current.unsavedList { testUnsavedList = true } }
