@@ -251,10 +251,12 @@ struct ShareButton: View {
     /// window to look in).
     var inColumn = false
     var windowAnchor: Anchor? = nil
+    /// The column's side, from the viewer: an item the system draws may
+    /// not get the environment.
+    var columnEdge: HorizontalEdge? = nil
     /// Shows an alert (title, message) for it: in the column the item may be
     /// in the overflow menu, where its own alerts can't show.
     var report: ((_ title: String, _ message: String) -> Void)? = nil
-    @Environment(\.barColumn) private var column
     @State private var preparing = false
     @State private var demoNote = false
     @State private var problem: String?
@@ -359,7 +361,7 @@ struct ShareButton: View {
         if let item = ColumnItems.view("viewer.share", in: viewer.window) { return (item, item.bounds) }
         // The column's side of the viewer (leading is the right in right-to-left).
         let rtl = viewer.effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let left = (column == .leading) != rtl
+        let left = (columnEdge == .leading) != rtl
         let edge = left ? viewer.bounds.minX : viewer.bounds.maxX - 1
         return (viewer, CGRect(x: edge, y: viewer.bounds.minY + 40, width: 1, height: 1))
     }

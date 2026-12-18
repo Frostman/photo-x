@@ -663,7 +663,7 @@ struct ViewerView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
                             isCurrent: { [model] id in model.current.id == id }, demo: app.isDemo,
-                            inColumn: true, windowAnchor: windowAnchor,
+                            inColumn: true, windowAnchor: windowAnchor, columnEdge: column,
                             report: { shareNote = ShareNote(title: $0, message: $1) })
             }
             .visibilityPriority(.low)
