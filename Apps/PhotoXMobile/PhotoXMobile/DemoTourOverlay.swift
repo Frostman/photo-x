@@ -331,10 +331,11 @@ struct DemoTourOverlay: View {
                 Text(next.title).font(.headline)
                 Text(next.intro).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 HStack(spacing: 10) {
-                    // Before chapter 1 nothing is done yet: Stop, like the bar.
-                    Button(n == 0 ? "Stop" : "Done", action: stop)
+                    // Stop, like the bar: ends the tour, the demo stays open.
+                    // (Done is only on the end card, and goes home.)
+                    Button("Stop", action: stop)
                         .buttonStyle(.glass)
-                        .accessibilityIdentifier("demo.done")
+                        .accessibilityIdentifier("demo.chapterStop")
                     Button("Start") { tour.nextChapter() }
                         .buttonStyle(.glassProminent)
                         .accessibilityIdentifier("demo.nextChapter")

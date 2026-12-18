@@ -76,8 +76,9 @@ final class DemoTourTests: XCTestCase {
         app.launch()
         try chaptersOneAndTwo(app)
 
-        // Done ends the tour, the demo stays open, your settings back.
-        element(app, "demo.done").tap()
+        // Stop between chapters ends the tour, the demo stays open, your settings back.
+        XCTAssertEqual(element(app, "demo.chapterStop").label, "Stop")
+        element(app, "demo.chapterStop").tap()
         let after = try waitFor(app, step: nil)
         XCTAssertEqual(after.demo, true, "the demo shoot stays open after the tour")
         XCTAssertEqual(after.showFilmstrip, false, "your settings back after the tour")
@@ -259,7 +260,7 @@ final class DemoTourTests: XCTestCase {
         let card = element(app, "demo.chapterDone")
         XCTAssertTrue(card.waitForExistence(timeout: 5), "chapter 1's card")
         XCTAssertTrue(card.staticTexts["Look around"].exists)
-        XCTAssertTrue(element(app, "demo.done").label == "Stop")
+        XCTAssertEqual(element(app, "demo.chapterStop").label, "Stop")
         element(app, "demo.nextChapter").tap()
         return try waitFor(app, step: "1.1")
     }
