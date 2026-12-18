@@ -5,7 +5,7 @@ import Testing
 
 /// The folder info's date range, in the device's date style.
 struct FolderInfoTests {
-    @Test func oneDayShowsTheDateOnceTwoDaysBoth() {
+    @Test @MainActor func oneDayShowsTheDateOnceTwoDaysBoth() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
         let locale = Locale(identifier: "en_GB")
