@@ -5,12 +5,41 @@ import XCTest
 final class WindowsTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
+    /// At the test's end, leaves the app so it closes the windows the test
+    /// opened while they're still connected (`-PhotoXSecondWindow`): iPadOS
+    /// brings them back hidden at the next launch, where the "Hidden
+    /// Windows" pill covers the start screen, and can't close them then.
+    @MainActor
+    private func closeOtherWindowsAtTheEnd(_ app: XCUIApplication) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        addTeardownBlock { [self] in
+            guard app.state == .runningForeground else { return }
+            XCUIDevice.shared.press(.home)
+            _ = app.wait(for: .runningBackground, timeout: 10)
+            Thread.sleep(forTimeInterval: 2)
+            app.activate()
+            let deadline = Date().addingTimeInterval(10)
+            while windowSessions(app) != 1, Date() < deadline { Thread.sleep(forTimeInterval: 0.3) }
+            XCTAssertEqual(windowSessions(app), 1, "the test's other windows didn't close")
+        }
+    }
+
+    private struct Snapshot: Decodable { var windowSessions: Int? }
+
+    @MainActor
+    private func windowSessions(_ app: XCUIApplication) -> Int? {
+        let element = app.descendants(matching: .any).matching(identifier: "test.snapshot").firstMatch
+        guard element.waitForExistence(timeout: 5), let json = element.value as? String else { return nil }
+        return (try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)))?.windowSessions
+    }
+
     @MainActor
     func testASecondWindowCantOpenTheSameFolder() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "several windows: iPad")
         let app = XCUIApplication()
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:6", "-PhotoXSecondWindow", "same"]
         app.launch()
+        closeOtherWindowsAtTheEnd(app)
 
         let message = app.staticTexts["start.message"]
         XCTAssertTrue(message.waitForExistence(timeout: 30), "the second window never tried the folder")
@@ -32,6 +61,7 @@ final class WindowsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:6", "-PhotoXSecondWindow", "empty"]
         app.launch()
+        closeOtherWindowsAtTheEnd(app)
 
         // The second window opens on the start screen; the first keeps its
         // shoot. Phones (the Duo too): only where the system offers windows.

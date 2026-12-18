@@ -46,6 +46,8 @@ struct TestSnapshot: Codable, Equatable {
     /// The screen's cameras and other occluded regions, in the window:
     /// x, y, width, height each (the Duo's outer screen has its camera).
     var occlusions: [[Double]]?
+    /// The app's windows, open or hidden (iPad).
+    var windowSessions: Int?
     /// The last key press the viewer's key responder saw.
     var lastPress: String?
     /// How far the details panel was pulled past its top, at most.
@@ -247,6 +249,8 @@ struct TestSnapshotView: View {
     @Environment(WindowModel.self) private var model
     @State private var hinge: String?
     @State private var occlusions: [[Double]]?
+    /// Read when a window comes to the front or closes: not model state.
+    @State private var windowSessions = 0
 
     var body: some View {
         if TestLaunch.current.uiTest {
@@ -258,6 +262,9 @@ struct TestSnapshotView: View {
                 .allowsHitTesting(false)
                 .background(HingeReader { hinge = $0 })
                 .background(OcclusionReader { occlusions = $0 })
+                .onAppear(perform: readWindows)
+                .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in readWindows() }
+                .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { _ in readWindows() }
         }
     }
 
@@ -265,7 +272,12 @@ struct TestSnapshotView: View {
         var snapshot = TestSnapshot(model)
         snapshot.hinge = hinge
         snapshot.occlusions = occlusions
+        snapshot.windowSessions = windowSessions
         return snapshot.json
+    }
+
+    private func readWindows() {
+        windowSessions = UIApplication.shared.openSessions.count
     }
 }
 

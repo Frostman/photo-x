@@ -4,6 +4,7 @@ import ImageIO
 import PhotoXExport
 import PhotoXFiles
 import PhotoXModel
+import UIKit
 import UniformTypeIdentifiers
 
 /// Launch arguments for UI tests (Debug builds only; Release and TestFlight
@@ -247,6 +248,7 @@ enum TestLaunch {
     static func apply(to model: WindowModel) async -> Bool {
         guard !applied else { return false }
         applied = true
+        if current.secondWindow != nil { closeOtherWindowsOnLeaving() }
         defer { openedFixture = model.openFolder }
         if current.resetGrid { model.resetAllGridColumns() }
         guard let fixture = current.fixture else { return true }
@@ -274,6 +276,24 @@ enum TestLaunch {
         model.filter = filter
         model.filterBarOpen = current.filterBar
         return true
+    }
+
+    /// Windows tests (`-PhotoXSecondWindow`): leaving the app closes every
+    /// window but one while they're all still connected. iPadOS would
+    /// otherwise bring them back hidden at the next launch, where the
+    /// "Hidden Windows" pill covers the start screen, and it can't close a
+    /// window that isn't connected.
+    @MainActor
+    private static func closeOtherWindowsOnLeaving() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                let app = UIApplication.shared
+                guard let keep = app.openSessions.first(where: { $0.scene != nil }) else { return }
+                for session in app.openSessions where session !== keep {
+                    app.requestSceneSessionDestruction(session, options: nil)
+                }
+            }
+        }
     }
 
     /// A later window: with `-PhotoXSecondWindow same` it tries the first
