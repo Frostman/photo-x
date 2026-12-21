@@ -257,6 +257,12 @@ final class LayoutTests: XCTestCase {
         for o in orientations {
             let name = rotate(app, o)
             checkControls(app, ["start.openFolder", "start.demo", "start.version"], "start \(name)")
+            // Settings: PhotoX's own button, or on the Duo the column's item.
+            if let side = try barColumn(app) {
+                checkInColumn(app, ["start.settings"], side, "start \(name)")
+            } else {
+                checkControls(app, ["start.settings"], "start \(name)")
+            }
             screenshot(app, "start-\(name)")
         }
     }

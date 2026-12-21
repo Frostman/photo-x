@@ -9,7 +9,9 @@ struct RootView: View {
     var body: some View {
         switch model.screen {
         case .start(let message):
-            StartView(message: message)
+            // In the column's stack: on the iPhone Duo its Settings button
+            // goes in the system's column, like the grid's.
+            ColumnBarHost { StartView(message: message) }
         case .indexing(let state):
             IndexingView(state: state)
         case .shoot:
@@ -70,6 +72,9 @@ struct StartView: View {
     var message: String?
     @State private var picking = false
     @State private var showingAbout = false
+    @State private var showingSettings = false
+    /// The side of the iPhone Duo's column (nil: none).
+    @Environment(\.barColumn) private var column
 
     var body: some View {
         // Scrolls only when it doesn't fit (iPhone landscape, large text).
@@ -81,6 +86,27 @@ struct StartView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .overlay(alignment: .topTrailing) {
+            if column == nil {
+                settingsButton
+                    .labelStyle(.iconButton)
+                    .buttonStyle(.glass)
+                    .padding(.trailing, 16)
+                    .padding(.top, 8)
+            }
+        }
+        .toolbar {
+            if column != nil {
+                ToolbarItem(placement: .topBarTrailing) { settingsButton }
+            }
+        }
+        .columnBarVisibility(column)
+        .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
+    }
+
+    private var settingsButton: some View {
+        Button("Settings", systemImage: "gearshape") { showingSettings = true }
+            .accessibilityIdentifier("start.settings")
     }
 
     private var content: some View {
