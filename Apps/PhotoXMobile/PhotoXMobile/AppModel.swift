@@ -29,6 +29,8 @@ final class AppModel {
         didSet { if demoCardDone != oldValue { defaults.set(demoCardDone, forKey: Self.demoCardKey) } }
     }
     static let demoCardKey = "demoCardDone"
+    /// Snow on the start screen and the holiday icon, in season.
+    let holiday: HolidayModel
     /// Benchmarks, checks and every folder open's time.
     let labs: LabsModel
     /// Labs' card test (Dangerous section).
@@ -58,6 +60,7 @@ final class AppModel {
          photosLibrary: any PhotosLibrary = PhotoKitLibrary(), photosAlbums: any PhotosAlbums = PhotoKitLibrary(),
          photosRecordURL: URL = ExportModel.recordURL, journalURL: URL = AppModel.defaultJournalURL, labsURL: URL? = LabsModel.defaultHistoryURL,
          cardTestURL: URL? = CardTestModel.defaultURL, defaults: UserDefaults = .standard,
+         today: @escaping () -> Date = Date.init, switchesIcon: Bool = !AppModel.inUnitTests,
          slowWritesAfter: Duration = .seconds(10)) {
         self.fileSystem = fileSystem
         labs = LabsModel(historyURL: labsURL)
@@ -70,6 +73,7 @@ final class AppModel {
         self.defaults = defaults
         settings = AppSettings(defaults: defaults)
         demoCardDone = defaults.bool(forKey: Self.demoCardKey)
+        holiday = HolidayModel(defaults: defaults, today: today, switchesIcon: switchesIcon)
         columnCounts = defaults.dictionary(forKey: Self.gridColumnsKey) as? [String: Int] ?? [:]
         // Saved by window width before 0.466; not used any more.
         defaults.removeObject(forKey: "grid.columns")
@@ -108,6 +112,11 @@ final class AppModel {
     }
 
     @ObservationIgnored private var sceneObservers: [any NSObjectProtocol] = []
+
+    /// This process hosts unit tests: nothing there may change the app icon.
+    nonisolated static var inUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
 
     // MARK: Demo
 

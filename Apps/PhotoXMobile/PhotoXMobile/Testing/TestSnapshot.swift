@@ -115,6 +115,12 @@ struct TestSnapshot: Codable, Equatable {
     var exportAddAgain: Bool?
     var exportAdded: Int?
     var photosFakeAdded: Int?
+    /// The start screen shows snow (in season, switch on).
+    var holidaySnow: Bool
+    /// The holiday theme's season, by the (pinned) date.
+    var holidaySeason: Bool
+    /// The app icon as PhotoX last read it (nil: the usual one).
+    var appIcon: String?
 
     @MainActor init(_ model: WindowModel) {
         cardTestState = switch model.cardTest.state {
@@ -175,6 +181,9 @@ struct TestSnapshot: Codable, Equatable {
         }
         labsLastError = model.labs.contents.runs.first?.error
         unsavedElsewhere = model.unsavedElsewhere.count
+        holidaySnow = model.app.holiday.showsSnow
+        holidaySeason = model.app.holiday.inSeason
+        appIcon = model.app.holiday.currentIcon
         demoStep = model.tour?.stateID
         tvAvailable = model.tv.available
         tvOn = model.tv.on

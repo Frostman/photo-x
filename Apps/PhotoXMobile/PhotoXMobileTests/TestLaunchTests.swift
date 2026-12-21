@@ -15,6 +15,17 @@ struct TestLaunchTests {
         #expect(TestLaunch.parse(["app", "-PhotoXSlowReads", "0"]).slowReadsMs == nil)
     }
 
+    @Test func parsesThePinnedDay() throws {
+        let day = try #require(TestLaunch.parse(["app", "-PhotoXToday", "2026-12-10"]).today)
+        let parts = HolidayModel.calendar.dateComponents([.year, .month, .day], from: day)
+        #expect(parts.year == 2026 && parts.month == 12 && parts.day == 10)
+        #expect(TestLaunch.parse(["app", "-PhotoXToday", "December"]).today == nil)
+        #expect(TestLaunch.parse(["app", "-PhotoXToday", "2026-02-30"]).today == nil)
+        #expect(TestLaunch.parse(["app", "-PhotoXToday", "2026-13-01"]).today == nil)
+        // The unit-test host never changes the app icon.
+        #expect(!TestLaunch.switchesIcon)
+    }
+
     @Test func ignoresMalformedValues() {
         #expect(TestLaunch.parse(["app", "-PhotoXFixture"]) == .init())
         #expect(TestLaunch.parse(["app", "-PhotoXFixture", "synthetic:x"]).fixture == nil)

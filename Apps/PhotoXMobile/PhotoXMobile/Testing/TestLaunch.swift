@@ -48,6 +48,9 @@ import UniformTypeIdentifiers
 ///   waits that much longer before it shows (time to leave the app).
 /// - `-PhotoXPhotosFake YES`: export to Photos goes to an in-memory fake
 ///   (two albums, access granted), with a fresh record of what was added.
+/// - `-PhotoXToday <yyyy-MM-dd>`: the holiday theme goes by this date, and
+///   only then may the app icon change. Without it UI tests run on a day
+///   outside the season (15 June) and never change the icon.
 enum TestLaunch {
     enum Fixture: Equatable {
         case synthetic(count: Int)
@@ -83,6 +86,8 @@ enum TestLaunch {
         /// Opens a second window after the first: "empty" (start screen) or
         /// "same" (it tries the first window's fixture folder too).
         var secondWindow: String?
+        /// `-PhotoXToday`: noon on that day, local time.
+        var today: Date?
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -131,6 +136,8 @@ enum TestLaunch {
                 if value == "empty" || value == "same" { options.secondWindow = value }
             case "-PhotoXFilterDays":
                 options.filterDays = (value ?? "").split(separator: ",").map(String.init)
+            case "-PhotoXToday":
+                options.today = value.flatMap(day)
             default:
                 break
             }
@@ -150,6 +157,33 @@ enum TestLaunch {
         } else if let kind = ScoreKind.all.first(where: { $0.description == item }) {
             filter.kinds.insert(kind)
         }
+    }
+
+    /// Noon on `yyyy-MM-dd`, local time, in the holiday's (Gregorian)
+    /// calendar. Nil for a day that doesn't exist (2026-02-30).
+    private static func day(_ value: String) -> Date? {
+        let parts = value.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        let calendar = HolidayModel.calendar
+        let wanted = DateComponents(year: parts[0], month: parts[1], day: parts[2])
+        guard let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)),
+              calendar.dateComponents([.year, .month, .day], from: date) == wanted else { return nil }
+        return date
+    }
+
+    /// Today for the holiday theme: in UI tests the pinned day, or one
+    /// outside the season.
+    static var today: () -> Date {
+        guard current.uiTest else { return Date.init }
+        let day = current.today ?? Self.day("2026-06-15")!
+        return { day }
+    }
+
+    /// The app icon changes only outside tests, or in a UI test that pins
+    /// the date (`-PhotoXToday`).
+    static var switchesIcon: Bool {
+        guard !AppModel.inUnitTests else { return false }
+        return !current.uiTest || current.today != nil
     }
 
     private static func fixture(_ value: String) -> Fixture? {
@@ -186,7 +220,9 @@ enum TestLaunch {
     /// Saved grid columns are kept (a test checks they survive a relaunch).
     @MainActor static let defaults: UserDefaults = {
         if current.uiTest {
-            for key in AppSettings.keys + [RecentAlbums.key] { UserDefaults.standard.removeObject(forKey: key) }
+            for key in AppSettings.keys + [RecentAlbums.key, HolidayModel.snowKey, HolidayModel.iconKey] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
             // The start screen's demo card stays away unless a test asks
             // for it (`-demoCardDone NO`).
             UserDefaults.standard.set(true, forKey: AppModel.demoCardKey)

@@ -222,6 +222,9 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.hundredPercent")
                 }
+                if app.app.holiday.inSeason {
+                    HolidaySettings(holiday: app.app.holiday)
+                }
                 Section {
                     Picker("Text size", selection: $settings.textSize) {
                         Text("System").tag(DynamicTypeSize?.none)
@@ -329,7 +332,29 @@ struct SettingsView: View {
     }
 }
 
+/// Settings → Holiday, shown only in season (1 December – 7 January).
+private struct HolidaySettings: View {
+    @Bindable var holiday: HolidayModel
+
+    var body: some View {
+        Section {
+            Toggle("Snow on the start screen", isOn: $holiday.snow)
+                .accessibilityIdentifier("settings.holiday.snow")
+            if UIApplication.shared.supportsAlternateIcons {
+                Toggle("Holiday icon", isOn: $holiday.icon)
+                    .accessibilityIdentifier("settings.holiday.icon")
+            }
+        } header: {
+            Text("Holiday")
+        } footer: {
+            Text(UIApplication.shared.supportsAlternateIcons
+                ? "Until 7 January. Changing the icon shows a message from iOS." : "Until 7 January.")
+        }
+    }
+}
+
 /// Which rating buttons the viewer shows, and their order (top to bottom).
+
 struct RatingButtonsSettings: View {
     @Environment(WindowModel.self) private var app
 

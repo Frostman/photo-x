@@ -75,6 +75,7 @@ struct StartView: View {
     @State private var showingSettings = false
     /// The side of the iPhone Duo's column (nil: none).
     @Environment(\.barColumn) private var column
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         // Scrolls only when it doesn't fit (iPhone landscape, large text).
@@ -85,6 +86,12 @@ struct StartView: View {
                     .frame(minHeight: proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
+        }
+        // In season: snow behind it all (Settings → Holiday).
+        .background {
+            if model.app.holiday.showsSnow {
+                HolidaySnow(paused: picking || showingAbout || showingSettings || phase != .active)
+            }
         }
         .overlay(alignment: .topTrailing) {
             if column == nil {
@@ -102,6 +109,14 @@ struct StartView: View {
         }
         .columnBarVisibility(column)
         .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
+        .task(id: phase) {
+            // The holiday icon changes only here, with the start screen on
+            // the front and never during launch: iOS's message about it
+            // then never covers a photo.
+            guard phase == .active else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { model.app.holiday.applyIcon() }
+        }
     }
 
     private var settingsButton: some View {

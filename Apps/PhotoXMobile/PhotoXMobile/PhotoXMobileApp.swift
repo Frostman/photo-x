@@ -30,7 +30,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         AppModel(fileSystem: TestLaunch.fileSystem, photosLibrary: TestLaunch.photosLibrary,
                  photosAlbums: TestLaunch.photosAlbums, photosRecordURL: TestLaunch.photosRecordURL,
                  journalURL: TestLaunch.journalURL, labsURL: TestLaunch.labsURL,
-                 cardTestURL: TestLaunch.cardTestURL, defaults: TestLaunch.defaults)
+                 cardTestURL: TestLaunch.cardTestURL, defaults: TestLaunch.defaults,
+                 today: TestLaunch.today, switchesIcon: TestLaunch.switchesIcon)
         #else
         AppModel()
         #endif
