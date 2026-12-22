@@ -11,9 +11,12 @@ import PhotoXSMB
 final class SMBFileSystem: FileSystem, @unchecked Sendable {
     static let scheme = "photox-smb"
     let pool: SMBPool
+    /// How whole files (anything over one piece) are read.
+    let plan: SMBReadPlan
 
-    init(pool: SMBPool) {
+    init(pool: SMBPool, plan: SMBReadPlan = .oneAtATime) {
         self.pool = pool
+        self.plan = plan
     }
 
     /// The URL of a path inside the share ("" for its root).
@@ -41,7 +44,11 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
     }
 
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
-        try call(.read, file) { (c: SMBConnection) throws(SMBError) in try c.read(Self.path(file), offset: offset, length: length) }
+        do throws(SMBError) {
+            return try pool.read(Self.path(file), offset: offset, length: length, plan: plan)
+        } catch {
+            throw FileSystemError(.read, name: file.lastPathComponent, code: error.code)
+        }
     }
 
     private func call<T>(_ operation: FileSystemError.Operation, _ url: URL,
@@ -69,9 +76,12 @@ final class SMBTransferRoute: TransferRoute, @unchecked Sendable {
     /// scratch call refuses). Never the share's root.
     let scratch: String?
 
-    init(pool: SMBPool, photoPath: String, scratch: String?) {
+    let plan: SMBReadPlan
+
+    init(pool: SMBPool, photoPath: String, scratch: String?, plan: SMBReadPlan = .oneAtATime) {
         self.pool = pool
-        photos = SMBFileSystem(pool: pool)
+        self.plan = plan
+        photos = SMBFileSystem(pool: pool, plan: plan)
         photoFolder = SMBFileSystem.url(photoPath)
         self.scratch = scratch.flatMap(DirectSMBModel.cleanPath).flatMap { $0.isEmpty ? nil : $0 }
     }
@@ -127,7 +137,12 @@ final class SMBTransferRoute: TransferRoute, @unchecked Sendable {
     }
 
     func read(scratch path: String) throws -> Data {
-        try call(.read, path) { connection, full throws(SMBError) in try connection.read(full) }
+        let full = try full(path)
+        do throws(SMBError) {
+            return try pool.read(full, plan: plan)
+        } catch {
+            throw FileSystemError(.read, name: (path as NSString).lastPathComponent, code: error.code)
+        }
     }
 
     func removeFile(_ path: String) throws {

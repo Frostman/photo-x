@@ -111,6 +111,27 @@ struct DirectSMBTests {
         let saved = defaults.dictionary(forKey: DirectSMBModel.formKey) ?? [:]
         #expect(!saved.values.contains { ($0 as? String)?.hasPrefix("secret-") == true })
     }
+
+    @Test func theReadSettingIsRemembered() {
+        let defaults = UserDefaults(suiteName: "DirectSMBTests-\(UUID())")!
+        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == .oneAtATime)
+        DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan = SMBReadPlan(pieces: 4, pieceSize: 2 << 20)
+        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == SMBReadPlan(pieces: 4, pieceSize: 2 << 20))
+        // A setting the picker no longer has falls back to one at a time.
+        defaults.set("3:12345", forKey: DirectSMBModel.readPlanKey)
+        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == .oneAtATime)
+    }
+
+    @Test func readSettingsSummariesAreMiddleFastestSlowest() {
+        #expect(ReadSweep.summary([]) == "–")
+        #expect(ReadSweep.summary([80]) == "80.0")
+        #expect(ReadSweep.summary([79.5, 140, 120.2]) == "120 (140–79.5)")
+        #expect(ReadSweep.summary([60, 80, 100, 140]) == "90.0 (140–60.0)")
+        var sweep = ReadSweep(rounds: 1)
+        sweep.rows = [ReadSweep.Row(label: SMBReadPlan.oneAtATime.label, raw: [80], compressed: [60])]
+        let text = sweep.text(header: [("Device", "iPhone19,4")], current: .oneAtATime)
+        #expect(text.contains("1 × largest (in use)") && text.contains("Device: iPhone19,4"))
+    }
 }
 
 /// Against a throwaway SMB test server on this Mac (the simulator shares
@@ -147,6 +168,24 @@ struct DirectSMBServerTests {
                 == local.read(localFolder.appending(path: name), offset: 0, length: 4096))
         }
         #expect(throws: FileSystemError.self) { try fs.read(folder.appending(path: "no-such-file"), offset: 0, length: 1) }
+    }
+
+    /// Every read setting, and Files (here: the same folder, locally),
+    /// reads the files whole with no errors.
+    @Test func theReadSettingsComparisonRunsEverySetting() {
+        let pool = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        defer { pool.disconnect() }
+        let sweep = ReadSweep.run(pool: pool, folder: "shoot", filesFolder: t.root.appending(path: "shoot"), rounds: 2,
+                                  cancelled: { false })
+        #expect(sweep.error == nil, "\(sweep.error ?? "")")
+        #expect(sweep.rows.map(\.label) == ReadSweep.plans.map(\.label) + ["Files"])
+        for row in sweep.rows {
+            #expect(row.raw.count == 2 && row.compressed.count == 2 && (row.raw + row.compressed).allSatisfy { $0 > 0 }, "\(row.label)")
+        }
+        // A Files folder that isn't the same one is refused, not timed.
+        let other = ReadSweep.run(pool: pool, folder: "shoot", filesFolder: t.root.appending(path: "scratch"), rounds: 1,
+                                  cancelled: { false })
+        #expect(other.error?.contains("isn’t the same folder") == true && other.rows.isEmpty)
     }
 
     /// The whole transfer benchmark, local route against direct SMB, with

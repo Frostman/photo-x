@@ -148,7 +148,7 @@ struct DirectSMBView: View {
 
     private var benchmarkSection: some View {
         Section {
-            if model.running == "transfer" || model.running == "full" {
+            if model.running == "transfer" || model.running == "full" || model.running == "reads" {
                 HStack {
                     ProgressView()
                     Text(model.phase).monospacedDigit().accessibilityIdentifier("smb.progress")
@@ -171,6 +171,22 @@ struct DirectSMBView: View {
                     model.runFullBenchmark(screenPixels: screenPixels)
                 }
                 .disabled(!model.connected || model.running != nil)
+                Button("Compare read settings", systemImage: "slider.horizontal.3") { model.runReadSweep() }
+                    .disabled(!model.connected || model.nativeFolder == nil || model.running != nil)
+                    .accessibilityIdentifier("smb.compareReadSettings")
+            }
+            Picker("Whole-file reads", selection: Bindable(model).readPlan) {
+                ForEach(ReadSweep.plans, id: \.self) { plan in
+                    Text(plan == .oneAtATime ? "One at a time" : plan.label).tag(plan)
+                }
+            }
+            .disabled(model.running != nil)
+            .accessibilityIdentifier("smb.readPlan")
+            if let sweep = model.lastReadSweep {
+                NavigationLink("Last read settings comparison") {
+                    ReadSweepView(sweep: sweep, header: model.sweepHeader, current: model.readPlan)
+                }
+                .accessibilityIdentifier("smb.readSweepResult")
             }
             if let run = model.lastFullRun {
                 NavigationLink("Last whole-app run over direct SMB") {
@@ -186,7 +202,10 @@ struct DirectSMBView: View {
                 a time, and whole HIF/JPG and RAW files. The server's cache is warmed first, the same for both. Export \
                 writes synthetic files of your photos' sizes the way Export does, reads them back and removes them. \
                 Whole-app: Labs' own benchmark (indexing, viewer, RAW) through direct SMB; run Labs → Run benchmark on \
-                the same folder through Files to compare.
+                the same folder through Files to compare. Read settings: each photo read whole through Files and with every \
+                direct setting (one request at a time, or in pieces on several connections at once), back to back, \
+                before the next photo, so the Wi-Fi affects them alike. Whole-file reads: the setting Compare reads, \
+                the export and the whole-app run use (not the reliability test).
                 """)
         }
     }
@@ -269,6 +288,28 @@ struct DirectSMBView: View {
         let bounds = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds }.first
             ?? CGRect(x: 0, y: 0, width: 1000, height: 1000)
         return Int(max(bounds.width, bounds.height) * displayScale)
+    }
+}
+
+/// A read-settings comparison, as text to read and share.
+struct ReadSweepView: View {
+    let sweep: ReadSweep
+    let header: [(String, String)]
+    let current: SMBReadPlan
+
+    var body: some View {
+        let text = sweep.text(header: header, current: current)
+        ScrollView([.vertical, .horizontal]) {
+            Text(text)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .padding()
+                .accessibilityIdentifier("smb.readSweepText")
+        }
+        .navigationTitle("Read settings")
+        .toolbar {
+            ShareLink(item: text)
+        }
     }
 }
 
