@@ -188,11 +188,16 @@ final class DirectSMBModel {
     }
 
     static func explain(_ error: SMBError) -> String {
+        // libsmb2's own refusals over encryption carry no server status.
+        let message = error.message.lowercased()
+        if message.contains("encryption") || message.contains("cipher") {
+            return "The server requires encryption PhotoX can’t do (\(error.message)). PhotoX encrypts with AES-128-CCM over SMB 3."
+        }
         switch error.status {
         case SMBStatus.logonFailure: return "The server refused the user name or password."
         case SMBStatus.badNetworkName: return "The server has no share by that name."
         case SMBStatus.accessDenied:
-            return "Access denied. If the server requires encryption, PhotoX can’t connect yet (encryption is off in this prototype)."
+            return "Access denied. The user may not have access to this share, or the server requires an encryption cipher PhotoX doesn’t have (it has AES-128-CCM only)."
         default: break
         }
         if error.disconnected {
@@ -279,7 +284,7 @@ final class DirectSMBModel {
         let store = store
         var notes = ["Device": DeviceModel.identifier, "System": UIDevice.current.systemVersion]
         if case .connected(let info, _, _) = status {
-            notes["SMB"] = "\(info.dialect), signed, reads up to \(info.maxRead / 1024) KB, writes up to \(info.maxWrite / 1024) KB"
+            notes["SMB"] = "\(info.dialect), \(info.protection), \(info.authentication), reads up to \(info.maxRead / 1024) KB, writes up to \(info.maxWrite / 1024) KB"
         }
         let scratchNames = places
         task = Task {
@@ -339,8 +344,10 @@ final class DirectSMBModel {
         running = "full"
         phase = "Indexing…"
         let url = SMBFileSystem.url(folder)
+        var connection: String?
+        if case .connected(let info, _, _) = status { connection = "SMB \(info.dialect), \(info.protection)" }
         let context = LabsContext(device: DeviceModel.identifier, system: UIDevice.current.systemVersion, location: "directSMB",
-                                  folderName: (folder as NSString).lastPathComponent, volumeName: nil)
+                                  folderName: (folder as NSString).lastPathComponent, volumeName: nil, connection: connection)
         task = Task {
             let work = Task.detached(priority: .userInitiated) {
                 await Benchmark.run(url, using: SMBFileSystem(pool: pool), context: context, repeatRun: false, screenPixels: screenPixels,

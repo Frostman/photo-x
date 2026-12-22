@@ -207,6 +207,18 @@ struct LabsTests {
         #expect(text.contains("2 PhotoX windows open"))
     }
 
+    @Test func aDirectRunSaysHowItConnected() throws {
+        var context = Self.context
+        context.location = "directSMB"
+        context.connection = "SMB 3.1.1, encrypted (AES-128-CCM)"
+        let text = LabsReport.text(BenchmarkResult(date: Date(), context: context, repeatRun: false, thermalStart: "nominal"),
+                                   includeNames: false)
+        #expect(text.contains("direct SMB (SMB 3.1.1, encrypted (AES-128-CCM))"))
+        // Older records, without it, still load.
+        let old = try JSONDecoder().decode(LabsContext.self, from: Data(#"{"device":"iPad16,3","system":"27.2","location":"card","folderName":"A"}"#.utf8))
+        #expect(old.connection == nil)
+    }
+
     @Test func historyKeepsNewestFirstCapsAndSurvivesReload() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "photox-labs-\(UUID().uuidString)/labs.json")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

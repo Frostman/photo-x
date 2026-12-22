@@ -21,14 +21,19 @@ public struct LabsContext: Codable, Sendable, Equatable {
     /// PhotoX windows open during the run (nil: one, or recorded before
     /// windows): another window's work skews the numbers.
     public var windows: Int?
+    /// How a direct connection was made (`SMB 3.1.1, encrypted
+    /// (AES-128-CCM)`); nil for folders opened through Files.
+    public var connection: String?
 
-    public init(device: String, system: String, location: String, folderName: String, volumeName: String?, windows: Int? = nil) {
+    public init(device: String, system: String, location: String, folderName: String, volumeName: String?, windows: Int? = nil,
+                connection: String? = nil) {
         self.device = device
         self.system = system
         self.location = location
         self.folderName = folderName
         self.volumeName = volumeName
         self.windows = windows
+        self.connection = connection
     }
 }
 

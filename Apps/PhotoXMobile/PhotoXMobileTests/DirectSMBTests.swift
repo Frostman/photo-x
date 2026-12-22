@@ -17,6 +17,15 @@ struct DirectSMBTests {
         #expect(SMBFileSystem.path(SMBFileSystem.url("")) == "")
     }
 
+    @Test func encryptionRefusalsAreNamedNotBlamedOnTheNetwork() {
+        let refused = SMBError(operation: "connect", name: "photos", code: EACCES, status: 0, disconnected: true,
+                               message: "Server requires encryption on dialect 0x0210, which has no encryption")
+        #expect(DirectSMBModel.explain(refused).hasPrefix("The server requires encryption PhotoX can’t do"))
+        let lost = SMBError(operation: "connect", name: "photos", code: ECONNREFUSED, status: 0, disconnected: true,
+                            message: "Connection refused")
+        #expect(DirectSMBModel.explain(lost).hasPrefix("Couldn’t reach the server"))
+    }
+
     @Test func photosAreRAWAndHIFOnly() {
         #expect(DirectSMBModel.isPhoto("DSC00001.ARW"))
         #expect(DirectSMBModel.isPhoto("DSC00001.HIF"))

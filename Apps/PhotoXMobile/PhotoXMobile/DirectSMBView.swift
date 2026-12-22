@@ -40,7 +40,7 @@ struct DirectSMBView: View {
             } header: {
                 Text("Server")
             } footer: {
-                Text("The password stays in memory only until PhotoX quits; the rest is remembered on this device. Messages are signed, not encrypted: a server that requires encryption refuses this prototype.")
+                Text("The password stays in memory only until PhotoX quits; the rest is remembered on this device. Messages are encrypted (AES-128-CCM) when the server or the share asks for it, and signed otherwise. A server that allows only AES-GCM refuses PhotoX.")
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -104,9 +104,8 @@ struct DirectSMBView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Connected · SMB \(info.dialect) · \(photos.formatted()) photos · \(Int(ms)) ms", systemImage: "checkmark.circle")
                     .accessibilityIdentifier("smb.status")
-                Text("Reads up to \(info.maxRead / 1024) KB, writes up to \(info.maxWrite / 1024) KB at a time")
-                    .font(.caption).foregroundStyle(.secondary)
             }
+            connectionDetails(info)
             Button("Disconnect", role: .destructive) { model.disconnect() }
                 .disabled(model.running != nil)
         case .failed(let message):
@@ -115,6 +114,19 @@ struct DirectSMBView: View {
         case .idle:
             connectButton
         }
+    }
+
+    /// What the server agreed to, one row each.
+    @ViewBuilder private func connectionDetails(_ info: SMBSessionInfo) -> some View {
+        LabeledContent("Protocol", value: "SMB \(info.dialect)")
+        LabeledContent("Encryption") {
+            Text("\(Image(systemName: info.encrypted ? "lock.fill" : "lock.open")) \(info.encrypted ? "On · \(info.cipher ?? "?")" : "Off")")
+                .accessibilityIdentifier("smb.encryption")
+        }
+        LabeledContent("Signing", value: info.signing ?? (info.encrypted ? "Covered by encryption" : "Off"))
+        LabeledContent("Sign-in", value: info.authentication)
+        LabeledContent("Largest read", value: "\(info.maxRead / 1024) KB")
+        LabeledContent("Largest write", value: "\(info.maxWrite / 1024) KB")
     }
 
     private var connectButton: some View {

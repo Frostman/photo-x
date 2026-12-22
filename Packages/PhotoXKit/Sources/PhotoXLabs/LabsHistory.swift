@@ -203,6 +203,7 @@ public enum LabsReport {
             place += " “\(c.folderName)”"
             if let volume = c.volumeName { place += " on “\(volume)”" }
         }
+        if let connection = c.connection { place += " (\(connection))" }
         let windows = (c.windows ?? 1) > 1 ? " · \(c.windows ?? 1) PhotoX windows open" : ""
         return "\(title) · \(localTime(date))"
             + " · \(c.device), iOS \(c.system) · \(place)" + windows

@@ -79,6 +79,10 @@ final class DirectSMBTests: XCTestCase {
         XCTAssertGreaterThan(s.smbPhotos ?? 0, 0)
         let status = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Connected · SMB'")).firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 5), "the screen says it's connected")
+        // The test server (SMB 2.02) can't encrypt: the screen says so.
+        let encryption = app.descendants(matching: .any)["smb.encryption"].firstMatch
+        XCTAssertTrue(encryption.waitForExistence(timeout: 5), "the encryption row is shown")
+        XCTAssertTrue(encryption.label.contains("Off"), "encryption reads Off, got \(encryption.label)")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "direct-smb-connected"
         shot.lifetime = .keepAlways
