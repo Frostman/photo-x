@@ -42,6 +42,52 @@ final class DirectSMBTests: XCTestCase {
         field.typeText("\n")
     }
 
+    /// The Files pickers: tapping "Photo folder in Files" shows the folder
+    /// picker, and the folder chosen there (its own Open: the folder it
+    /// starts in) shows in the row.
+    @MainActor
+    func testFilesPickerSetsTheFolder() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES"]
+        app.launch()
+        XCTAssertTrue(element(app, "start.version").waitForExistence(timeout: 10))
+        element(app, "start.version").tap()
+        XCTAssertTrue(element(app, "about.labs").waitForExistence(timeout: 5))
+        element(app, "about.labs").tap()
+        let link = element(app, "labs.directSMB")
+        XCTAssertTrue(link.waitForExistence(timeout: 5), "Direct SMB in Labs")
+        link.tap()
+        let row = element(app, "smb.pick.folder")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the Files row")
+        XCTAssertTrue(row.label.contains("Choose"), "nothing picked yet: \(row.label)")
+        row.tap()
+        let open = app.buttons["Open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10), "the folder picker shows")
+        // It starts in Recents, where Open is off: go to On My iPhone/iPad.
+        let browse = app.buttons["Browse"].firstMatch
+        if browse.waitForExistence(timeout: 3), browse.isHittable { browse.tap() }
+        let local = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'On My'")).firstMatch
+        XCTAssertTrue(local.waitForExistence(timeout: 10), "On My iPhone/iPad in the picker")
+        local.tap()
+        let enabled = NSPredicate(format: "isEnabled == true")
+        expectation(for: enabled, evaluatedWith: open)
+        waitForExpectations(timeout: 10)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "direct-smb-picker"
+        shot.lifetime = .keepAlways
+        add(shot)
+        // A tap while the picker is still moving into the folder can be
+        // lost (the picker stays): let it settle, and tap again if needed.
+        sleep(1)
+        open.tap()
+        let picker = app.descendants(matching: .any)["Browse View (Picker)"]
+        if !picker.waitForNonExistence(timeout: 10), open.isHittable { open.tap() }
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        let picked = NSPredicate(format: "NOT (label CONTAINS 'Choose')")
+        expectation(for: picked, evaluatedWith: row)
+        waitForExpectations(timeout: 30)
+    }
+
     @MainActor
     func testDirectSMBOpensFromLabsAndConnects() throws {
         let app = XCUIApplication()

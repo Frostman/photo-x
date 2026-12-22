@@ -7,7 +7,11 @@ struct DirectSMBView: View {
     @Environment(WindowModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
+    /// Which row the Files picker is for. Kept apart from `showingPicker`:
+    /// SwiftUI closes the picker (clearing its binding) before it hands over
+    /// the folder.
     @State private var picking: Pick?
+    @State private var showingPicker = false
     @State private var soakMinutes = 15
 
     private enum Pick: Identifiable {
@@ -75,15 +79,14 @@ struct DirectSMBView: View {
         .navigationTitle("Direct SMB")
         .task { await model.checkAllowed() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { model.becameActive() } }
-        .fileImporter(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
-                      allowedContentTypes: [.folder]) { result in
+        .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
+            defer { picking = nil }
             guard case .success(let url) = result else { return }
             switch picking {
             case .folder: model.nativeFolder = url
             case .scratch: model.nativeScratch = url
             case nil: break
             }
-            picking = nil
         }
     }
 
@@ -136,10 +139,11 @@ struct DirectSMBView: View {
     }
 
     private func pickRow(_ title: String, _ url: URL?, _ pick: Pick) -> some View {
-        Button { picking = pick } label: {
+        Button { picking = pick; showingPicker = true } label: {
             LabeledContent(title, value: url?.lastPathComponent ?? "Choose…")
         }
         .disabled(model.running != nil)
+        .accessibilityIdentifier("smb.pick.\(pick)")
     }
 
     private var benchmarkSection: some View {
