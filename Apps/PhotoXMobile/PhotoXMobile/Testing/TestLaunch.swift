@@ -51,6 +51,8 @@ import UniformTypeIdentifiers
 /// - `-PhotoXToday <yyyy-MM-dd>`: the holiday theme goes by this date, and
 ///   only then may the app icon change. Without it UI tests run on a day
 ///   outside the season (15 June) and never change the icon.
+/// - `-PhotoXIconDelay <seconds>`: the start screen waits this long (not
+///   1 s) before it changes the app icon (time to open a sheet first).
 enum TestLaunch {
     enum Fixture: Equatable {
         case synthetic(count: Int)
@@ -88,6 +90,8 @@ enum TestLaunch {
         var secondWindow: String?
         /// `-PhotoXToday`: noon on that day, local time.
         var today: Date?
+        /// `-PhotoXIconDelay`, in seconds (0 ... 60).
+        var iconDelay: Int?
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -138,6 +142,8 @@ enum TestLaunch {
                 options.filterDays = (value ?? "").split(separator: ",").map(String.init)
             case "-PhotoXToday":
                 options.today = value.flatMap(day)
+            case "-PhotoXIconDelay":
+                options.iconDelay = value.flatMap { Int($0) }.flatMap { (0 ... 60).contains($0) ? $0 : nil }
             default:
                 break
             }

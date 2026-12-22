@@ -158,4 +158,36 @@ final class HolidayTests: XCTestCase {
         XCTAssertTrue(app.switches["settings.leftHanded"].waitForExistence(timeout: 5), "Settings opened")
         XCTAssertFalse(app.switches["settings.holiday.icon"].exists, "no Holiday section after the season")
     }
+
+    /// With Settings over the start screen the icon waits: no message
+    /// while it's open, then the message once it closes.
+    @MainActor
+    func testTheIconWaitsForTheSheetToClose() throws {
+        let app = XCUIApplication()
+        // Start from the usual icon.
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXToday", "2027-01-08"]
+        app.launch()
+        if try snapshot(app).appIcon != nil {
+            confirmIconMessage(app, "the usual icon first")
+            _ = try waitFor(app, "usual icon") { $0.appIcon == nil }
+        }
+        app.terminate()
+
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXToday", "2026-12-10", "-PhotoXIconDelay", "6"]
+        app.launch()
+        let gear = element(app, "start.settings")
+        XCTAssertTrue(gear.waitForExistence(timeout: 5))
+        gear.tap()
+        XCTAssertTrue(app.switches["settings.holiday.icon"].waitForExistence(timeout: 5), "Settings opened")
+        // Well past the delay: still the usual icon, no message.
+        RunLoop.current.run(until: Date().addingTimeInterval(9))
+        XCTAssertNil(try snapshot(app).appIcon, "no change while Settings is open")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "no message over Settings")
+        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.exists,
+                       "no message from iOS over Settings")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.switches["settings.holiday.icon"].waitForNonExistence(timeout: 5), "Settings closed")
+        confirmIconMessage(app, "the holiday icon once Settings closes")
+        _ = try waitFor(app, "holiday icon", timeout: 15) { $0.appIcon == "AppIconHoliday" }
+    }
 }

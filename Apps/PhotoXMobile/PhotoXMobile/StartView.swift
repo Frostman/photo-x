@@ -90,7 +90,7 @@ struct StartView: View {
         // In season: snow behind it all (Settings → Holiday).
         .background {
             if model.app.holiday.showsSnow {
-                HolidaySnow(paused: picking || showingAbout || showingSettings || phase != .active)
+                HolidaySnow(paused: covered || phase != .active)
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -109,15 +109,27 @@ struct StartView: View {
         }
         .columnBarVisibility(column)
         .sheet(isPresented: $showingSettings) { SettingsView().appTextSize() }
-        .task(id: phase) {
+        .task(id: phase == .active && !covered) {
             // The holiday icon changes only here, with the start screen on
-            // the front and never during launch: iOS's message about it
-            // then never covers a photo.
-            guard phase == .active else { return }
-            try? await Task.sleep(for: .seconds(1))
+            // the front and nothing over it, never during launch: iOS's
+            // message about it then never covers a photo, the folder picker
+            // or a sheet.
+            guard phase == .active, !covered else { return }
+            try? await Task.sleep(for: iconDelay)
             if !Task.isCancelled { model.app.holiday.applyIcon() }
         }
     }
+
+    /// How long the start screen waits before it changes the icon.
+    private var iconDelay: Duration {
+        #if DEBUG
+        if let seconds = TestLaunch.current.iconDelay { return .seconds(seconds) }
+        #endif
+        return .seconds(1)
+    }
+
+    /// A sheet or the folder picker is over the start screen.
+    private var covered: Bool { picking || showingAbout || showingSettings }
 
     private var settingsButton: some View {
         Button("Settings", systemImage: "gearshape") { showingSettings = true }

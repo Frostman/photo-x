@@ -22,6 +22,8 @@ struct TestLaunchTests {
         #expect(TestLaunch.parse(["app", "-PhotoXToday", "December"]).today == nil)
         #expect(TestLaunch.parse(["app", "-PhotoXToday", "2026-02-30"]).today == nil)
         #expect(TestLaunch.parse(["app", "-PhotoXToday", "2026-13-01"]).today == nil)
+        #expect(TestLaunch.parse(["app", "-PhotoXIconDelay", "6"]).iconDelay == 6)
+        #expect(TestLaunch.parse(["app", "-PhotoXIconDelay", "600"]).iconDelay == nil)
         // The unit-test host never changes the app icon.
         #expect(!TestLaunch.switchesIcon)
     }
