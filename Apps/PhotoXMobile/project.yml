@@ -17,6 +17,10 @@ options:
 packages:
   PhotoXKit:
     path: ../../Packages/PhotoXKit
+  # Direct SMB (Labs prototype): libsmb2 + PhotoX's Swift layer, one dynamic
+  # framework. Its library sources come from scripts/fetch-libsmb2.sh.
+  PhotoXSMB:
+    path: ../../Packages/PhotoXSMB
 
 settings:
   base:
@@ -53,6 +57,11 @@ targets:
           - PhotoXLabs
           - PhotoXExport
           - PhotoXDemo
+      - package: PhotoXSMB
+        product: PhotoXSMB
+        # A dynamic framework: copied into the app (without this a device
+        # build links it but doesn't ship it).
+        embed: true
     info:
       path: PhotoXMobile/Info.plist
       properties:

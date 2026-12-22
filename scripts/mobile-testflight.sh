@@ -75,6 +75,9 @@ DESCRIBE="v${MARKETING}-${SHA9}"
 OUT=build/mobile/testflight
 ARCHIVE="${OUT}/PhotoXMobile.xcarchive"
 rm -rf "${OUT}"; mkdir -p "${OUT}"
+# Fresh from the pinned commit, so what ships is exactly upstream's code
+# (the copy is gitignored: a local edit would pass the clean-tree checks).
+./scripts/fetch-libsmb2.sh --force
 (cd "${PROJECT_DIR}" && xcodegen generate --quiet)
 
 log "archive ${DESCRIBE} (build ${BUILD}) → ${OUT}/archive.log"

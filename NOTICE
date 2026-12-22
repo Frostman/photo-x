@@ -44,6 +44,20 @@ LibRaw
             satisfying LGPL 2.1 § 6 relink-ability.
 
 ----------------------------------------------------------------
+libsmb2 (mobile app only)
+----------------------------------------------------------------
+  License:  GNU Lesser General Public License v2.1 or later
+  Author:   Ronnie Sahlberg and contributors
+  Project:  https://github.com/sahlberg/libsmb2
+  Notes:    The SMB client behind the mobile app's direct SMB
+            connections. Built unmodified from the upstream commit
+            pinned in scripts/fetch-libsmb2.sh into its own dynamic
+            framework (PhotoXSMB.framework), so it can be replaced
+            with a modified build (LGPL 2.1 § 6). Includes the "RSA
+            Data Security, Inc. MD4 Message-Digest Algorithm".
+            See THIRD_PARTY_LICENSES/libsmb2-LGPL-2.1.txt.
+
+----------------------------------------------------------------
 ExifTool
 ----------------------------------------------------------------
   License:  Artistic License 1.0

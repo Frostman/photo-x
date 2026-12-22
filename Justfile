@@ -620,8 +620,11 @@ vm-status:
 # which is for the Mac app). Only the dedicated "PhotoX …" simulators are
 # used; see scripts/mobile-sim.sh. Everything builds into build/mobile/.
 
-# Regenerate Apps/PhotoXMobile/PhotoXMobile.xcodeproj from its project.yml.
+# Regenerate Apps/PhotoXMobile/PhotoXMobile.xcodeproj from its project.yml,
+# after fetching libsmb2's sources at their pinned commit if they're missing
+# or older (scripts/fetch-libsmb2.sh; a no-op once they're there).
 mobile-gen:
+    ./scripts/fetch-libsmb2.sh
     cd Apps/PhotoXMobile && xcodegen generate --quiet
 
 # Log: build/mobile/build.log; prints any compiler warnings.
@@ -680,6 +683,16 @@ kit-test:
     swift test --package-path Packages/PhotoXKit --scratch-path build/kit/.build > build/kit/test.log 2>&1 \
         || { grep -E "error:|✘" build/kit/test.log | head -40; exit 1; }
     grep -E "Test run with|skipped|warning:" build/kit/test.log || true
+
+# Runs on the host Mac with `swift test`; launches nothing and connects to
+# no server. Log: build/smb/test.log.
+# PhotoXSMB (direct SMB: libsmb2 + its Swift layer) unit tests on macOS.
+smb-test:
+    ./scripts/fetch-libsmb2.sh
+    mkdir -p build/smb
+    swift test --package-path Packages/PhotoXSMB --scratch-path build/smb/.build > build/smb/test.log 2>&1 \
+        || { grep -E "error:|✘" build/smb/test.log | head -40; exit 1; }
+    grep -E "Test run with|skipped|warning:" build/smb/test.log || true
 
 # Signs with the App Store Connect API key (cloud signing; Xcode caches a
 # development cert in the login keychain and profiles under ~/Library).
