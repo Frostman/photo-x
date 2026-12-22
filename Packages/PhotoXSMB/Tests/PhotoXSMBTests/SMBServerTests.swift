@@ -1,0 +1,115 @@
+import Darwin
+import Foundation
+import Testing
+@testable import PhotoXSMB
+
+/// Against a real SMB server, only when one is named: PHOTOX_SMB_TEST is
+/// `host:port:share:user:password` of a throwaway test server on this
+/// machine (never a NAS with photos on it), PHOTOX_SMB_TEST_ROOT the local
+/// folder it serves. The share needs `shoot/` with photos in it and an empty
+/// `scratch/`; the test writes only inside `scratch/` and removes what it
+/// made.
+enum SMBTestServer {
+    static var target: (server: SMBServer, password: String, root: URL)? {
+        let env = ProcessInfo.processInfo.environment
+        guard let spec = env["PHOTOX_SMB_TEST"], let root = env["PHOTOX_SMB_TEST_ROOT"] else { return nil }
+        let parts = spec.split(separator: ":", maxSplits: 4).map(String.init)
+        guard parts.count == 5, let port = Int(parts[1]) else { return nil }
+        let host = parts[0]
+        guard host == "127.0.0.1" || host == "localhost" else { return nil }
+        return (SMBServer(host: host, port: port, share: parts[2], user: parts[3]), parts[4], URL(filePath: root))
+    }
+}
+
+@Suite(.enabled(if: SMBTestServer.target != nil))
+struct SMBServerTests {
+    private var t: (server: SMBServer, password: String, root: URL) { SMBTestServer.target! }
+
+    @Test func listsStatsAndReadsTheSameBytes() throws {
+        let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let info = try connection.connect()
+        #expect(info.maxRead > 0)
+        let entries = try connection.list("shoot")
+        let local = try FileManager.default.contentsOfDirectory(atPath: t.root.appending(path: "shoot").path)
+        #expect(Set(entries.map(\.name)) == Set(local))
+        let name = try #require(entries.first { !$0.isDirectory }?.name)
+        let bytes = try Data(contentsOf: t.root.appending(path: "shoot/\(name)"))
+        #expect(try connection.stat("shoot/\(name)").size == Int64(bytes.count))
+        #expect(try connection.read("shoot/\(name)") == bytes)
+        #expect(try connection.read("shoot/\(name)", offset: 1000, length: 4096) == bytes[1000 ..< 5096])
+        #expect(try connection.read("shoot/\(name)", offset: Int64(bytes.count) - 10, length: 100).count == 10)
+        do {
+            _ = try connection.read("shoot/no-such-file")
+            Issue.record("read a missing file")
+        } catch {
+            #expect(error.code == ENOENT, "\(error) status \(String(error.status, radix: 16)) \(error.message)")
+            #expect(!error.disconnected)
+        }
+        // Still connected after a plain "not found".
+        #expect(connection.counts.connects == 1)
+    }
+
+    @Test func writesRenamesAndRemovesOnlyInScratch() throws {
+        let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let run = "scratch/photox-bench-\(UUID().uuidString.prefix(8).lowercased())"
+        try connection.makeFolder(run)
+        try connection.makeFolder("\(run)/a")
+        let data = Data((0 ..< 1_500_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        try connection.create("\(run)/a/.f.tmp", data: data)
+        try connection.rename("\(run)/a/.f.tmp", to: "\(run)/a/f.bin")
+        #expect(try connection.read("\(run)/a/f.bin") == data)
+        do {
+            try connection.create("\(run)/a/f.bin", data: data)
+            Issue.record("created over an existing file")
+        } catch {
+            #expect(error.code == EEXIST)
+        }
+        // Never a folder for a file, never a folder with something in it
+        // (this test server would remove it with everything inside).
+        #expect(throws: SMBError.self) { try connection.removeFile("\(run)/a") }
+        do {
+            try connection.removeFolder("\(run)/a")
+            Issue.record("removed a folder that isn't empty")
+        } catch {
+            #expect(error.code == ENOTEMPTY)
+            #expect(!error.disconnected)
+        }
+        #expect(try connection.read("\(run)/a/f.bin") == data)
+        #expect(throws: SMBError.self) { try connection.removeFolder("\(run)/a/f.bin") }
+        try connection.removeFile("\(run)/a/f.bin")
+        try connection.removeFolder("\(run)/a")
+        try connection.removeFolder(run)
+        #expect(try connection.list("scratch").isEmpty)
+    }
+
+    /// Refused; when the server says why (LOGON_FAILURE), not as a lost
+    /// connection, since retrying wouldn't help. (The impacket test server
+    /// answers a wrong password with a reply libsmb2 can't parse, so there
+    /// it's a dropped connection.)
+    @Test func aWrongPasswordIsRefused() {
+        let connection = SMBConnection(server: t.server, password: "wrong-\(UUID())", timeout: 5)
+        do {
+            try connection.connect()
+            Issue.record("connected with a wrong password")
+        } catch {
+            if error.status != 0 { #expect(!error.disconnected, "\(error)") }
+        }
+        #expect(connection.counts.connects == 0)
+    }
+
+    @Test func pathsWithAColonOrNULAreRefused() {
+        let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        #expect(throws: SMBError.self) { try connection.read("shoot/x:stream") }
+        #expect(throws: SMBError.self) { try connection.read("shoot/x\0y") }
+        #expect(connection.counts.connects == 0)
+    }
+
+    @Test func invalidateReconnectsAtTheNextCall() throws {
+        let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        _ = try connection.list("shoot")
+        connection.invalidate()
+        _ = try connection.list("shoot")
+        #expect(connection.counts.connects == 2)
+        #expect(connection.counts.reconnects == 1)
+    }
+}
