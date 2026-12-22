@@ -5,8 +5,8 @@
 // - CSMB2: libsmb2, the SMB client library (LGPL-2.1-or-later), compiled from
 //   its own sources. They aren't in the repo: scripts/fetch-libsmb2.sh puts
 //   them in Sources/CSMB2/vendor and Sources/CSMB2/include/smb2 at a pinned
-//   commit (gitignored). Only include/shim.h and include/module.modulemap
-//   are PhotoX's own.
+//   commit (gitignored). Only include/shim.h, include/module.modulemap and
+//   photox/ are PhotoX's own.
 // - PhotoXSMB: PhotoX's Swift layer over it (Apache-2.0, like the rest).
 //
 // Both ship as one dynamic framework inside the app, so libsmb2 stays a
@@ -26,7 +26,7 @@ let package = Package(
             name: "CSMB2",
             path: "Sources/CSMB2",
             exclude: ["vendor/internal", "vendor/COPYING", "vendor/LICENCE-LGPL-2.1.txt", "vendor/.commit"],
-            sources: ["vendor/lib"],
+            sources: ["vendor/lib", "photox"],
             publicHeadersPath: "include",
             cSettings: [
                 .define("HAVE_CONFIG_H"),

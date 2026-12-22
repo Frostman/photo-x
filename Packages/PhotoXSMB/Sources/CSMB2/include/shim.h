@@ -17,4 +17,22 @@ static inline void photox_smb2_clear_error(struct smb2_context *smb2) {
     smb2_set_error(smb2, "");
 }
 
+/// What a connected context agreed to (photox/security.c: libsmb2 has no
+/// public getter for these).
+struct photox_smb2_security {
+    /// SMB3 encryption is on for this session (libsmb2 turns it on when the
+    /// server or share requires it).
+    int encrypted;
+    /// Messages are signed. libsmb2 stops signing when the session is
+    /// encrypted, but keeps it (under the encryption) when only the share
+    /// requires encryption.
+    int signing;
+    /// The negotiated SMB2_ENCRYPTION_* cipher (SMB 3.1.1), or 0. Without
+    /// OpenSSL, libsmb2 offers only AES-128-CCM.
+    uint16_t cipher;
+    /// enum smb2_sec: how the session authenticated.
+    int auth;
+};
+void photox_smb2_get_security(struct smb2_context *smb2, struct photox_smb2_security *out);
+
 #endif

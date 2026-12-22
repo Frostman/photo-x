@@ -29,6 +29,8 @@ struct SMBServerTests {
         let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
         let info = try connection.connect()
         #expect(info.maxRead > 0)
+        // The test server (SMB 2.02) has no encryption: signed only.
+        #expect(!info.encrypted && info.signing == "HMAC-SHA256" && info.authentication == "NTLM")
         let entries = try connection.list("shoot")
         let local = try FileManager.default.contentsOfDirectory(atPath: t.root.appending(path: "shoot").path)
         #expect(Set(entries.map(\.name)) == Set(local))

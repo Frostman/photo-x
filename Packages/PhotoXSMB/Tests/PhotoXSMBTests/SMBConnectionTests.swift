@@ -1,3 +1,4 @@
+import CSMB2
 import Darwin
 import Foundation
 import Testing
@@ -17,6 +18,34 @@ struct SMBConnectionTests {
         #expect(SMBSessionInfo.dialectName(0x0311) == "3.1.1")
         #expect(SMBSessionInfo.dialectName(0x0210) == "2.1")
         #expect(SMBSessionInfo.dialectName(0x0999) == "0x0999")
+    }
+
+    @Test func securityHasItsNames() {
+        #expect(SMBSessionInfo.cipherName(0x0001, dialect: 0x0311) == "AES-128-CCM")
+        #expect(SMBSessionInfo.cipherName(0x0002, dialect: 0x0311) == "AES-128-GCM")
+        #expect(SMBSessionInfo.cipherName(0x0004, dialect: 0x0311) == "AES-256-GCM")
+        // SMB 3.0 and 3.0.2 don't negotiate one: AES-128-CCM is the only one.
+        #expect(SMBSessionInfo.cipherName(0, dialect: 0x0302) == "AES-128-CCM")
+        #expect(SMBSessionInfo.signingName(dialect: 0x0210) == "HMAC-SHA256")
+        #expect(SMBSessionInfo.signingName(dialect: 0x0300) == "AES-128-CMAC")
+        #expect(SMBSessionInfo.authenticationName(Int32(SMB2_SEC_NTLMSSP.rawValue)) == "NTLM")
+        #expect(SMBSessionInfo.authenticationName(Int32(SMB2_SEC_KRB5.rawValue)) == "Kerberos")
+    }
+
+    @Test func protectionSaysWhatIsOn() {
+        var security = photox_smb2_security(encrypted: 1, signing: 0, cipher: 0x0001, auth: Int32(SMB2_SEC_NTLMSSP.rawValue))
+        let sealed = SMBSessionInfo(dialect: 0x0311, maxRead: 1 << 20, maxWrite: 1 << 20, security: security)
+        #expect(sealed.encrypted && sealed.cipher == "AES-128-CCM" && sealed.signing == nil)
+        #expect(sealed.protection == "encrypted (AES-128-CCM)")
+        security = photox_smb2_security(encrypted: 0, signing: 1, cipher: 0x0001, auth: Int32(SMB2_SEC_NTLMSSP.rawValue))
+        let signed = SMBSessionInfo(dialect: 0x0311, maxRead: 1 << 20, maxWrite: 1 << 20, security: security)
+        #expect(!signed.encrypted && signed.cipher == nil && signed.signing == "AES-128-CMAC")
+        #expect(signed.protection == "signed (AES-128-CMAC), not encrypted")
+        // Only the share requires it: libsmb2 also keeps signing; encrypted wins.
+        security = photox_smb2_security(encrypted: 1, signing: 1, cipher: 0, auth: Int32(SMB2_SEC_NTLMSSP.rawValue))
+        let share = SMBSessionInfo(dialect: 0x0300, maxRead: 1 << 20, maxWrite: 1 << 20, security: security)
+        #expect(share.encrypted && share.cipher == "AES-128-CCM" && share.signing == nil)
+        #expect(share.protection == "encrypted (AES-128-CCM)")
     }
 
     @Test func statusesMapToErrnos() {

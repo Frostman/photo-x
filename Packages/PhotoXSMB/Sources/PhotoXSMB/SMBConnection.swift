@@ -35,6 +35,69 @@ public struct SMBSessionInfo: Sendable, Equatable, Codable {
     /// Largest single read and write the server allows, in bytes.
     public var maxRead: Int
     public var maxWrite: Int
+    /// Everything after logging in travels encrypted (SMB 3). libsmb2 turns
+    /// it on when the server or the share requires it, and only then.
+    public var encrypted: Bool
+    /// The cipher when encrypted: "AES-128-CCM" (the only one this build of
+    /// libsmb2 offers; it has no AES-GCM without OpenSSL).
+    public var cipher: String?
+    /// How messages are signed: "HMAC-SHA256" (SMB 2), "AES-128-CMAC"
+    /// (SMB 3). Nil when encrypted (encryption covers it) or unsigned.
+    public var signing: String?
+    /// "NTLM" (this build of libsmb2 has no Kerberos).
+    public var authentication: String
+
+    public init(dialect: String, maxRead: Int, maxWrite: Int, encrypted: Bool = false, cipher: String? = nil,
+                signing: String? = nil, authentication: String = "NTLM") {
+        self.dialect = dialect
+        self.maxRead = maxRead
+        self.maxWrite = maxWrite
+        self.encrypted = encrypted
+        self.cipher = cipher
+        self.signing = signing
+        self.authentication = authentication
+    }
+
+    /// How the session is protected, for a status line: "encrypted
+    /// (AES-128-CCM)", "signed (AES-128-CMAC), not encrypted".
+    public var protection: String {
+        if encrypted { return "encrypted (\(cipher ?? "?"))" }
+        if let signing { return "signed (\(signing)), not encrypted" }
+        return "not signed, not encrypted"
+    }
+
+    /// Reads the security state of a connected context.
+    init(dialect value: UInt16, maxRead: Int, maxWrite: Int, security: photox_smb2_security) {
+        self.init(dialect: Self.dialectName(value), maxRead: maxRead, maxWrite: maxWrite,
+                  encrypted: security.encrypted != 0,
+                  cipher: security.encrypted != 0 ? Self.cipherName(security.cipher, dialect: value) : nil,
+                  signing: security.encrypted == 0 && security.signing != 0 ? Self.signingName(dialect: value) : nil,
+                  authentication: Self.authenticationName(security.auth))
+    }
+
+    /// SMB 3.0 and 3.0.2 have one cipher, AES-128-CCM, and don't name it;
+    /// 3.1.1 negotiates one.
+    static func cipherName(_ value: UInt16, dialect: UInt16) -> String {
+        switch value {
+        case 0x0001: "AES-128-CCM"
+        case 0x0002: "AES-128-GCM"
+        case 0x0004: "AES-256-GCM"
+        case 0 where dialect < 0x0311: "AES-128-CCM"
+        default: String(format: "0x%04x", value)
+        }
+    }
+
+    /// libsmb2 signs with HMAC-SHA256 up to SMB 2.1 and AES-128-CMAC from 3.0.
+    static func signingName(dialect: UInt16) -> String {
+        dialect > 0x0210 ? "AES-128-CMAC" : "HMAC-SHA256"
+    }
+
+    static func authenticationName(_ value: Int32) -> String {
+        switch value {
+        case Int32(SMB2_SEC_KRB5.rawValue), Int32(SMB2_SEC_IAKERB.rawValue): "Kerberos"
+        default: "NTLM"
+        }
+    }
 
     static func dialectName(_ value: UInt16) -> String {
         switch value {
@@ -191,7 +254,7 @@ public final class SMBConnection: @unchecked Sendable {
     @discardableResult
     public func connect() throws(SMBError) -> SMBSessionInfo {
         try run("connect", "") { _ throws(SMBError) in }
-        return info ?? SMBSessionInfo(dialect: "?", maxRead: 0, maxWrite: 0)
+        return info ?? SMBSessionInfo(dialect: "?", maxRead: 0, maxWrite: 0, authentication: "?")
     }
 
     /// Ends the session (waits for a call in progress).
@@ -386,12 +449,11 @@ public final class SMBConnection: @unchecked Sendable {
             throw SMBError(operation: "connect", name: server.share, code: ENOMEM, status: 0, disconnected: true, message: "no memory")
         }
         smb2_set_version(made, SMB2_VERSION_ANY)
-        // Sign every message and check every reply; never encrypt (libsmb2
-        // would turn it on by itself for a server that asks: not without
-        // the owner's decision, see the export-compliance question).
+        // Sign every message and check every reply. Encryption is left to
+        // libsmb2's default: offered, and turned on when the server or the
+        // share requires it (never forced: a server without it still works).
         smb2_set_security_mode(made, UInt16(SMB2_NEGOTIATE_SIGNING_ENABLED | SMB2_NEGOTIATE_SIGNING_REQUIRED))
         smb2_set_sign(made, 1)
-        smb2_set_seal(made, 0)
         smb2_set_timeout(made, Int32(timeout))
         smb2_set_user(made, server.user)
         smb2_set_password(made, password)
@@ -410,8 +472,10 @@ public final class SMBConnection: @unchecked Sendable {
             var on: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         }
-        let info = SMBSessionInfo(dialect: SMBSessionInfo.dialectName(smb2_get_dialect(made)),
-                                  maxRead: Int(smb2_get_max_read_size(made)), maxWrite: Int(smb2_get_max_write_size(made)))
+        var security = photox_smb2_security()
+        photox_smb2_get_security(made, &security)
+        let info = SMBSessionInfo(dialect: smb2_get_dialect(made), maxRead: Int(smb2_get_max_read_size(made)),
+                                  maxWrite: Int(smb2_get_max_write_size(made)), security: security)
         lock.withLock {
             _info = info
             _counts.connects += 1
