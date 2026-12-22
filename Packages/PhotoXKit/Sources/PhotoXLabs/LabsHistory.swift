@@ -221,6 +221,7 @@ public enum LabsReport {
         case FolderLocation.Kind.card.rawValue: "card or drive"
         case FolderLocation.Kind.networkShare.rawValue: "network share"
         case FolderLocation.Kind.onDevice.rawValue: "on this device"
+        case "directSMB": "direct SMB"
         default: raw
         }
     }

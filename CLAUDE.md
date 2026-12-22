@@ -45,6 +45,11 @@ If a design needs to break one of these, raise it with the user before building 
      which may be on another card. It never writes into the folder it exports from. It only
      creates new files there, each under a temporary name and renamed once complete, and it
      replaces an existing file only when the user chooses Replace.
+   - One more: the **Labs transfer benchmark** (Dangerous, TestFlight only). Inside a scratch
+     folder the user picks for it, never a card and never the folder it reads photos from, it
+     may create one `photox-bench-<run>-<route>` folder per route (Files, direct SMB) with
+     nested folders and its own synthetic files, then delete exactly what it created, by
+     recorded name, non-recursively. Anything else found there is left and reported.
    - The one deletion allowed: the app's own temp file (`.<stem>.xmp.photox-next`) left by
      an interrupted write, and only after showing the user what it would have changed and
      the user chooses to discard it (or apply it).
