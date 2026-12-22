@@ -86,6 +86,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        # Direct SMB (Labs): connecting to a server on the local network.
+        NSLocalNetworkUsageDescription: PhotoX connects to the network shares (SMB servers) you add, to read your photos from them.
         # Export to Photos: add-only for the library; full access only to
         # list albums and check one for photos already there.
         NSPhotoLibraryAddUsageDescription: PhotoX adds the photos you export to your Photos library.
@@ -121,6 +123,10 @@ targets:
       - path: PhotoXMobileTests
     dependencies:
       - target: PhotoXMobile
+      # The app's own copy is used at run time (the tests run inside it).
+      - package: PhotoXSMB
+        product: PhotoXSMB
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.frostman.PhotoXMobileTests

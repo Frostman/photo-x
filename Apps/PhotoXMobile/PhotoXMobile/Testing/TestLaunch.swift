@@ -226,7 +226,7 @@ enum TestLaunch {
     /// Saved grid columns are kept (a test checks they survive a relaunch).
     @MainActor static let defaults: UserDefaults = {
         if current.uiTest {
-            for key in AppSettings.keys + [RecentAlbums.key, HolidayModel.snowKey, HolidayModel.iconKey] {
+            for key in AppSettings.keys + [RecentAlbums.key, HolidayModel.snowKey, HolidayModel.iconKey, DirectSMBModel.formKey] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
             // The start screen's demo card stays away unless a test asks

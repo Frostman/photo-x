@@ -1,0 +1,184 @@
+import Foundation
+import PhotoXFiles
+import PhotoXLabs
+import PhotoXSMB
+import Testing
+@testable import PhotoXMobile
+
+/// Labs → Direct SMB without a server: URLs, folder rules.
+@MainActor
+struct DirectSMBTests {
+    @Test func urlsCarryOnlyThePathInsideTheShare() {
+        let url = SMBFileSystem.url("Photos/2026 12 20")
+        #expect(url.scheme == "photox-smb")
+        #expect(url.host() == "direct")
+        #expect(SMBFileSystem.path(url) == "Photos/2026 12 20")
+        #expect(SMBFileSystem.path(url.appending(path: "DSC00001.ARW")) == "Photos/2026 12 20/DSC00001.ARW")
+        #expect(SMBFileSystem.path(SMBFileSystem.url("")) == "")
+    }
+
+    @Test func photosAreRAWAndHIFOnly() {
+        #expect(DirectSMBModel.isPhoto("DSC00001.ARW"))
+        #expect(DirectSMBModel.isPhoto("DSC00001.HIF"))
+        #expect(!DirectSMBModel.isPhoto("DSC00001.xmp"))
+        #expect(!DirectSMBModel.isPhoto("._DSC00001.ARW"))
+    }
+
+    private func model(share: Bool = true) -> DirectSMBModel {
+        let name = "DirectSMBTests-\(UUID())"
+        return DirectSMBModel(defaults: UserDefaults(suiteName: name)!, resultsURL: nil, recordURL: nil,
+                              isNetworkShare: { _ in share })
+    }
+
+    /// The network-share check runs off the main thread after a pick.
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(100)) }
+
+    @Test func pathsAreCleanedOrRefused() {
+        #expect(DirectSMBModel.cleanPath("/Photos//2026/") == "Photos/2026")
+        #expect(DirectSMBModel.cleanPath("") == "")
+        #expect(DirectSMBModel.cleanPath("a/../b") == nil)
+        #expect(DirectSMBModel.cleanPath("a/./b") == nil)
+        #expect(DirectSMBModel.cleanPath("a\\b") == nil)
+        #expect(DirectSMBModel.cleanPath("a:b") == nil)
+    }
+
+    /// The export never goes into the photo folder, inside it, the share's
+    /// top level or a card, and needs the Dangerous gate and both scratch
+    /// folders, checked in the model.
+    @Test func theScratchFolderIsNeverThePhotoFolder() async throws {
+        let m = model()
+        let temp = FileManager.default.temporaryDirectory
+        m.nativeFolder = temp.appending(path: "share/shoot")
+        m.nativeScratch = temp.appending(path: "share/scratch")
+        try await settle()
+        m.folder = "shoot"
+        m.scratch = "scratch"
+        #expect(m.exportProblem != nil, "not allowed yet")
+        m.dangerousAllowed = true
+        #expect(m.exportProblem == nil)
+        for scratch in ["shoot", "Shoot", "shoot/inside", "SHOOT/inside", "", "x/../shoot", "a\\b"] {
+            m.scratch = scratch
+            #expect(m.exportProblem != nil, "scratch \(scratch)")
+        }
+        m.scratch = "scratch"
+        m.folder = ""
+        #expect(m.exportProblem != nil, "photo folder at the top level")
+        m.folder = "shoot"
+        m.nativeScratch = temp.appending(path: "share/shoot/inside")
+        try await settle()
+        #expect(m.exportProblem != nil)
+        m.nativeScratch = temp.appending(path: "share/Shoot")
+        try await settle()
+        #expect(m.exportProblem != nil)
+        m.nativeScratch = nil
+        #expect(m.exportProblem != nil)
+    }
+
+    /// Not a network share as far as the system can tell (a card, or it
+    /// can't say): refused.
+    @Test func theScratchFolderHasToBeOnANetworkShare() async throws {
+        let m = model(share: false)
+        m.dangerousAllowed = true
+        let temp = FileManager.default.temporaryDirectory
+        m.nativeFolder = temp.appending(path: "share/shoot")
+        m.nativeScratch = temp.appending(path: "share/scratch")
+        try await settle()
+        m.folder = "shoot"
+        m.scratch = "scratch"
+        #expect(m.exportProblem != nil)
+    }
+
+    @Test func theFormIsRememberedButNotThePassword() {
+        let defaults = UserDefaults(suiteName: "DirectSMBTests-\(UUID())")!
+        let a = DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil)
+        a.host = "nas.local"
+        a.share = "photos"
+        a.user = "someone"
+        a.password = "secret-\(UUID())"
+        a.folder = "shoot"
+        let b = DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil)
+        #expect(b.host == "nas.local" && b.share == "photos" && b.user == "someone" && b.folder == "shoot")
+        #expect(b.password.isEmpty)
+        let saved = defaults.dictionary(forKey: DirectSMBModel.formKey) ?? [:]
+        #expect(!saved.values.contains { ($0 as? String)?.hasPrefix("secret-") == true })
+    }
+}
+
+/// Against a throwaway SMB test server on this Mac (the simulator shares
+/// its loopback), only when TEST_RUNNER_PHOTOX_SMB_TEST
+/// (`127.0.0.1:port:share:user:password`) and TEST_RUNNER_PHOTOX_SMB_TEST_ROOT
+/// (the local folder it serves, with `shoot/` and an empty `scratch/`)
+/// are set. Writes only under `scratch/`, and removes what it made.
+enum DirectSMBTestServer {
+    static var target: (server: SMBServer, password: String, root: URL)? {
+        let env = ProcessInfo.processInfo.environment
+        guard let spec = env["PHOTOX_SMB_TEST"], let root = env["PHOTOX_SMB_TEST_ROOT"] else { return nil }
+        let parts = spec.split(separator: ":", maxSplits: 4).map(String.init)
+        guard parts.count == 5, parts[0] == "127.0.0.1", let port = Int(parts[1]) else { return nil }
+        return (SMBServer(host: parts[0], port: port, share: parts[2], user: parts[3]), parts[4], URL(filePath: root))
+    }
+}
+
+@Suite(.enabled(if: DirectSMBTestServer.target != nil))
+struct DirectSMBServerTests {
+    private var t: (server: SMBServer, password: String, root: URL) { DirectSMBTestServer.target! }
+
+    /// Direct SMB reads what Files (here: the same folder, locally) reads.
+    @Test func theFileSystemReadsTheSameAsLocal() throws {
+        let fs = SMBFileSystem(pool: SMBPool(server: t.server, password: t.password, size: 2, timeout: 5))
+        let local = LocalFileSystem()
+        let folder = SMBFileSystem.url("shoot"), localFolder = t.root.appending(path: "shoot")
+        let names = try fs.names(in: folder)
+        #expect(Set(names) == Set(try local.names(in: localFolder)))
+        for name in names.prefix(3) {
+            let a = try fs.fingerprint(of: folder.appending(path: name))
+            let b = try local.fingerprint(of: localFolder.appending(path: name))
+            #expect(a.name == b.name && a.size == b.size)
+            #expect(try fs.read(folder.appending(path: name), offset: 0, length: 4096)
+                == local.read(localFolder.appending(path: name), offset: 0, length: 4096))
+        }
+        #expect(throws: FileSystemError.self) { try fs.read(folder.appending(path: "no-such-file"), offset: 0, length: 1) }
+    }
+
+    /// The whole transfer benchmark, local route against direct SMB, with
+    /// export: no errors, everything read back the same, nothing left.
+    @Test func theTransferBenchmarkRunsBothWaysAndCleansUp() async throws {
+        let pool = SMBPool(server: t.server, password: t.password, size: 4, timeout: 5)
+        let direct = SMBTransferRoute(pool: pool, photoPath: "shoot", scratch: "scratch")
+        let files = LocalTransferRoute(photoFolder: t.root.appending(path: "shoot"), scratch: t.root.appending(path: "scratch"))
+        var plan = TransferPlan()
+        plan.rounds = 2
+        plan.statCount = 2
+        plan.headCount = 2
+        plan.parallelCount = 2
+        plan.wholeHIF = 1
+        plan.wholeRAW = 1
+        plan.exportHIF = 2
+        plan.exportRAW = 1
+        let store = TransferRecordStore(url: nil)
+        let result = await TransferBenchmark.run([files, direct], plan: plan, export: true, warmRoute: direct, store: store)
+        #expect(result.error == nil)
+        #expect(result.sameFolder == true)
+        for route in result.routes {
+            #expect(route.errors.isEmpty, "\(route.label): \(route.errors)")
+            #expect(route.verified == true)
+            #expect(route.foreign.isEmpty)
+            #expect(route.exportMBps.count == 2)
+        }
+        #expect(result.routes[0].exportSyncMs.count == 6)
+        #expect(result.routes[1].exportSyncMs.isEmpty)
+        #expect(store.load() == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: t.root.appending(path: "scratch").path).isEmpty)
+    }
+
+    /// A route refuses anything outside its run folder, whatever it's given.
+    @Test func theDirectRouteRefusesOtherPaths() throws {
+        let pool = SMBPool(server: t.server, password: t.password, size: 1, timeout: 5)
+        let direct = SMBTransferRoute(pool: pool, photoPath: "shoot", scratch: "scratch")
+        let name = try #require(try FileManager.default.contentsOfDirectory(atPath: t.root.appending(path: "shoot").path).first)
+        #expect(throws: FileSystemError.self) { try direct.removeFile("../shoot/\(name)") }
+        #expect(throws: FileSystemError.self) { try direct.removeFile(name) }
+        #expect(throws: FileSystemError.self) { try direct.makeFolder("elsewhere") }
+        #expect(FileManager.default.fileExists(atPath: t.root.appending(path: "shoot/\(name)").path))
+    }
+}

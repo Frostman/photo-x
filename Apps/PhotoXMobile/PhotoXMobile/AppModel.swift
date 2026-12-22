@@ -35,6 +35,8 @@ final class AppModel {
     let labs: LabsModel
     /// Labs' card test (Dangerous section).
     let cardTest: CardTestModel
+    /// Labs → Direct SMB (prototype).
+    let directSMB: DirectSMBModel
     /// What Photos export adds to Photos, and what it noted it added.
     let photosLibrary: any PhotosLibrary
     let photosAlbums: any PhotosAlbums
@@ -65,6 +67,7 @@ final class AppModel {
         self.fileSystem = fileSystem
         labs = LabsModel(historyURL: labsURL)
         cardTest = CardTestModel(url: cardTestURL)
+        directSMB = DirectSMBModel(defaults: defaults)
         self.writeFS = writeFS
         self.exportFS = exportFS
         self.photosLibrary = photosLibrary

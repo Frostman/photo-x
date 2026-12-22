@@ -121,6 +121,10 @@ struct TestSnapshot: Codable, Equatable {
     var holidaySeason: Bool
     /// The app icon as PhotoX last read it (nil: the usual one).
     var appIcon: String?
+    /// Labs → Direct SMB: "idle", "connecting", "connected", "failed".
+    var smbStatus: String
+    /// Photos in the folder it connected to (nil: not connected).
+    var smbPhotos: Int?
 
     @MainActor init(_ model: WindowModel) {
         cardTestState = switch model.cardTest.state {
@@ -184,6 +188,14 @@ struct TestSnapshot: Codable, Equatable {
         holidaySnow = model.app.holiday.showsSnow
         holidaySeason = model.app.holiday.inSeason
         appIcon = model.app.holiday.currentIcon
+        switch model.app.directSMB.status {
+        case .idle: smbStatus = "idle"
+        case .connecting: smbStatus = "connecting"
+        case .connected(_, let photos, _):
+            smbStatus = "connected"
+            smbPhotos = photos
+        case .failed: smbStatus = "failed"
+        }
         demoStep = model.tour?.stateID
         tvAvailable = model.tv.available
         tvOn = model.tv.on

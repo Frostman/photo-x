@@ -1,0 +1,509 @@
+import Foundation
+import Observation
+import PhotoXFiles
+import PhotoXLabs
+import PhotoXModel
+import PhotoXSMB
+import UIKit
+
+/// Labs → Direct SMB (a prototype): connects straight to a share with
+/// PhotoX's own SMB client and compares it with the Files app's on the same
+/// folder. The password lives only in memory while the app runs; the other
+/// fields are remembered on this device. Reads only, except the transfer
+/// benchmark's export (Dangerous builds), which writes only inside a
+/// scratch folder the user names, never a card and never the photo folder
+/// (CLAUDE.md, the Labs transfer benchmark exception).
+@MainActor @Observable
+final class DirectSMBModel {
+    // The form (remembered, except the password).
+    var host = "" { didSet { save() } }
+    var port = "445" { didSet { save() } }
+    var share = "" { didSet { save() } }
+    var user = "" { didSet { save() } }
+    var domain = "" { didSet { save() } }
+    /// The photo folder, a path inside the share ("" for its root).
+    var folder = "" { didSet { save() } }
+    /// The scratch folder for the export, a path inside the share.
+    var scratch = "" { didSet { save() } }
+    var password = ""
+
+    /// The same folders picked in Files.
+    var nativeFolder: URL?
+    var nativeScratch: URL? {
+        didSet {
+            // Asked once per pick, off the main thread (a sleeping share can
+            // take a while to answer); checked again when a run starts.
+            nativeScratchIsShare = false
+            guard let url = nativeScratch else { return }
+            let check = isNetworkShare
+            Task {
+                let share = await Task.detached { check(url) }.value
+                if nativeScratch == url { nativeScratchIsShare = share }
+            }
+        }
+    }
+    /// The Files scratch folder is on a network share (false until known).
+    private(set) var nativeScratchIsShare = false
+
+    enum Status: Equatable {
+        case idle, connecting
+        case connected(SMBSessionInfo, photos: Int, ms: Double)
+        case failed(String)
+    }
+    private(set) var status: Status = .idle
+    private(set) var pool: SMBPool?
+
+    private(set) var running: String?
+    private(set) var phase = ""
+    private(set) var results: [TransferResult] = []
+    private(set) var lastFullRun: BenchmarkResult?
+    private(set) var leftover: TransferRecord?
+    private(set) var cleanupReport: String?
+
+    // The reliability soak.
+    struct Soak: Equatable {
+        var started = Date()
+        var rounds = 0, ok = 0, errors = 0, timeouts = 0, reconnects = 0
+        var lastError: String?
+        var bytes: Int64 = 0
+        var slowestMs = 0.0
+    }
+    private(set) var soak: Soak?
+    private var task: Task<Void, Never>?
+
+    private let defaults: UserDefaults
+    private let resultsURL: URL?
+    let store: TransferRecordStore
+    private var loading = true
+
+    private let isNetworkShare: @Sendable (URL) -> Bool
+
+    init(defaults: UserDefaults = .standard,
+         resultsURL: URL? = URL.applicationSupportDirectory.appending(path: "PhotoX/smb-transfer.json"),
+         recordURL: URL? = URL.applicationSupportDirectory.appending(path: "PhotoX/smb-transfer-record.json"),
+         isNetworkShare: @escaping @Sendable (URL) -> Bool = DirectSMBModel.isNetworkShare) {
+        self.defaults = defaults
+        self.isNetworkShare = isNetworkShare
+        self.resultsURL = resultsURL
+        store = TransferRecordStore(url: recordURL)
+        let saved = defaults.dictionary(forKey: Self.formKey) as? [String: String] ?? [:]
+        host = saved["host"] ?? ""
+        port = saved["port"] ?? "445"
+        share = saved["share"] ?? ""
+        user = saved["user"] ?? ""
+        domain = saved["domain"] ?? ""
+        folder = saved["folder"] ?? ""
+        scratch = saved["scratch"] ?? ""
+        loading = false
+        if let resultsURL, let data = try? Data(contentsOf: resultsURL) {
+            results = (try? JSONDecoder().decode([TransferResult].self, from: data)) ?? []
+        }
+        leftover = store.load()
+    }
+
+    static let formKey = "labs.directSMB"
+
+    /// `SMBPool.use` rethrows untyped: its errors are the connection's.
+    nonisolated static func smb(_ error: any Error) -> SMBError {
+        error as? SMBError ?? SMBError(operation: "smb", name: "", code: EIO, message: "\(error)")
+    }
+
+    /// A RAW or HIF/JPG file (not hidden).
+    nonisolated static func isPhoto(_ name: String) -> Bool {
+        guard !name.hasPrefix("."), let role = PhotoFile.Role(fileName: name) else { return false }
+        return role == .raw || role == .compressed
+    }
+
+    private func save() {
+        guard !loading else { return }
+        defaults.set(["host": host, "port": port, "share": share, "user": user, "domain": domain,
+                      "folder": folder, "scratch": scratch], forKey: Self.formKey)
+    }
+
+    var server: SMBServer? {
+        let host = host.trimmingCharacters(in: .whitespaces), share = share.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !share.isEmpty, let port = Int(port), (1 ... 65535).contains(port) else { return nil }
+        return SMBServer(host: host, port: port, share: share, user: user.trimmingCharacters(in: .whitespaces),
+                         domain: domain.trimmingCharacters(in: .whitespaces))
+    }
+
+    var canConnect: Bool { server != nil && running == nil && status != .connecting }
+    var connected: Bool { if case .connected = status { true } else { false } }
+
+    // MARK: Connect
+
+    /// Connects (four reading connections) and lists the photo folder.
+    func connect() {
+        guard let server else { return }
+        if let old = pool { Task.detached { old.disconnect() } }
+        pool = nil
+        status = .connecting
+        let password = password, folder = folder
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) { () -> Result<(SMBPool, SMBSessionInfo, Int, Double), SMBError> in
+                let pool = SMBPool(server: server, password: password, size: 4)
+                let start = ProcessInfo.processInfo.systemUptime
+                do {
+                    let info = try pool.use { try $0.connect() }
+                    let names = try pool.use { try $0.list(folder) }
+                    let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+                    let photos = names.count { !$0.isDirectory && Self.isPhoto($0.name) }
+                    return .success((pool, info, photos, ms))
+                } catch {
+                    pool.disconnect()
+                    return .failure(Self.smb(error))
+                }
+            }.value
+            switch outcome {
+            case .success(let (pool, info, photos, ms)):
+                self.pool = pool
+                status = .connected(info, photos: photos, ms: ms)
+            case .failure(let error):
+                status = .failed(Self.explain(error))
+            }
+        }
+    }
+
+    func disconnect() {
+        stop()
+        let old = pool
+        pool = nil
+        status = .idle
+        // Off the main thread: it may wait for a call in progress.
+        if let old { Task.detached { old.disconnect() } }
+    }
+
+    /// Forgets an unfinished benchmark's record without removing anything:
+    /// what it left stays on the share.
+    func forgetLeftover() {
+        guard running == nil else { return }
+        TransferBenchmark.forget(store)
+        leftover = nil
+        cleanupReport = nil
+    }
+
+    /// Back from the background: iOS may have taken the sockets.
+    func becameActive() {
+        pool?.invalidate()
+    }
+
+    static func explain(_ error: SMBError) -> String {
+        switch error.status {
+        case SMBStatus.logonFailure: return "The server refused the user name or password."
+        case SMBStatus.badNetworkName: return "The server has no share by that name."
+        case SMBStatus.accessDenied:
+            return "Access denied. If the server requires encryption, PhotoX can’t connect yet (encryption is off in this prototype)."
+        default: break
+        }
+        if error.disconnected {
+            return "Couldn’t reach the server (\(error.description)). Check the address and port, and that Local Network is on for PhotoX in Settings → Apps → PhotoX."
+        }
+        return error.description
+    }
+
+    // MARK: The transfer benchmark
+
+    /// Why the export can't run with these folders (nil: it can).
+    /// Labs' Dangerous section is allowed here (TestFlight and Debug
+    /// builds): the export, and cleaning up after one.
+    var dangerousAllowed = false
+    func checkAllowed() async {
+        if !dangerousAllowed { dangerousAllowed = await LabsGate.dangerousAllowed() }
+    }
+
+    /// Why the export can't run with these folders (nil: it can). Checked
+    /// again when it starts, not only by the screen.
+    var exportProblem: String? {
+        guard dangerousAllowed else { return "Export runs in TestFlight builds only (Dangerous)." }
+        if leftover != nil { return "Clean up the unfinished benchmark first." }
+        guard let nativeScratch, let nativeFolder else { return "Pick the scratch folder in Files too." }
+        guard let photoPath = Self.cleanPath(folder), let scratchPath = Self.cleanPath(scratch) else {
+            return "A folder path has a part PhotoX doesn’t accept (“.”, “..”, “\\” or “:”)."
+        }
+        if photoPath.isEmpty { return "Pick a photo folder inside the share, not its top level." }
+        if scratchPath.isEmpty { return "Name a scratch folder inside the share, not its top level." }
+        // Shares often ignore case: compare without it.
+        let photo = photoPath.lowercased(), scratchL = scratchPath.lowercased()
+        if scratchL == photo || scratchL.hasPrefix(photo + "/") {
+            return "The scratch folder can’t be the photo folder or inside it."
+        }
+        let a = nativeScratch.standardizedFileURL.path.lowercased(), b = nativeFolder.standardizedFileURL.path.lowercased()
+        if a == b || a.hasPrefix(b + "/") { return "The scratch folder in Files can’t be the photo folder or inside it." }
+        // Only a network share, as far as the system can tell: never a card,
+        // and not when it can't tell.
+        if !nativeScratchIsShare { return "The scratch folder in Files has to be on a network share (never a card)." }
+        return nil
+    }
+
+    /// A path inside the share without empty parts, "/"-joined ("" for its
+    /// top level); nil if a part is ".", "..", or has "\\", ":" or NUL.
+    nonisolated static func cleanPath(_ path: String) -> String? {
+        let parts = path.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard parts.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains("\\") && !$0.contains(":") && !$0.contains("\0") })
+        else { return nil }
+        return parts.joined(separator: "/")
+    }
+
+    /// Whether a folder picked in Files is on a network share: only when
+    /// the system says so (with the folder's access held while it asks).
+    nonisolated static func isNetworkShare(_ url: URL) -> Bool {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey])
+        return values?.volumeIsLocal == false
+    }
+
+    /// Where each route's scratch folder is, as recorded with a run (for
+    /// cleaning up later): the share and path, and the Files folder's name.
+    /// The direct one is the server the connection is to, not the form.
+    private var places: [String: String] {
+        let server = pool?.server
+        return ["files": nativeScratch?.lastPathComponent ?? "",
+                "direct": "\((server?.host ?? "").lowercased())/\((server?.share ?? "").lowercased())/"
+                    + (Self.cleanPath(scratch) ?? scratch).lowercased()]
+    }
+
+    /// Reads (and exports, when `export`) through Files and direct SMB, on
+    /// the same folder.
+    func runTransfer(export: Bool, plan: TransferPlan = TransferPlan()) {
+        guard running == nil, let pool, let nativeFolder else { return }
+        if export, exportProblem != nil { return }
+        let nativeScratch = export ? nativeScratch : nil
+        running = "transfer"
+        phase = "Starting…"
+        let photoPath = Self.cleanPath(folder) ?? folder
+        let direct = SMBTransferRoute(pool: pool, photoPath: photoPath, scratch: export ? scratch : nil)
+        let files = LocalTransferRoute(photoFolder: nativeFolder, scratch: nativeScratch)
+        let scratchPath = Self.cleanPath(scratch) ?? ""
+        let check = isNetworkShare
+        let store = store
+        var notes = ["Device": DeviceModel.identifier, "System": UIDevice.current.systemVersion]
+        if case .connected(let info, _, _) = status {
+            notes["SMB"] = "\(info.dialect), signed, reads up to \(info.maxRead / 1024) KB, writes up to \(info.maxWrite / 1024) KB"
+        }
+        let scratchNames = places
+        task = Task {
+            let access = [nativeFolder, nativeScratch].compactMap { $0 }.map { ($0, $0.startAccessingSecurityScopedResource()) }
+            let work = Task.detached(priority: .userInitiated) { () -> TransferResult in
+                // A scratch folder with photos in it is somebody's shoot:
+                // refused, whichever way it's seen.
+                if export, let nativeScratch {
+                    var refused = TransferResult(date: Date(), plan: plan, routes: [])
+                    guard check(nativeScratch) else {
+                        refused.error = "the scratch folder in Files isn’t on a network share"
+                        return refused
+                    }
+                    let local = try? LocalFileSystem().names(in: nativeScratch)
+                    let remote = try? pool.use { try $0.list(scratchPath) }.map(\.name)
+                    guard let local, let remote else {
+                        refused.error = "couldn’t list the scratch folder both ways"
+                        return refused
+                    }
+                    if (local + remote).contains(where: Self.isPhoto) {
+                        refused.error = "the scratch folder has photos in it: pick an empty one"
+                        return refused
+                    }
+                }
+                return await TransferBenchmark.run([files, direct], plan: plan, export: export, warmRoute: direct, store: store,
+                                                   scratchNames: scratchNames,
+                                                   progress: { phase in Task { @MainActor in self.show(phase) } })
+            }
+            var result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            for (url, started) in access where started { url.stopAccessingSecurityScopedResource() }
+            result.notes.merge(notes) { a, _ in a }
+            let counts = pool.counts
+            result.notes["Direct connections"] = "\(counts.connects) made, \(counts.reconnects) again, \(counts.timeouts) timeouts"
+            results.insert(result, at: 0)
+            saveResults()
+            leftover = store.load()
+            running = nil
+            phase = ""
+        }
+    }
+
+    private func show(_ phase: TransferBenchmark.Phase) {
+        guard running != nil else { return }
+        self.phase = switch phase {
+        case .checking: "Checking the folder both ways…"
+        case .warming(let done, let total): "Warming the server: \(done + 1) / \(total)"
+        case .round(let round, let of, let route, let step): "Round \(round) of \(of) · \(route) · \(step)"
+        case .cleaning: "Cleaning up…"
+        }
+    }
+
+    /// The app's whole Labs benchmark (indexer, viewer loads, whole files,
+    /// parallel passes) through direct SMB, to set beside a run on the same
+    /// folder through Files (Labs → Run benchmark).
+    func runFullBenchmark(screenPixels: Int) {
+        guard running == nil, let pool else { return }
+        running = "full"
+        phase = "Indexing…"
+        let url = SMBFileSystem.url(folder)
+        let context = LabsContext(device: DeviceModel.identifier, system: UIDevice.current.systemVersion, location: "directSMB",
+                                  folderName: (folder as NSString).lastPathComponent, volumeName: nil)
+        task = Task {
+            let work = Task.detached(priority: .userInitiated) {
+                await Benchmark.run(url, using: SMBFileSystem(pool: pool), context: context, repeatRun: false, screenPixels: screenPixels,
+                                    progress: { phase in Task { @MainActor in self.showFull(phase) } })
+            }
+            lastFullRun = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            running = nil
+            phase = ""
+        }
+    }
+
+    private func showFull(_ phase: Benchmark.Phase) {
+        guard running != nil else { return }
+        self.phase = switch phase {
+        case .indexing(let done, let total): total > 0 ? "Indexing \(done) / \(total)" : "Listing…"
+        case .loading(let done, let total): "Loading photos \(done + 1) / \(total)"
+        case .decodingRAW(let done, let total): "Decoding RAW \(done + 1) / \(total)"
+        case .reading(let done, let total): "Reading files \(done + 1) / \(total)"
+        case .comparing(let inFlight, let done, let total): "\(inFlight) at a time: \(done) / \(total)"
+        }
+    }
+
+    // MARK: Reliability
+
+    /// Every 2 seconds for `minutes`: lists the folder, reads four photos'
+    /// first 256 KB at once and one whole photo, counting failures,
+    /// timeouts and reconnects. Keep the app open, lock the phone, walk
+    /// away from the Wi-Fi: it carries on and counts.
+    func startSoak(minutes: Int) {
+        guard running == nil, let pool else { return }
+        running = "soak"
+        soak = Soak()
+        let folder = folder
+        let start = pool.counts
+        task = Task {
+            let end = Date().addingTimeInterval(Double(minutes) * 60)
+            var names: [String] = []
+            var index = 0
+            while !Task.isCancelled, Date() < end {
+                let previous = names, at = index
+                let round = await Task.detached(priority: .userInitiated) {
+                    Self.soakRound(pool, folder: folder, names: previous, index: at)
+                }.value
+                names = round.names
+                index += 5
+                let counts = pool.counts
+                soak?.rounds += 1
+                soak?.ok += round.ok
+                soak?.errors += round.errors.count
+                soak?.timeouts = counts.timeouts - start.timeouts
+                soak?.reconnects = counts.reconnects - start.reconnects
+                soak?.bytes += round.bytes
+                soak?.slowestMs = max(soak?.slowestMs ?? 0, round.ms)
+                if let error = round.errors.last { soak?.lastError = error.description }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            running = nil
+        }
+    }
+
+    struct SoakRound: Sendable {
+        var ok = 0, errors: [SMBError] = [], bytes: Int64 = 0, ms = 0.0, names: [String] = []
+    }
+
+    /// One round of the soak: the listing, four heads at once, one whole
+    /// photo. `names`: the last listing, used if this one fails.
+    nonisolated static func soakRound(_ pool: SMBPool, folder: String, names: [String], index: Int) -> SoakRound {
+        let tally = Tally()
+        let t = ProcessInfo.processInfo.systemUptime
+        var list = names
+        do {
+            list = try pool.use { try $0.list(folder) }.filter { !$0.isDirectory && isPhoto($0.name) }.map(\.name)
+            tally.add(ok: 1)
+        } catch { tally.add(error: smb(error)) }
+        let prefix = folder.isEmpty ? "" : folder + "/"
+        if !list.isEmpty {
+            let heads = (0 ..< 4).map { list[(index + $0) % list.count] }
+            DispatchQueue.concurrentPerform(iterations: heads.count) { i in
+                do {
+                    let data = try pool.use { try $0.read(prefix + heads[i], length: 256 * 1024) }
+                    tally.add(ok: 1, bytes: Int64(data.count))
+                } catch { tally.add(error: smb(error)) }
+            }
+            do {
+                let data = try pool.use { try $0.read(prefix + list[(index + 4) % list.count]) }
+                tally.add(ok: 1, bytes: Int64(data.count))
+            } catch { tally.add(error: smb(error)) }
+        }
+        var round = tally.value
+        round.ms = (ProcessInfo.processInfo.systemUptime - t) * 1000
+        round.names = list
+        return round
+    }
+
+    private final class Tally: @unchecked Sendable {
+        private let lock = NSLock()
+        private var round = SoakRound()
+        var value: SoakRound { lock.withLock { round } }
+        func add(ok: Int = 0, bytes: Int64 = 0, error: SMBError? = nil) {
+            lock.withLock {
+                round.ok += ok
+                round.bytes += bytes
+                if let error { round.errors.append(error) }
+            }
+        }
+    }
+
+    func stop() { task?.cancel() }
+
+    // MARK: Results and leftovers
+
+    private func saveResults() {
+        guard let resultsURL else { return }
+        try? FileManager.default.createDirectory(at: resultsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(Array(results.prefix(50))).write(to: resultsURL, options: .atomic)
+    }
+
+    func clearResults() {
+        results = []
+        saveResults()
+    }
+
+    /// Removes what a cut-short run left, from its record, through `key`'s
+    /// route ("direct" or "files"): only the names it recorded.
+    /// Only where the run was: the same server, share and scratch path, or
+    /// a Files folder of the same name on a network share (and the run's
+    /// own folder has to be in it).
+    func cleanUpLeftover(_ key: String) {
+        guard running == nil, dangerousAllowed, let record = leftover else { return }
+        cleanupReport = nil
+        guard record.scratchNames[key] == places[key] else {
+            cleanupReport = key == "direct"
+                ? "Connect to the server, share and scratch folder that benchmark used."
+                : "Pick the scratch folder that benchmark used (“\(record.scratchNames["files"] ?? "")”)."
+            return
+        }
+        let route: any TransferRoute
+        let access: URL?
+        switch key {
+        case "direct":
+            guard let pool, let scratchPath = Self.cleanPath(scratch), !scratchPath.isEmpty else { return }
+            route = SMBTransferRoute(pool: pool, photoPath: Self.cleanPath(folder) ?? "", scratch: scratchPath)
+            access = nil
+        default:
+            guard let nativeScratch, nativeScratchIsShare else {
+                cleanupReport = "The scratch folder in Files has to be on a network share."
+                return
+            }
+            route = LocalTransferRoute(photoFolder: nativeScratch, scratch: nativeScratch)
+            access = nativeScratch
+        }
+        running = "cleanup"
+        let store = store
+        Task {
+            let started = access?.startAccessingSecurityScopedResource() ?? false
+            let out = await Task.detached { TransferBenchmark.cleanUp(record, route: route, store: store) }.value
+            if started { access?.stopAccessingSecurityScopedResource() }
+            leftover = store.load()
+            cleanupReport = out.errors.isEmpty && out.foreign.isEmpty
+                ? "Cleaned up."
+                : ([out.foreign.isEmpty ? nil : "Left \(out.foreign.count) item(s) it didn’t make."] + out.errors.prefix(3).map { Optional($0) })
+                    .compactMap { $0 }.joined(separator: " ")
+            running = nil
+        }
+    }
+}
