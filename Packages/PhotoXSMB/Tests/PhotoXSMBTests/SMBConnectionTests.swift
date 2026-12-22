@@ -32,6 +32,13 @@ struct SMBConnectionTests {
         #expect(SMBSessionInfo.authenticationName(Int32(SMB2_SEC_KRB5.rawValue)) == "Kerberos")
     }
 
+    @Test func readPlansHaveTheirLabels() {
+        #expect(SMBReadPlan.oneAtATime.label == "1 × largest")
+        #expect(SMBReadPlan(pieces: 4, pieceSize: 2 << 20).label == "4 × 2 MB")
+        #expect(SMBReadPlan(pieces: 8, pieceSize: 512 << 10).label == "8 × 512 KB")
+        #expect(SMBReadPlan(pieces: 0, pieceSize: -1) == .oneAtATime)
+    }
+
     @Test func protectionSaysWhatIsOn() {
         var security = photox_smb2_security(encrypted: 1, signing: 0, cipher: 0x0001, auth: Int32(SMB2_SEC_NTLMSSP.rawValue))
         let sealed = SMBSessionInfo(dialect: 0x0311, maxRead: 1 << 20, maxWrite: 1 << 20, security: security)

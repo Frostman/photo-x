@@ -51,6 +51,48 @@ struct SMBServerTests {
         #expect(connection.counts.connects == 1)
     }
 
+    @Test func parallelReadsGiveTheSameBytes() throws {
+        let pool = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        defer { pool.disconnect() }
+        let local = try FileManager.default.contentsOfDirectory(atPath: t.root.appending(path: "shoot").path)
+        // The largest file: several pieces at any of these sizes.
+        let name = try #require(local.max { a, b in
+            let size = { (n: String) in (try? FileManager.default.attributesOfItem(atPath: t.root.appending(path: "shoot/\(n)").path)[.size] as? Int) ?? 0 }
+            return size(a) < size(b)
+        })
+        let bytes = try Data(contentsOf: t.root.appending(path: "shoot/\(name)"))
+        try #require(bytes.count > 1 << 20)
+        for plan in [SMBReadPlan.oneAtATime, SMBReadPlan(pieces: 4, pieceSize: 64 * 1024),
+                     SMBReadPlan(pieces: 3, pieceSize: 100_000), SMBReadPlan(pieces: 8, pieceSize: 0),
+                     SMBReadPlan(pieces: 16, pieceSize: 256 * 1024)] {
+            #expect(try pool.read("shoot/\(name)", plan: plan) == bytes, "\(plan.label)")
+            #expect(try pool.read("shoot/\(name)", offset: 12_345, length: 700_000, plan: plan) == bytes[12_345 ..< 712_345],
+                    "\(plan.label), a range")
+            #expect(try pool.read("shoot/\(name)", offset: Int64(bytes.count) - 10, length: 1 << 20, plan: plan).count == 10,
+                    "\(plan.label), past the end")
+        }
+        #expect(throws: SMBError.self) { try pool.read("shoot/no-such-file.ARW", plan: SMBReadPlan(pieces: 4, pieceSize: 0)) }
+    }
+
+    /// `connectAll` makes every connection, and eight pieces in flight
+    /// keep eight busy (more than a small machine has cores).
+    @Test func eightPiecesUseEightConnections() throws {
+        let local = try FileManager.default.contentsOfDirectory(atPath: t.root.appending(path: "shoot").path)
+        let name = try #require(local.first { $0.hasSuffix(".ARW") })
+        let bytes = try Data(contentsOf: t.root.appending(path: "shoot/\(name)"))
+        let pool = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        defer { pool.disconnect() }
+        pool.connectAll()
+        #expect(pool.counts.connects == 8)
+        // Every connection busy at once (the test server can't take eight
+        // connects at once, so they were made first).
+        #expect(try pool.read("shoot/\(name)", plan: SMBReadPlan(pieces: 8, pieceSize: 64 * 1024)) == bytes)
+        #expect(pool.counts.connects == 8 && pool.counts.reconnects == 0)
+        // A head read under a parallel plan is one plain read.
+        let head = try pool.read("shoot/\(name)", length: 4096, plan: SMBReadPlan(pieces: 8, pieceSize: 0))
+        #expect(head == bytes.prefix(4096))
+    }
+
     @Test func writesRenamesAndRemovesOnlyInScratch() throws {
         let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
         let run = "scratch/photox-bench-\(UUID().uuidString.prefix(8).lowercased())"

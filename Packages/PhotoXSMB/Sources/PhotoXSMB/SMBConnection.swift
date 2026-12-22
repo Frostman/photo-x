@@ -329,6 +329,44 @@ public final class SMBConnection: @unchecked Sendable {
         }
     }
 
+    /// Reads the pieces `next` hands out (byte ranges of `buffer`, whose
+    /// byte 0 is the file's byte `base`) on one open handle until `next`
+    /// runs out: one worker of `SMBPool.read(_:offset:length:plan:)`.
+    /// `finished` after each piece. A piece that comes back short means the
+    /// file shrank: an error. Connects (if needed) before taking a piece.
+    func readPieces(_ path: String, base: Int64, into buffer: SMBReadBuffer,
+                    next: () -> Range<Int>?, finished: () -> Void) throws(SMBError) {
+        try run("read", path) { context throws(SMBError) in
+            guard base >= 0 else { throw SMBError(operation: "read", name: Self.lastComponent(path), code: EINVAL) }
+            // A worker that comes late finds nothing left: no open for it.
+            guard let first = next() else { return }
+            guard let file = smb2_open(context, path, O_RDONLY) else { throw capture("read", path, context) }
+            var failure: SMBError?
+            let most = Int(max(64 * 1024, smb2_get_max_read_size(context)))
+            var piece: Range<Int>? = first
+            pieces: while let range = piece {
+                var done = range.lowerBound
+                while done < range.upperBound {
+                    let want = UInt32(min(most, range.upperBound - done))
+                    let got = smb2_pread(context, file, buffer.base.advanced(by: done).assumingMemoryBound(to: UInt8.self),
+                                         want, UInt64(base) + UInt64(done))
+                    if got < 0 { failure = capture("read", path, context, code: Self.code(got)); break pieces }
+                    if got == 0 {
+                        failure = SMBError(operation: "read", name: Self.lastComponent(path), code: EIO,
+                                           message: "the file got shorter while it was read")
+                        break pieces
+                    }
+                    done += Int(got)
+                }
+                finished()
+                piece = next()
+            }
+            // The error is read before the close, which would replace it.
+            smb2_close(context, file)
+            if let failure { throw failure }
+        }
+    }
+
     // MARK: Writing (Labs' transfer benchmark only)
 
     /// Writes a new file: fails if the name exists. Written in the server's
