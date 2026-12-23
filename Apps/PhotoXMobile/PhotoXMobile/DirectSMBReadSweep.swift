@@ -71,7 +71,7 @@ struct ReadSweep: Sendable, Equatable {
         var connectionNotes = [("Connections", "\(connected) of \(pool.connections.count) made")]
         if let before, let after {
             connectionNotes.append(("App memory", "\(Int(before.inUse)) MB before connecting, \(Int(after.inUse)) MB with "
-                + "\(connected) connections (\(Int((after.inUse - before.inUse).rounded())) MB more)"))
+                + "\(connected) connections (" + Self.change(after.inUse - before.inUse) + ")"))
         }
         let entries: [SMBEntry]
         do {
@@ -201,6 +201,12 @@ struct ReadSweep: Sendable, Equatable {
         lines.append("so the server has it in memory for each. Pieces × size: pieces read at once (each on its own")
         lines.append("connection) × bytes per piece; largest: the server's largest read.")
         return lines.joined(separator: "\n")
+    }
+
+    /// "+12 MB", "−3 MB", or "no change" within a megabyte.
+    static func change(_ mb: Double) -> String {
+        let whole = Int(mb.rounded())
+        return whole == 0 ? "no change" : (whole > 0 ? "+\(whole) MB" : "−\(-whole) MB")
     }
 
     static func summary(_ values: [Double]) -> String {

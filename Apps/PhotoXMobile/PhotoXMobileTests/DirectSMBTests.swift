@@ -133,6 +133,7 @@ struct DirectSMBTests {
     }
 
     @Test func readSettingsSummariesAreMiddleFastestSlowest() {
+        #expect(ReadSweep.change(-0.6) == "−1 MB" && ReadSweep.change(0.4) == "no change" && ReadSweep.change(12.2) == "+12 MB")
         #expect(ReadSweep.summary([]) == "–")
         #expect(ReadSweep.summary([80]) == "80.0")
         #expect(ReadSweep.summary([79.5, 140, 120.2]) == "120 (140–79.5)")

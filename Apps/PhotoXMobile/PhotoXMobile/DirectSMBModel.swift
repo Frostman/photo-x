@@ -81,8 +81,9 @@ final class DirectSMBModel {
     /// Connections in the pool, and so the most pieces in flight.
     nonisolated static let poolSize = 16
     /// Photos the whole-app run over direct SMB indexes at a time (the
-    /// app's setting is 4): measured nearly twice as fast at 8.
-    nonisolated static let directIndexInFlight = 8
+    /// app's setting is 4): measured 118 photos/s at 8 and 181 at 16
+    /// (v0.701.0, on a NAS).
+    nonisolated static let directIndexInFlight = 16
     /// The plans the Whole-file reads setting offers: those the pool can run.
     nonisolated static var choosablePlans: [SMBReadPlan] { ReadSweep.plans.filter { $0.pieces <= poolSize } }
     private(set) var leftover: TransferRecord?
