@@ -236,7 +236,7 @@ private struct AboutSheet: View {
     @State private var copied = false
     @State private var copies = 0
 
-    enum Page: Hashable { case labs }
+    enum Page: Hashable { case labs, licenses }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -269,6 +269,12 @@ private struct AboutSheet: View {
                 } footer: {
                     Text("Benchmarks and checks for cards, drives, shares and this device.")
                 }
+                Section {
+                    NavigationLink(value: Page.licenses) {
+                        Label("Open-Source Licences", systemImage: "doc.text")
+                    }
+                    .accessibilityIdentifier("about.licenses")
+                }
             }
             .navigationTitle("PhotoX")
             .navigationBarTitleDisplayMode(.inline)
@@ -277,13 +283,23 @@ private struct AboutSheet: View {
                     SheetBarButton(title: "Done", systemImage: "checkmark", action: close).accessibilityIdentifier("about.done")
                 }
             }
-            .navigationDestination(for: Page.self) { _ in
-                LabsView(shootFolder: nil)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            SheetBarButton(title: "Done", systemImage: "checkmark", action: close).accessibilityIdentifier("labs.done")
+            .navigationDestination(for: Page.self) { page in
+                switch page {
+                case .labs:
+                    LabsView(shootFolder: nil)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                SheetBarButton(title: "Done", systemImage: "checkmark", action: close).accessibilityIdentifier("labs.done")
+                            }
                         }
-                    }
+                case .licenses:
+                    LicensesView()
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                SheetBarButton(title: "Done", systemImage: "checkmark", action: close)
+                            }
+                        }
+                }
             }
         }
         // Small for the version; Labs gets the whole height and keeps it

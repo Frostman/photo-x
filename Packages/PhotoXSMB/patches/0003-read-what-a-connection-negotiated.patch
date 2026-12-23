@@ -7,7 +7,7 @@ this, PhotoX read the library's private context to get them. Nothing
 existing changes. Applied by scripts/fetch-libsmb2.sh on top of 0001 and 0002.
 
 diff --git a/include/smb2/libsmb2.h b/include/smb2/libsmb2.h
-index aea6abe..a8b08a4 100644
+index aea6abe..57b63c8 100644
 --- a/include/smb2/libsmb2.h
 +++ b/include/smb2/libsmb2.h
 @@ -1,3 +1,6 @@
@@ -17,12 +17,14 @@ index aea6abe..a8b08a4 100644
  /* Modified for PhotoX, 2026-12-23: smb2_fset_times / smb2_fset_times_async,
   * which set an open file's last write and change times. */
  /* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
-@@ -400,6 +403,19 @@ void smb2_get_libsmb2Version(struct smb2_libversion *smb2_ver);
+@@ -400,6 +403,21 @@ void smb2_get_libsmb2Version(struct smb2_libversion *smb2_ver);
   */
  uint16_t smb2_get_dialect(struct smb2_context *smb2);
  
 +/*
-+ * What a connected context negotiated (all 0 before it connects):
++ * What a connected context negotiated. Read them after connecting: before
++ * that they hold only what was asked for (smb2_set_seal, smb2_set_sign,
++ * smb2_set_authentication or the URL), if anything.
 + * smb2_is_sealing: non-zero when messages are encrypted (SMB3 sealing is
 + *   active), whether the server, the share or smb2_set_seal asked for it.
 + * smb2_is_signing: non-zero when messages are signed.

@@ -46,18 +46,26 @@ LibRaw
 ----------------------------------------------------------------
 libsmb2 (mobile app only)
 ----------------------------------------------------------------
-  License:  GNU Lesser General Public License v2.1 or later
-  Author:   Ronnie Sahlberg and contributors
+  License:  GNU Lesser General Public License v2.1 or later;
+            PhotoX uses it under v2.1
+  Copyright (C) 2016-2020, 2025-2026 Ronnie Sahlberg
+  Copyright (C) 2016, 2018, 2024 Brian Dodge
+  Copyright (C) 2024 André Guilherme
+  Portions of this code are copyright 2017 to Primary Data Inc.
   Project:  https://github.com/sahlberg/libsmb2
-  Notes:    The SMB client behind the mobile app's direct SMB
-            connections. Built from the upstream commit pinned in
-            scripts/fetch-libsmb2.sh, with PhotoX's changes
+  Notes:    The SMB client behind the mobile app's own connections to
+            saved servers. A modified version: the upstream commit
+            pinned in scripts/fetch-libsmb2.sh with PhotoX's changes
             (Packages/PhotoXSMB/patches, LGPL like the library; each
-            changed file says so at its top), into its own dynamic
-            framework (PhotoXSMB.framework), so it can be replaced
-            with a modified build (LGPL 2.1 § 6). Includes the "RSA
-            Data Security, Inc. MD4 Message-Digest Algorithm".
-            See THIRD_PARTY_LICENSES/libsmb2-LGPL-2.1.txt.
+            changed file says so at its top), compiled into the app's
+            PhotoXSMB.framework. Anyone may modify libsmb2 and rebuild
+            the app from this repository's public source and scripts
+            (LGPL 2.1 § 6). Includes the "RSA Data Security, Inc. MD4
+            Message-Digest Algorithm" and code from RFC 4634 (SHA and
+            HMAC-SHA) and RFC 2104 (HMAC). The app shows all of this
+            under Settings → Open-Source Licences. See
+            THIRD_PARTY_LICENSES/libsmb2-LGPL-2.1.txt and
+            THIRD_PARTY_LICENSES/libsmb2-notices.txt.
 
 ----------------------------------------------------------------
 ExifTool

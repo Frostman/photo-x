@@ -294,6 +294,38 @@ final class ServersTests: XCTestCase {
         }
     }
 
+    /// Open-Source Licences, the About sheet's last row (Settings ends with
+    /// the same row): the page names libsmb2's licence and changes, and
+    /// shows the LGPL text. (Here with Servers: it's libsmb2's notice.)
+    @MainActor
+    func testOpenSourceLicencesFromTheVersion() throws {
+        let app = launch(server: nil)
+        let version = app.buttons.matching(NSPredicate(format: "identifier == 'start.version'")).firstMatch
+        if version.waitForExistence(timeout: 5) {
+            version.tap()
+            let row = element(app, "about.licenses")
+            for _ in 0 ..< 4 where !(row.exists && row.isHittable) { app.swipeUp() }
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "Open-Source Licences in the About sheet")
+            row.tap()
+            let modified = element(app, "licenses.libsmb2.modified")
+            // Lower down on some screens (a list makes rows as they show).
+            XCTAssertTrue(element(app, "licenses.apache").waitForExistence(timeout: 5), "the licences page")
+            // (Swiped on the list itself: elsewhere a swipe can resize the sheet.)
+            let list = app.collectionViews.firstMatch
+            for _ in 0 ..< 8 where !modified.exists { list.swipeUp() }
+            XCTAssertTrue(modified.waitForExistence(timeout: 5), "libsmb2's notice")
+            XCTAssertTrue(modified.label.contains("modified version of libsmb2"), modified.label)
+            let lgpl = element(app, "licenses.lgpl")
+            for _ in 0 ..< 8 where !(lgpl.exists && lgpl.isHittable) { list.swipeUp() }
+            lgpl.tap()
+            // The bundled file's first paragraph, a paragraph per text.
+            let first = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Used by PhotoX'")).firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5), "the LGPL file's text")
+        } else {
+            XCTFail("the version button on the start screen")
+        }
+    }
+
     @MainActor
     private func fill(_ app: XCUIApplication, _ id: String, _ text: String, clear: Int = 0) {
         let field = element(app, id)

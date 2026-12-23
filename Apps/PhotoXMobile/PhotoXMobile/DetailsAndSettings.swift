@@ -325,6 +325,14 @@ struct SettingsView: View {
                 Section {
                     Text(BuildInfo.label).font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
+                Section {
+                    NavigationLink {
+                        LicensesView()
+                    } label: {
+                        Label("Open-Source Licences", systemImage: "doc.text")
+                    }
+                    .accessibilityIdentifier("settings.licenses")
+                }
             }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { SheetBarButton(title: "Done", systemImage: "checkmark") { dismiss() } } }

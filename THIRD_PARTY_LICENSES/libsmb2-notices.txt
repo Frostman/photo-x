@@ -1,0 +1,90 @@
+libsmb2 includes code from other sources, under their own terms:
+
+----------------------------------------------------------------
+MD4 (lib/md4c.c, lib/md4.h): from RFC 1320
+----------------------------------------------------------------
+libsmb2's MD4 code is the "RSA Data Security, Inc. MD4 Message-Digest
+Algorithm", derived from the RSA Data Security, Inc. MD4 Message-Digest
+Algorithm.
+
+Copyright (C) 1990-2, RSA Data Security, Inc. All rights reserved.
+Copyright (C) 1991-2, RSA Data Security, Inc. Created 1991. All rights
+reserved.
+
+License to copy and use this software is granted provided that it
+is identified as the "RSA Data Security, Inc. MD4 Message-Digest
+Algorithm" in all material mentioning or referencing this software
+or this function.
+
+License is also granted to make and use derivative works provided
+that such works are identified as "derived from the RSA Data
+Security, Inc. MD4 Message-Digest Algorithm" in all material
+mentioning or referencing the derived work.
+
+RSA Data Security, Inc. makes no representations concerning either
+the merchantability of this software or the suitability of this
+software for any particular purpose. It is provided "as is"
+without express or implied warranty of any kind.
+
+These notices must be retained in any copies of any part of this
+documentation and/or software.
+
+----------------------------------------------------------------
+SHA-1, SHA-2 and HMAC-SHA (lib/sha*.c, lib/usha.c, lib/hmac.c)
+----------------------------------------------------------------
+From RFC 4634, "US Secure Hash Algorithms (SHA and HMAC-SHA)".
+Copyright (C) The Internet Society (2006).
+
+RFC 4634, section 1.1, License:
+
+   Permission is granted for all uses, commercial and non-commercial, of
+   the sample code found in Section 8.  Royalty free license to use,
+   copy, modify and distribute the software found in Section 8 is
+   granted, provided that this document is identified in all material
+   mentioning or referencing this software, and provided that
+   redistributed derivative works do not contain misleading author or
+   version information.
+
+   The authors make no representations concerning either the
+   merchantability of this software or the suitability of this software
+   for any particular purpose.  It is provided "as is" without express
+   or implied warranty of any kind.
+
+----------------------------------------------------------------
+HMAC-MD5 (lib/hmac-md5.c)
+----------------------------------------------------------------
+From RFC 2104, "HMAC: Keyed-Hashing for Message Authentication".
+
+----------------------------------------------------------------
+include/smb2/smb2-ioctl.h (MIT; constants only, fetched with the library)
+----------------------------------------------------------------
+Copyright 2025 Ronnie Sahlberg
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the “Software”), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom
+the Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall
+be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+----------------------------------------------------------------
+Public domain
+----------------------------------------------------------------
+- MD5 (lib/md5.c): written by Colin Plumb in 1993; no copyright is claimed.
+- AES-128 (lib/aes_reference.c): based on tiny-AES128-C, public domain.
+- lib/portable-endian.h: by Mathias Panzenböck, public domain.

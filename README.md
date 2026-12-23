@@ -368,6 +368,24 @@ just inspect path/to/photo.HIF
 just release
 ```
 
+### Build the iPhone and iPad app
+
+```sh
+just bootstrap      # once: also fetches libsmb2 at its pinned commit
+just mobile-gen     # applies PhotoX's libsmb2 patches, makes the Xcode project
+open Apps/PhotoXMobile/PhotoXMobile.xcodeproj
+```
+
+In Xcode, set your own team and bundle ID under Signing & Capabilities,
+then build and run on your device.
+
+To use a modified libsmb2 (the app ships it under the LGPL 2.1, see
+Settings → Open-Source Licences): edit the library in
+`Packages/PhotoXSMB/Sources/CSMB2/vendor` (fetched, not committed), or add
+a patch to `Packages/PhotoXSMB/patches` and run `just mobile-gen` again;
+then rebuild. A tagged build's exact source is this repository at the
+commit its version names (`v0.<count>.0-<commit>`).
+
 ## Cutting a release
 
 `just release` produces a Developer-ID-signed, notarized, stapled
@@ -444,6 +462,9 @@ Re-run after UI changes that affect the marketing surface.
 - [**exiftool**](https://exiftool.org) by Phil Harvey — bundled
   metadata reader. Artistic License 1.0, selected from exiftool's
   dual Artistic / GPL license.
+- [**libsmb2**](https://github.com/sahlberg/libsmb2) — the mobile
+  app's SMB client, built from a pinned commit with PhotoX's patches
+  (`Packages/PhotoXSMB/patches`). LGPL 2.1 or later, used under 2.1.
 
 See [`NOTICE`](NOTICE) for attribution details and
 [`THIRD_PARTY_LICENSES/`](THIRD_PARTY_LICENSES/) for the full

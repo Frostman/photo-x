@@ -17,8 +17,9 @@ options:
 packages:
   PhotoXKit:
     path: ../../Packages/PhotoXKit
-  # Direct SMB (Labs prototype): libsmb2 + PhotoX's Swift layer, one dynamic
-  # framework. Its library sources come from scripts/fetch-libsmb2.sh.
+  # Direct SMB (saved servers): libsmb2 with PhotoX's patches + PhotoX's
+  # Swift layer, one dynamic framework. Its library sources come from
+  # scripts/fetch-libsmb2.sh.
   PhotoXSMB:
     path: ../../Packages/PhotoXSMB
 
@@ -44,6 +45,13 @@ targets:
       - path: PhotoXMobile
         excludes:
           - "**/.DS_Store"
+      # Settings → Open-Source Licences shows these (one copy, the repo's).
+      - path: ../../LICENSE
+        buildPhase: resources
+      - path: ../../THIRD_PARTY_LICENSES/libsmb2-LGPL-2.1.txt
+        buildPhase: resources
+      - path: ../../THIRD_PARTY_LICENSES/libsmb2-notices.txt
+        buildPhase: resources
     dependencies:
       - package: PhotoXKit
         products:
@@ -86,7 +94,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
-        # Direct SMB (Labs): connecting to a server on the local network.
+        # Direct SMB (saved servers): connecting to a server on the local network.
         NSLocalNetworkUsageDescription: PhotoX connects to the network shares (SMB servers) you add, to read your photos from them.
         # Export to Photos: add-only for the library; full access only to
         # list albums and check one for photos already there.
