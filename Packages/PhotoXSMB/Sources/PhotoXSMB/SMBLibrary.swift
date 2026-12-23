@@ -5,8 +5,9 @@ public enum SMBLibrary {
     /// The libsmb2 commit this build uses (scripts/fetch-libsmb2.sh), with
     /// PhotoX's patches on top (`patches`).
     public static let commit = "e6b47fe4bea553aa4297810f67989d9158555b88"
-    /// PhotoX's changes to it, in Packages/PhotoXSMB/patches.
-    public static let patches = ["a rename that can replace an existing file"]
+    /// PhotoX's changes to it, in Packages/PhotoXSMB/patches (one per
+    /// patch file, in order).
+    public static let patches = ["a rename that can replace an existing file", "setting an open file's times"]
 
     /// Whether the library can make (and free) a client context: the
     /// smallest check that it's linked and works.

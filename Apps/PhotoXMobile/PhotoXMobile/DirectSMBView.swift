@@ -76,7 +76,7 @@ struct DirectSMBView: View {
             Section {
                 Link("libsmb2 (LGPL 2.1)", destination: URL(string: "https://github.com/sahlberg/libsmb2")!)
             } footer: {
-                Text("Direct SMB uses libsmb2 by Ronnie Sahlberg, under the GNU Lesser General Public License 2.1, built from commit \(String(SMBLibrary.commit.prefix(9))) into its own framework, with PhotoX’s change (\(SMBLibrary.patches.joined(separator: "; ")); its source is in PhotoX’s repository, Packages/PhotoXSMB/patches). Includes the RSA Data Security, Inc. MD4 Message-Digest Algorithm.")
+                Text("Direct SMB uses libsmb2 by Ronnie Sahlberg, under the GNU Lesser General Public License 2.1, built from commit \(String(SMBLibrary.commit.prefix(9))) into its own framework, with PhotoX’s \(SMBLibrary.patches.count == 1 ? "change" : "changes") (\(SMBLibrary.patches.joined(separator: "; ")); their source is in PhotoX’s repository, Packages/PhotoXSMB/patches). Includes the RSA Data Security, Inc. MD4 Message-Digest Algorithm.")
             }
         }
         .navigationTitle("Direct SMB")

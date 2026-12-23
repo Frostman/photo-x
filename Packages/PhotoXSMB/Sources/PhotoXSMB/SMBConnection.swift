@@ -664,7 +664,13 @@ public final class SMBConnection: @unchecked Sendable {
             if let modified {
                 let t = modified.timeIntervalSince1970
                 let seconds = t.rounded(.down)
-                _ = photox_smb2_set_modified(context, file, Int64(seconds), Int32(((t - seconds) * 1_000_000).rounded(.down)))
+                var time = smb2_timeval(tv_sec: time_t(seconds), tv_usec: Int(((t - seconds) * 1_000_000).rounded(.down)))
+                // The change time gets the same value: servers that keep it
+                // (Windows) show it, and some (impacket) apply the times
+                // only with both set.
+                _ = smb2_fset_times(context, file, &time, &time)
+                // Ignored, so its error never stands for a later call's.
+                photox_smb2_clear_error(context)
             }
             if smb2_fsync(context, file) != 0 {
                 let failure = capture("flush", writer.path, context)

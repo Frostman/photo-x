@@ -40,9 +40,4 @@ struct photox_smb2_security {
 };
 void photox_smb2_get_security(struct smb2_context *smb2, struct photox_smb2_security *out);
 
-/// Sets an open file's last write time (photox/settimes.c: libsmb2's sync
-/// API has none). 0 on success, else a negative errno or the request's
-/// failed status.
-int photox_smb2_set_modified(struct smb2_context *smb2, struct smb2fh *fh, int64_t seconds, int32_t microseconds);
-
 #endif

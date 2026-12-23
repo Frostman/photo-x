@@ -1,0 +1,200 @@
+PhotoX patch to libsmb2 (LGPL-2.1-or-later, like the library it changes).
+Adds smb2_fset_times / smb2_fset_times_async: sets an open file's last
+write and change times (SET_INFO FileBasicInformation), which an export
+over SMB needs to keep a photo's modification time. Built like
+smb2_ftruncate, through the library's own wait for the reply. Nothing
+existing changes. Applied by scripts/fetch-libsmb2.sh on top of 0001.
+
+diff --git a/include/smb2/libsmb2.h b/include/smb2/libsmb2.h
+index b10f66f..aea6abe 100644
+--- a/include/smb2/libsmb2.h
++++ b/include/smb2/libsmb2.h
+@@ -1,3 +1,5 @@
++/* Modified for PhotoX, 2026-12-23: smb2_fset_times / smb2_fset_times_async,
++ * which set an open file's last write and change times. */
+ /* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
+  * a rename that can replace an existing file (ReplaceIfExists). */
+ /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
+@@ -1435,6 +1437,35 @@ int smb2_ftruncate_async(struct smb2_context *smb2, struct smb2fh *fh,
+ int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh,
+                    uint64_t length);
+ 
++/*
++ * Async fset_times(): sets an open file's last write time and change
++ * time (FileBasicInformation). A NULL time, or one of zero, leaves that
++ * time as it is; the creation and last access times and the attributes
++ * are always left as they are.
++ *
++ * Returns
++ *  0     : The operation was initiated. Result of the operation will be
++ *          reported through the callback function.
++ * -errno : There was an error. The callback function will not be invoked.
++ *
++ * When the callback is invoked, status indicates the result:
++ *      0 : Success.
++ * -errno : An error occurred.
++ */
++int smb2_fset_times_async(struct smb2_context *smb2, struct smb2fh *fh,
++                          const struct smb2_timeval *last_write_time,
++                          const struct smb2_timeval *change_time,
++                          smb2_command_cb cb, void *cb_data);
++/*
++ * Sync fset_times()
++ * Function returns
++ *      0 : Success
++ * -errno : An error occurred.
++ */
++int smb2_fset_times(struct smb2_context *smb2, struct smb2fh *fh,
++                    const struct smb2_timeval *last_write_time,
++                    const struct smb2_timeval *change_time);
++
+ 
+ /*
+  * READLINK
+diff --git a/lib/libsmb2.c b/lib/libsmb2.c
+index 0c528bc..8a75d38 100644
+--- a/lib/libsmb2.c
++++ b/lib/libsmb2.c
+@@ -1,3 +1,5 @@
++/* Modified for PhotoX, 2026-12-23: smb2_fset_times / smb2_fset_times_async,
++ * which set an open file's last write and change times. */
+ /* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
+  * a rename that can replace an existing file (ReplaceIfExists). */
+ /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
+@@ -3558,6 +3560,83 @@ smb2_ftruncate_async(struct smb2_context *smb2, struct smb2fh *fh,
+         return 0;
+ }
+ 
++static void
++fset_times_cb_1(struct smb2_context *smb2, int status,
++                void *command_data _U_, void *private_data)
++{
++        struct create_cb_data *cb_data = private_data;
++
++        if (status != SMB2_STATUS_SUCCESS) {
++                smb2_set_nterror(smb2, status, "Setting times failed with "
++                                 "(0x%08x) %s", status, nterror_to_str(status));
++        }
++        cb_data->cb(smb2, -nterror_to_errno(status),
++                    NULL, cb_data->cb_data);
++        free(cb_data);
++}
++
++int
++smb2_fset_times_async(struct smb2_context *smb2, struct smb2fh *fh,
++                      const struct smb2_timeval *last_write_time,
++                      const struct smb2_timeval *change_time,
++                      smb2_command_cb cb, void *cb_data)
++{
++        struct create_cb_data *create_data;
++        struct smb2_set_info_request req;
++        struct smb2_file_basic_info fbi;
++        struct smb2_pdu *pdu;
++
++        if (smb2 == NULL) {
++                return -EINVAL;
++        }
++        if (fh == NULL) {
++                smb2_set_error(smb2, "File handle was NULL");
++                return -EINVAL;
++        }
++
++        create_data = calloc(1, sizeof(struct create_cb_data));
++        if (create_data == NULL) {
++                smb2_set_error(smb2, "Failed to allocate create_data");
++                return -ENOMEM;
++        }
++
++        create_data->cb = cb;
++        create_data->cb_data = cb_data;
++
++        /* Zero times and attributes leave them as they are (MS-FSCC
++         * FileBasicInformation). */
++        memset(&fbi, 0, sizeof(struct smb2_file_basic_info));
++        if (last_write_time != NULL) {
++                fbi.last_write_time = *last_write_time;
++        }
++        if (change_time != NULL) {
++                fbi.change_time = *change_time;
++        }
++
++        memset(&req, 0, sizeof(struct smb2_set_info_request));
++        req.info_type = SMB2_0_INFO_FILE;
++        req.file_info_class = SMB2_FILE_BASIC_INFORMATION;
++        req.additional_information = 0;
++        memcpy(req.file_id, fh->file_id, SMB2_FD_SIZE);
++        req.input_data = &fbi;
++
++        pdu = smb2_cmd_set_info_async(smb2, &req, fset_times_cb_1,
++                                      create_data);
++        if (pdu == NULL) {
++                smb2_set_error(smb2, "Failed to create set info command");
++                free(create_data);
++                return -ENOMEM;
++        }
++        smb2_set_tree_id_for_pdu(smb2, pdu, file_handle_tree_id(smb2, fh));
++        smb2_queue_pdu(smb2, pdu);
++        if (smb2->queue_rejected) {
++                free(create_data);
++                return -EIO;
++        }
++
++        return 0;
++}
++
+ struct symlink_cb_data {
+         smb2_command_cb cb;
+         void *cb_data;
+diff --git a/lib/sync.c b/lib/sync.c
+index 3fc51b4..f036f8b 100644
+--- a/lib/sync.c
++++ b/lib/sync.c
+@@ -1,3 +1,5 @@
++/* Modified for PhotoX, 2026-12-23: smb2_fset_times / smb2_fset_times_async,
++ * which set an open file's last write and change times. */
+ /* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
+  * a rename that can replace an existing file (ReplaceIfExists). */
+ /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
+@@ -1109,6 +1111,42 @@ int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh,
+ 	return rc;
+ }
+ 
++int smb2_fset_times(struct smb2_context *smb2, struct smb2fh *fh,
++                    const struct smb2_timeval *last_write_time,
++                    const struct smb2_timeval *change_time)
++{
++        struct sync_cb_data *cb_data;
++        int rc = 0;
++
++        cb_data = calloc(1, sizeof(struct sync_cb_data));
++        if (cb_data == NULL) {
++                smb2_set_error(smb2, "Failed to allocate sync_cb_data");
++                return -ENOMEM;
++        }
++
++	rc = smb2_fset_times_async(smb2, fh, last_write_time,
++                                   change_time,
++                                   sync_generic_status_cb, cb_data);
++        if (rc < 0) {
++                goto out;
++	}
++
++	rc = wait_for_reply(smb2, cb_data);
++        if (rc < 0) {
++                if (cb_data->is_finished) {
++                        goto out;
++                }
++                cb_data->status = SMB2_STATUS_CANCELLED;
++                return rc;
++	}
++
++        rc = cb_data->status;
++ out:
++        free(cb_data);
++
++	return rc;
++}
++
+ struct sync_readlink_cb_data {
+ 	char *buf;
+         int len;
