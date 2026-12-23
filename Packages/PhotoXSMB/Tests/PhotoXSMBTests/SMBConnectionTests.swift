@@ -37,6 +37,14 @@ struct SMBConnectionTests {
         #expect(SMBReadPlan(pieces: 4, pieceSize: 2 << 20).label == "4 × 2 MB")
         #expect(SMBReadPlan(pieces: 8, pieceSize: 512 << 10).label == "8 × 512 KB")
         #expect(SMBReadPlan(pieces: 0, pieceSize: -1) == .oneAtATime)
+        #expect(SMBReadPlan.fit(8).label == "8 × fit")
+        // Fitted: an even share, rounded up to 64 KB, 256 KB at least, the
+        // server's largest at most.
+        #expect(SMBReadPlan.fit(8).piece(total: 7_300_000, largest: 8 << 20) == 917_504)
+        #expect(SMBReadPlan.fit(8).piece(total: 1_000_000, largest: 8 << 20) == 256 * 1024)
+        #expect(SMBReadPlan.fit(2).piece(total: 60_000_000, largest: 8 << 20) == 8 << 20)
+        #expect(SMBReadPlan(pieces: 4, pieceSize: 2 << 20).piece(total: 60_000_000, largest: 8 << 20) == 2 << 20)
+        #expect(SMBReadPlan.oneAtATime.piece(total: 60_000_000, largest: 8 << 20) == 8 << 20)
     }
 
     @Test func protectionSaysWhatIsOn() {

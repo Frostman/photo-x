@@ -331,19 +331,28 @@ public final class SMBConnection: @unchecked Sendable {
 
     /// Reads the pieces `next` hands out (byte ranges of `buffer`, whose
     /// byte 0 is the file's byte `base`) on one open handle until `next`
-    /// runs out: one worker of `SMBPool.read(_:offset:length:plan:)`.
-    /// `finished` after each piece. A piece that comes back short means the
+    /// runs out: one worker of `SMBPool.read(_:offset:length:plan:size:)`.
+    /// `check`: the size the caller expects, checked by one worker. A piece that comes back short means the
     /// file shrank: an error. Connects (if needed) before taking a piece.
-    func readPieces(_ path: String, base: Int64, into buffer: SMBReadBuffer,
-                    next: () -> Range<Int>?, finished: () -> Void) throws(SMBError) {
+    func readPieces(_ path: String, base: Int64, into buffer: SMBPieceBuffer, check: Int64?,
+                    pieces: SMBPieces) throws(SMBError) {
         try run("read", path) { context throws(SMBError) in
             guard base >= 0 else { throw SMBError(operation: "read", name: Self.lastComponent(path), code: EINVAL) }
             // A worker that comes late finds nothing left: no open for it.
-            guard let first = next() else { return }
+            guard let first = pieces.next() else { return }
             guard let file = smb2_open(context, path, O_RDONLY) else { throw capture("read", path, context) }
             var failure: SMBError?
+            // A size from the caller: one worker checks it on its handle.
+            if let check, pieces.claimCheck() {
+                var st = smb2_stat_64()
+                if smb2_fstat(context, file, &st) != 0 {
+                    failure = capture("read", path, context)
+                } else if Int64(st.smb2_size) != check {
+                    failure = SMBError(operation: "read", name: Self.lastComponent(path), code: ESTALE, message: Self.sizeChanged)
+                }
+            }
             let most = Int(max(64 * 1024, smb2_get_max_read_size(context)))
-            var piece: Range<Int>? = first
+            var piece: Range<Int>? = failure == nil ? first : nil
             pieces: while let range = piece {
                 var done = range.lowerBound
                 while done < range.upperBound {
@@ -352,14 +361,13 @@ public final class SMBConnection: @unchecked Sendable {
                                          want, UInt64(base) + UInt64(done))
                     if got < 0 { failure = capture("read", path, context, code: Self.code(got)); break pieces }
                     if got == 0 {
-                        failure = SMBError(operation: "read", name: Self.lastComponent(path), code: EIO,
-                                           message: "the file got shorter while it was read")
+                        failure = SMBError(operation: "read", name: Self.lastComponent(path), code: EIO, message: Self.shrank)
                         break pieces
                     }
                     done += Int(got)
                 }
-                finished()
-                piece = next()
+                pieces.finished()
+                piece = pieces.next()
             }
             // The error is read before the close, which would replace it.
             smb2_close(context, file)
@@ -367,7 +375,66 @@ public final class SMBConnection: @unchecked Sendable {
         }
     }
 
+    /// A parallel read's piece came back short.
+    static let shrank = "the file got shorter while it was read"
+    /// A parallel read's size from the caller isn't the file's.
+    public static let sizeChanged = "the file's size isn't the one expected"
+
     // MARK: Writing (Labs' transfer benchmark only)
+
+    /// Makes a new file (fails if the name exists) `size` bytes long, all
+    /// zeros, so writes anywhere in it land inside it (some servers drop a
+    /// write past the end), and keeps it open while `meanwhile` runs (other
+    /// connections writing it); then closes it. `meanwhile`'s error, if any.
+    func create(_ path: String, size: Int, meanwhile: () -> SMBError?) throws(SMBError) {
+        try run("create", path) { context throws(SMBError) in
+            guard let file = smb2_open(context, path, O_WRONLY | O_CREAT | O_EXCL) else { throw capture("create", path, context) }
+            if smb2_ftruncate(context, file, UInt64(size)) != 0 {
+                let failure = capture("create", path, context)
+                smb2_close(context, file)
+                throw failure
+            }
+            let failure = meanwhile()
+            let closed = smb2_close(context, file) == 0
+            if let failure { throw failure }
+            guard closed else { throw capture("close", path, context) }
+        }
+    }
+
+    /// Writes the pieces `next` hands out (byte ranges of `buffer`, its byte
+    /// 0 the file's byte 0) into the existing file `path` on one handle,
+    /// then flushes and closes: one worker of `SMBPool.create(_:data:plan:)`,
+    /// while the creating connection holds the file open.
+    func writePieces(_ path: String, from buffer: SMBPieceBuffer, pieces: SMBPieces) throws(SMBError) {
+        try run("write", path) { context throws(SMBError) in
+            guard let first = pieces.next() else { return }
+            guard let file = smb2_open(context, path, O_WRONLY) else { throw capture("write", path, context) }
+            var failure: SMBError?
+            let most = Int(max(64 * 1024, smb2_get_max_write_size(context)))
+            var piece: Range<Int>? = first
+            pieces: while let range = piece {
+                var done = range.lowerBound
+                while done < range.upperBound {
+                    let want = UInt32(min(most, range.upperBound - done))
+                    let put = smb2_pwrite(context, file, buffer.base.advanced(by: done).assumingMemoryBound(to: UInt8.self),
+                                          want, UInt64(done))
+                    if put <= 0 {
+                        failure = capture("write", path, context, code: put == 0 ? EIO : Self.code(put))
+                        break pieces
+                    }
+                    done += Int(put)
+                }
+                pieces.finished()
+                piece = pieces.next()
+            }
+            if failure == nil, smb2_fsync(context, file) != 0 { failure = capture("flush", path, context) }
+            if let failure {
+                smb2_close(context, file)
+                throw failure
+            }
+            guard smb2_close(context, file) == 0 else { throw capture("close", path, context) }
+        }
+    }
 
     /// Writes a new file: fails if the name exists. Written in the server's
     /// largest chunks, flushed, closed.

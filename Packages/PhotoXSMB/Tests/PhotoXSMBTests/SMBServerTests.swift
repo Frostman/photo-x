@@ -21,7 +21,9 @@ enum SMBTestServer {
     }
 }
 
-@Suite(.enabled(if: SMBTestServer.target != nil))
+/// One test at a time: they share `scratch/`, and the test server takes
+/// only a few connects at once.
+@Suite(.serialized, .enabled(if: SMBTestServer.target != nil))
 struct SMBServerTests {
     private var t: (server: SMBServer, password: String, root: URL) { SMBTestServer.target! }
 
@@ -91,6 +93,55 @@ struct SMBServerTests {
         // A head read under a parallel plan is one plain read.
         let head = try pool.read("shoot/\(name)", length: 4096, plan: SMBReadPlan(pieces: 8, pieceSize: 0))
         #expect(head == bytes.prefix(4096))
+    }
+
+    @Test func fittedPiecesAndAKnownSizeReadTheSameBytes() throws {
+        let local = try FileManager.default.contentsOfDirectory(atPath: t.root.appending(path: "shoot").path)
+        let name = try #require(local.first { $0.hasSuffix(".ARW") })
+        let bytes = try Data(contentsOf: t.root.appending(path: "shoot/\(name)"))
+        let pool = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        defer { pool.disconnect() }
+        pool.connectAll()
+        for plan in [SMBReadPlan.fit(8), .fit(3), SMBReadPlan(pieces: 4, pieceSize: 128 * 1024)] {
+            #expect(try pool.read("shoot/\(name)", plan: plan) == bytes, "\(plan.label)")
+            #expect(try pool.read("shoot/\(name)", plan: plan, size: Int64(bytes.count)) == bytes, "\(plan.label), size known")
+        }
+        // A size that isn't the file's (it changed since it was listed)
+        // fails the read, for the caller to look again; never short bytes.
+        #expect(throws: SMBError.self) { try pool.read("shoot/\(name)", plan: .fit(4), size: Int64(bytes.count) + 500_000) }
+        do {
+            _ = try pool.read("shoot/\(name)", plan: .fit(4), size: 1_000_000)
+            Issue.record("read with a stale smaller size")
+        } catch {
+            #expect(error.message == SMBConnection.sizeChanged)
+        }
+        #expect(try pool.read("shoot/\(name)", plan: .fit(4), size: Int64(bytes.count)) == bytes)
+    }
+
+    @Test func piecesWrittenAtOnceReadBackTheSame() throws {
+        let pool = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        defer { pool.disconnect() }
+        pool.connectAll()
+        let run = "scratch/photox-bench-\(UUID().uuidString.prefix(8).lowercased())"
+        try pool.use { try $0.makeFolder(run) }
+        let data = Data((0 ..< 2_500_000).map { UInt8(truncatingIfNeeded: $0 &* 131 &+ 7) })
+        let plans = [SMBReadPlan(pieces: 8, pieceSize: 64 * 1024), .fit(4), .oneAtATime]
+        defer {
+            for i in plans.indices { try? pool.use { try $0.removeFile("\(run)/f\(i).bin") } }
+            try? pool.use { try $0.removeFolder(run) }
+        }
+        for (i, plan) in plans.enumerated() {
+            try pool.create("\(run)/f\(i).bin", data: data, plan: plan)
+            #expect(try pool.read("\(run)/f\(i).bin", plan: .oneAtATime) == data, "\(plan.label)")
+            #expect(try pool.use { try $0.stat("\(run)/f\(i).bin") }.size == Int64(data.count))
+        }
+        // Never over an existing file: it's left as it was.
+        let other = Data(repeating: 0xEE, count: data.count)
+        #expect(throws: SMBError.self) { try pool.create("\(run)/f0.bin", data: other, plan: .fit(4)) }
+        #expect(try pool.read("\(run)/f0.bin", plan: .oneAtATime) == data)
+        for i in plans.indices { try pool.use { try $0.removeFile("\(run)/f\(i).bin") } }
+        try pool.use { try $0.removeFolder(run) }
+        #expect(try pool.use { try $0.list("scratch") }.isEmpty)
     }
 
     @Test func writesRenamesAndRemovesOnlyInScratch() throws {
