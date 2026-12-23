@@ -295,8 +295,8 @@ final class ServersTests: XCTestCase {
     }
 
     /// Open-Source Licences, the About sheet's last row (Settings ends with
-    /// the same row): the page names libsmb2's licence and changes, and
-    /// shows the LGPL text. (Here with Servers: it's libsmb2's notice.)
+    /// the same row): the page names libsmb2's licence and changes, where
+    /// its source is (and the offer to provide it), and shows the LGPL text. (Here with Servers: it's libsmb2's notice.)
     @MainActor
     func testOpenSourceLicencesFromTheVersion() throws {
         let app = launch(server: nil)
@@ -315,6 +315,14 @@ final class ServersTests: XCTestCase {
             for _ in 0 ..< 8 where !modified.exists { list.swipeUp() }
             XCTAssertTrue(modified.waitForExistence(timeout: 5), "libsmb2's notice")
             XCTAssertTrue(modified.label.contains("modified version of libsmb2"), modified.label)
+            // Where the library's source is, and the offer to provide it.
+            let source = element(app, "licenses.libsmb2.source")
+            for _ in 0 ..< 8 where !source.exists { list.swipeUp() }
+            XCTAssertTrue(source.waitForExistence(timeout: 5), "the link to libsmb2 as built")
+            let offer = element(app, "licenses.libsmb2.offer")
+            for _ in 0 ..< 8 where !offer.exists { list.swipeUp() }
+            XCTAssertTrue(offer.waitForExistence(timeout: 5), "the source offer")
+            XCTAssertTrue(offer.label.contains("at least three years"), offer.label)
             let lgpl = element(app, "licenses.lgpl")
             for _ in 0 ..< 8 where !(lgpl.exists && lgpl.isHittable) { list.swipeUp() }
             lgpl.tap()

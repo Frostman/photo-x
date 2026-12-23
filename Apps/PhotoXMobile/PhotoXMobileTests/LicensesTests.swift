@@ -13,6 +13,19 @@ struct LicensesTests {
         #expect(Licenses.commit(in: "v0.726.0-nothex!!!") == nil)
     }
 
+    /// The link to libsmb2 as built points at the folder that holds it in
+    /// the repository (with its licence and the build it records).
+    @Test func theLibraryLinkPointsAtItsFolder() throws {
+        let path = "Packages/PhotoXSMB/Sources/CSMB2/libsmb2"
+        #expect(Licenses.librarySource.absoluteString.hasSuffix("/" + path))
+        let repo = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let folder = repo.appending(path: path)
+        let readme = try String(contentsOf: folder.appending(path: "README.PhotoX.md"), encoding: .utf8)
+        #expect(readme.contains("Build: \(SMBLibrary.commit)+\(SMBLibrary.patchDigest)"))
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: "COPYING").path))
+    }
+
     /// The texts the page shows are in the app, and say what they should.
     @Test func theLicenceTextsAreBundled() throws {
         func text(_ name: String, _ ext: String?) throws -> String {

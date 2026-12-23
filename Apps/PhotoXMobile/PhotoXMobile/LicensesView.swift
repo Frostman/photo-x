@@ -4,8 +4,8 @@ import SwiftUI
 /// Open-source licences (the end of Settings, and the end of the version's
 /// About sheet): PhotoX's own licence and source for this build, and
 /// libsmb2's notice as LGPL-2.1 asks (copyright lines, the licence text,
-/// PhotoX's changes, where this exact source is, and the right to rebuild
-/// with a modified copy). Everything shown is in the app: it works offline.
+/// PhotoX's changes, where this exact source is and the offer to provide it,
+/// and the right to rebuild with a modified copy). Everything shown is in the app: it works offline.
 struct LicensesView: View {
     var body: some View {
         List {
@@ -36,15 +36,29 @@ struct LicensesView: View {
                     .font(.footnote)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("licenses.libsmb2.modified")
-                Link(destination: URL(string: "\(SMBLibrary.upstream)/tree/\(SMBLibrary.commit)")!) {
-                    Label("libsmb2 at that commit", systemImage: "arrow.up.right.square")
+                Link(destination: Licenses.librarySource) {
+                    Label(Licenses.commit == nil ? "libsmb2 as built, with PhotoX’s changes" : "libsmb2 as built into this app, with PhotoX’s changes", systemImage: "arrow.up.right.square")
                 }
                 .accessibilityHint("Opens in Safari")
+                .accessibilityIdentifier("licenses.libsmb2.source")
                 Link(destination: Licenses.photoXSource.appending(path: "Packages/PhotoXSMB/patches")) {
                     Label(Licenses.commit == nil ? "PhotoX’s changes" : "PhotoX’s changes, for this build", systemImage: "arrow.up.right.square")
                 }
                 .accessibilityHint("Opens in Safari")
-                Text("To use a modified libsmb2: get PhotoX’s source at this build’s commit and follow “Build the iPhone and iPad app” in its README (just bootstrap, then just mobile-gen: they fetch this exact libsmb2, apply the changes above and make the Xcode project), edit the library, set your own team and bundle ID, and build and install the app with Xcode.")
+                Link(destination: URL(string: "\(SMBLibrary.upstream)/tree/\(SMBLibrary.commit)")!) {
+                    Label("Upstream libsmb2 at that commit", systemImage: "arrow.up.right.square")
+                }
+                .accessibilityHint("Opens in Safari")
+                Text("libsmb2’s complete source as built into this app, with PhotoX’s changes, is in PhotoX’s public repository at this build’s commit, in Packages/PhotoXSMB/Sources/CSMB2/libsmb2, along with the rest of the app’s source and the scripts that build it. It will stay available there, at no charge, for at least three years after this version was last distributed. If a link stops working, open an issue in the repository and you’ll be given a copy.")
+                    .font(.footnote)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("licenses.libsmb2.offer")
+                Link(destination: Licenses.repository.appending(path: "issues")) {
+                    Label("PhotoX’s issues", systemImage: "arrow.up.right.square")
+                }
+                .accessibilityHint("Opens in Safari")
+                .accessibilityIdentifier("licenses.issues")
+                Text("To use a modified libsmb2: get PhotoX’s source at this build’s commit, edit the library in Packages/PhotoXSMB/Sources/CSMB2/libsmb2, and follow “Build the iPhone and iPad app” in its README (just bootstrap, then just mobile-gen to make the Xcode project); set your own team and bundle ID, and build and install the app with Xcode.")
                     .font(.footnote)
                 NavigationLink("GNU LGPL 2.1") { LicenseText(title: "GNU LGPL 2.1", resource: "libsmb2-LGPL-2.1", ext: "txt") }
                     .accessibilityIdentifier("licenses.lgpl")
@@ -122,5 +136,11 @@ enum Licenses {
     /// local build or one with uncommitted changes).
     static var photoXSource: URL {
         repository.appending(path: "tree/\(commit ?? "master")")
+    }
+
+    /// libsmb2 as built (the pinned commit with PhotoX's patches applied),
+    /// in PhotoX's repository at this build's commit.
+    static var librarySource: URL {
+        photoXSource.appending(path: "Packages/PhotoXSMB/Sources/CSMB2/libsmb2")
     }
 }
