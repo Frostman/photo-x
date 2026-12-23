@@ -2,20 +2,21 @@ import PhotoXSMB
 import SwiftUI
 
 /// Open-source licences (the end of Settings, and the end of the version's
-/// About sheet): PhotoX's own licence and source for this build, and
-/// libsmb2's notice as LGPL-2.1 asks (copyright lines, the licence text,
-/// PhotoX's changes, where this exact source is and the offer to provide it,
-/// and the right to rebuild with a modified copy). Everything shown is in the app: it works offline.
+/// About sheet): PhotoX's own licence and where its source is, and libsmb2's
+/// notice as LGPL-2.1 asks (copyright lines, the licence text, PhotoX's
+/// changes, which commit holds this build's source and the offer to provide
+/// it, and the right to rebuild with a modified copy). Everything shown is in
+/// the app: it works offline.
 struct LicensesView: View {
     var body: some View {
         List {
             Section {
                 Text("PhotoX’s own code is licensed to you under the Apache License 2.0. You may modify PhotoX and libsmb2 for your own use and reverse engineer the app to debug your modifications; nothing in PhotoX’s terms restricts that.")
-                Link(destination: Licenses.photoXSource) {
-                    Label(Licenses.commit.map { "PhotoX’s source for this build (\($0))" } ?? "PhotoX’s source", systemImage: "arrow.up.right.square")
+                Link(destination: Licenses.repository) {
+                    Label("PhotoX on GitHub", systemImage: "arrow.up.right.square")
                 }
                 .accessibilityHint("Opens in Safari")
-                .accessibilityIdentifier("licenses.photoxSource")
+                .accessibilityIdentifier("licenses.repository")
                 NavigationLink("Apache License 2.0") { LicenseText(title: "Apache License 2.0", resource: "LICENSE", ext: nil) }
                     .accessibilityIdentifier("licenses.apache")
             } header: {
@@ -36,30 +37,16 @@ struct LicensesView: View {
                     .font(.footnote)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("licenses.libsmb2.modified")
-                Link(destination: Licenses.librarySource) {
-                    Label(Licenses.commit == nil ? "libsmb2 as built, with PhotoX’s changes" : "libsmb2 as built into this app, with PhotoX’s changes", systemImage: "arrow.up.right.square")
-                }
-                .accessibilityHint("Opens in Safari")
-                .accessibilityIdentifier("licenses.libsmb2.source")
-                Link(destination: Licenses.photoXSource.appending(path: "Packages/PhotoXSMB/patches")) {
-                    Label(Licenses.commit == nil ? "PhotoX’s changes" : "PhotoX’s changes, for this build", systemImage: "arrow.up.right.square")
-                }
-                .accessibilityHint("Opens in Safari")
-                Link(destination: URL(string: "\(SMBLibrary.upstream)/tree/\(SMBLibrary.commit)")!) {
-                    Label("Upstream libsmb2 at that commit", systemImage: "arrow.up.right.square")
-                }
-                .accessibilityHint("Opens in Safari")
-                Text("libsmb2’s complete source as built into this app, with PhotoX’s changes, is in PhotoX’s public repository at this build’s commit, in Packages/PhotoXSMB/Sources/CSMB2/libsmb2, along with the rest of the app’s source and the scripts that build it. It will stay available there, at no charge, for at least three years after this version was last distributed. If a link stops working, open an issue in the repository and you’ll be given a copy.")
+                Text(Licenses.sourceOffer(commit: Licenses.commit))
                     .font(.footnote)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("licenses.libsmb2.offer")
-                Link(destination: Licenses.repository.appending(path: "issues")) {
-                    Label("PhotoX’s issues", systemImage: "arrow.up.right.square")
+                Text("To use a modified libsmb2: get PhotoX’s source at that commit, edit the library in Packages/PhotoXSMB/Sources/CSMB2/libsmb2, and follow “Build the iPhone and iPad app” in its README (just bootstrap, then just mobile-gen to make the Xcode project); set your own team and bundle ID, and build and install the app with Xcode.")
+                    .font(.footnote)
+                Link(destination: URL(string: SMBLibrary.upstream)!) {
+                    Label("libsmb2 on GitHub", systemImage: "arrow.up.right.square")
                 }
                 .accessibilityHint("Opens in Safari")
-                .accessibilityIdentifier("licenses.issues")
-                Text("To use a modified libsmb2: get PhotoX’s source at this build’s commit, edit the library in Packages/PhotoXSMB/Sources/CSMB2/libsmb2, and follow “Build the iPhone and iPad app” in its README (just bootstrap, then just mobile-gen to make the Xcode project); set your own team and bundle ID, and build and install the app with Xcode.")
-                    .font(.footnote)
                 NavigationLink("GNU LGPL 2.1") { LicenseText(title: "GNU LGPL 2.1", resource: "libsmb2-LGPL-2.1", ext: "txt") }
                     .accessibilityIdentifier("licenses.lgpl")
                 NavigationLink("Other code in libsmb2") { LicenseText(title: "Other code in libsmb2", resource: "libsmb2-notices", ext: "txt") }
@@ -132,15 +119,14 @@ enum Licenses {
         return String(parts[1])
     }
 
-    /// PhotoX's source at this build's commit (master when unknown: a
-    /// local build or one with uncommitted changes).
-    static var photoXSource: URL {
-        repository.appending(path: "tree/\(commit ?? "master")")
-    }
-
-    /// libsmb2 as built (the pinned commit with PhotoX's patches applied),
-    /// in PhotoX's repository at this build's commit.
-    static var librarySource: URL {
-        photoXSource.appending(path: "Packages/PhotoXSMB/Sources/CSMB2/libsmb2")
+    /// Where this build's source is (libsmb2 as built included), and the
+    /// offer to provide it. `commit` is nil for a local build.
+    static func sourceOffer(commit: String?) -> String {
+        let library = "It includes libsmb2 as built into this app, with PhotoX’s changes, in Packages/PhotoXSMB/Sources/CSMB2/libsmb2, and the scripts that build the app."
+        let offer = "It will stay available there, at no charge, for at least three years after this version was last distributed. If you can’t find it, open an issue in the repository and you’ll be given a copy."
+        guard let commit else {
+            return "This build was made locally, so it has no published commit. PhotoX’s published source is in its public repository (PhotoX on GitHub, above). \(library)"
+        }
+        return "This app’s source is commit \(commit) in PhotoX’s public repository (PhotoX on GitHub, above): search the repository for \(commit), or add /tree/\(commit) to its address. \(library) \(offer)"
     }
 }

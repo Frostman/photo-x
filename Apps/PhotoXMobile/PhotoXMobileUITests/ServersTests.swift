@@ -310,19 +310,17 @@ final class ServersTests: XCTestCase {
             let modified = element(app, "licenses.libsmb2.modified")
             // Lower down on some screens (a list makes rows as they show).
             XCTAssertTrue(element(app, "licenses.apache").waitForExistence(timeout: 5), "the licences page")
+            XCTAssertTrue(element(app, "licenses.repository").exists, "the link to PhotoX's repository")
             // (Swiped on the list itself: elsewhere a swipe can resize the sheet.)
             let list = app.collectionViews.firstMatch
             for _ in 0 ..< 8 where !modified.exists { list.swipeUp() }
             XCTAssertTrue(modified.waitForExistence(timeout: 5), "libsmb2's notice")
             XCTAssertTrue(modified.label.contains("modified version of libsmb2"), modified.label)
-            // Where the library's source is, and the offer to provide it.
-            let source = element(app, "licenses.libsmb2.source")
-            for _ in 0 ..< 8 where !source.exists { list.swipeUp() }
-            XCTAssertTrue(source.waitForExistence(timeout: 5), "the link to libsmb2 as built")
+            // Which commit holds this build's source, and the offer to provide it.
             let offer = element(app, "licenses.libsmb2.offer")
             for _ in 0 ..< 8 where !offer.exists { list.swipeUp() }
             XCTAssertTrue(offer.waitForExistence(timeout: 5), "the source offer")
-            XCTAssertTrue(offer.label.contains("at least three years"), offer.label)
+            XCTAssertTrue(offer.label.contains("at least three years") || offer.label.contains("no published commit"), offer.label)
             let lgpl = element(app, "licenses.lgpl")
             for _ in 0 ..< 8 where !(lgpl.exists && lgpl.isHittable) { list.swipeUp() }
             lgpl.tap()

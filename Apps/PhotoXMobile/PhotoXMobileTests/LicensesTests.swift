@@ -13,11 +13,17 @@ struct LicensesTests {
         #expect(Licenses.commit(in: "v0.726.0-nothex!!!") == nil)
     }
 
-    /// The link to libsmb2 as built points at the folder that holds it in
-    /// the repository (with its licence and the build it records).
-    @Test func theLibraryLinkPointsAtItsFolder() throws {
+    /// The page names this build's commit and the folder that holds
+    /// libsmb2 as built, which is in the repository with its licence and
+    /// the build the app reports.
+    @Test func theSourceOfferNamesTheCommitAndTheLibrarysFolder() throws {
         let path = "Packages/PhotoXSMB/Sources/CSMB2/libsmb2"
-        #expect(Licenses.librarySource.absoluteString.hasSuffix("/" + path))
+        let offer = Licenses.sourceOffer(commit: "e0bb31ec5")
+        #expect(offer.contains("commit e0bb31ec5"))
+        #expect(offer.contains("/tree/e0bb31ec5"))
+        #expect(offer.contains(path))
+        #expect(offer.contains("at least three years"))
+        #expect(Licenses.sourceOffer(commit: nil).contains("no published commit"))
         let repo = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let folder = repo.appending(path: path)
