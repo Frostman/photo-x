@@ -1,4 +1,5 @@
-// The module Swift imports as CSMB2: libsmb2's public API (shim.h).
+// PhotoX's own (Apache-2.0). The module Swift imports as CSMB2: libsmb2's
+// public API (shim.h).
 module CSMB2 {
     header "shim.h"
     export *

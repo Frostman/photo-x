@@ -1,5 +1,6 @@
-// libsmb2's public API for Swift. The headers themselves are fetched with
-// the library (scripts/fetch-libsmb2.sh) into include/smb2.
+// PhotoX's own (Apache-2.0): libsmb2's public API for Swift, and nothing
+// else of libsmb2's (no private header). The headers themselves are fetched
+// with the library (scripts/fetch-libsmb2.sh) into include/smb2.
 #ifndef CSMB2_H
 #define CSMB2_H
 
@@ -22,8 +23,7 @@ static inline void photox_smb2_clear_error(struct smb2_context *smb2) {
     smb2_set_error(smb2, "");
 }
 
-/// What a connected context agreed to (photox/security.c: libsmb2 has no
-/// public getter for these).
+/// What a connected context agreed to.
 struct photox_smb2_security {
     /// SMB3 encryption is on for this session (libsmb2 turns it on when the
     /// server or share requires it).
@@ -38,6 +38,12 @@ struct photox_smb2_security {
     /// enum smb2_sec: how the session authenticated.
     int auth;
 };
-void photox_smb2_get_security(struct smb2_context *smb2, struct photox_smb2_security *out);
+/// Fills it in through libsmb2's public getters (PhotoX's patch 0003).
+static inline void photox_smb2_get_security(struct smb2_context *smb2, struct photox_smb2_security *out) {
+    out->encrypted = smb2_is_sealing(smb2);
+    out->signing = smb2_is_signing(smb2);
+    out->cipher = smb2_get_cipher(smb2);
+    out->auth = smb2_get_authentication(smb2);
+}
 
 #endif

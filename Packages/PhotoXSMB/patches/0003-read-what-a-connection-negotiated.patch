@@ -1,0 +1,77 @@
+PhotoX patch to libsmb2 (LGPL-2.1-or-later, like the library it changes).
+Adds smb2_is_sealing, smb2_is_signing, smb2_get_cipher and
+smb2_get_authentication: public getters for what a connected context
+negotiated (encryption, signing, cipher, how it signed in), beside
+smb2_get_dialect. PhotoX shows them (the lock on a server's folders); before
+this, PhotoX read the library's private context to get them. Nothing
+existing changes. Applied by scripts/fetch-libsmb2.sh on top of 0001 and 0002.
+
+diff --git a/include/smb2/libsmb2.h b/include/smb2/libsmb2.h
+index aea6abe..a8b08a4 100644
+--- a/include/smb2/libsmb2.h
++++ b/include/smb2/libsmb2.h
+@@ -1,3 +1,6 @@
++/* Modified for PhotoX, 2026-12-23: smb2_is_sealing, smb2_is_signing,
++ * smb2_get_cipher and smb2_get_authentication, which read what a connected
++ * context negotiated. */
+ /* Modified for PhotoX, 2026-12-23: smb2_fset_times / smb2_fset_times_async,
+  * which set an open file's last write and change times. */
+ /* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
+@@ -400,6 +403,19 @@ void smb2_get_libsmb2Version(struct smb2_libversion *smb2_ver);
+  */
+ uint16_t smb2_get_dialect(struct smb2_context *smb2);
+ 
++/*
++ * What a connected context negotiated (all 0 before it connects):
++ * smb2_is_sealing: non-zero when messages are encrypted (SMB3 sealing is
++ *   active), whether the server, the share or smb2_set_seal asked for it.
++ * smb2_is_signing: non-zero when messages are signed.
++ * smb2_get_cipher: the SMB2_ENCRYPTION_* cipher negotiated (SMB 3.1.1), or 0.
++ * smb2_get_authentication: how the session authenticated (enum smb2_sec).
++ */
++int smb2_is_sealing(struct smb2_context *smb2);
++int smb2_is_signing(struct smb2_context *smb2);
++uint16_t smb2_get_cipher(struct smb2_context *smb2);
++int smb2_get_authentication(struct smb2_context *smb2);
++
+ /*
+  * Gets the NDR transfer syntax selected with the ndr3264/ndr32/ndr64
+  * URL arguments, for use by DCE/RPC layers such as libdcerpc.
+diff --git a/lib/init.c b/lib/init.c
+index 9e6261d..4c1abf6 100644
+--- a/lib/init.c
++++ b/lib/init.c
+@@ -1,3 +1,6 @@
++/* Modified for PhotoX, 2026-12-23: smb2_is_sealing, smb2_is_signing,
++ * smb2_get_cipher and smb2_get_authentication, which read what a connected
++ * context negotiated. */
+ /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
+ /*
+    Copyright (C) 2016 by Ronnie Sahlberg <ronniesahlberg@gmail.com>
+@@ -973,6 +976,26 @@ uint16_t smb2_get_dialect(struct smb2_context *smb2)
+         return smb2->dialect;
+ }
+ 
++int smb2_is_sealing(struct smb2_context *smb2)
++{
++        return smb2->seal ? 1 : 0;
++}
++
++int smb2_is_signing(struct smb2_context *smb2)
++{
++        return smb2->sign ? 1 : 0;
++}
++
++uint16_t smb2_get_cipher(struct smb2_context *smb2)
++{
++        return smb2->cypher;
++}
++
++int smb2_get_authentication(struct smb2_context *smb2)
++{
++        return (int)smb2->sec;
++}
++
+ int smb2_get_ndr(struct smb2_context *smb2)
+ {
+         return smb2->ndr;
