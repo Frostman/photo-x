@@ -73,8 +73,11 @@ public enum SidecarWriteError: Error, Sendable, Equatable, CustomStringConvertib
         }
     }
 
-    /// Errors a retry can't fix: a locked or full card, no permission.
-    static let permanentErrnos: Set<Int32> = [EROFS, ENOSPC, EDQUOT, EACCES, EPERM, EFBIG, ENAMETOOLONG, ENOTDIR, ELOOP]
+    /// Errors a retry can't fix: a locked or full card, no permission; a
+    /// server that refused the sign-in or has no password to sign in with
+    /// (retrying could lock the account; the user signs in, then retries).
+    static let permanentErrnos: Set<Int32> = [EROFS, ENOSPC, EDQUOT, EACCES, EPERM, EFBIG, ENAMETOOLONG, ENOTDIR, ELOOP,
+                                              EAUTH, ENEEDAUTH]
 
     public var description: String {
         switch self {

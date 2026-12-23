@@ -6,6 +6,14 @@ import Testing
 @testable import PhotoXSidecar
 
 struct SidecarWriterTests {
+    /// A server that refused the sign-in, or has none to sign in with, is
+    /// never retried by itself (a retry could lock the account).
+    @Test func refusedSignInsAreNotRetried() {
+        #expect(!SidecarWriteError.io(FileSystemError(.open, name: "a.xmp", code: EAUTH)).isRetryable)
+        #expect(!SidecarWriteError.io(FileSystemError(.open, name: "a.xmp", code: ENEEDAUTH)).isRetryable)
+        #expect(SidecarWriteError.io(FileSystemError(.open, name: "a.xmp", code: ENOTCONN)).isRetryable)
+    }
+
     static let folder = URL(fileURLWithPath: "/card/DCIM/100MSDCF")
     static let volume = MemoryFileSystem.defaultVolume
     static let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
