@@ -136,7 +136,8 @@ public enum LabsReport {
             var seen = Set<Int>()
             for pass in passes {
                 let again = seen.insert(pass.inFlight).inserted ? "" : " again"
-                let setting = pass.inFlight == Indexer.defaultInFlight ? " (the app's setting)" : ""
+                let setting = pass.inFlight != (run.indexInFlight ?? Indexer.defaultInFlight) ? ""
+                    : run.indexInFlight == nil ? " (the app's setting)" : " (this run's setting)"
                 lines.append("  \(pass.inFlight) at a time\(again)\(setting): \(f(pass.seconds)) s, "
                     + "\(f(pass.photosPerSecond)) photos/s"
                     + (pass.peakCalls.map { "; at most \($0) file calls at once" } ?? ""))

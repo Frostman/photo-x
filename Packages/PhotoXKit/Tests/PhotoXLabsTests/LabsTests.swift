@@ -157,6 +157,16 @@ struct LabsTests {
         #expect(result.parallel == nil)
     }
 
+    @Test func aRunCanIndexMoreAtATime() {
+        #expect(Benchmark.compareInFlight(setting: 4) == [4, 2, 8, 16, 4])
+        #expect(Benchmark.compareInFlight(setting: 8) == [8, 2, 16, 8])
+        var result = BenchmarkResult(date: Date(), context: Self.context, repeatRun: false, thermalStart: "nominal")
+        result.indexInFlight = 8
+        result.parallel = [ParallelRun(inFlight: 8, photos: 200, seconds: 2), ParallelRun(inFlight: 2, photos: 200, seconds: 4)]
+        let text = LabsReport.text(result, includeNames: false)
+        #expect(text.contains("8 at a time (this run's setting)") && !text.contains("the app's setting"))
+    }
+
     @Test func parallelPassesIndexAtMostCompareCountPhotosSpreadThroughTheShoot() async throws {
         let fs = try Self.shoot(Benchmark.compareCount + 30)
         let index = try await Indexer.index(Self.folder, using: fs)

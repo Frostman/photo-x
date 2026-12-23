@@ -67,6 +67,9 @@ public struct BenchmarkResult: Codable, Sendable, Identifiable, Equatable {
     public var screenLoadMs = Stats([])
     public var fullLoadMs = Stats([])
     public var screenPixels = 0
+    /// Photos the indexer read at a time, when not the app's setting (a
+    /// direct-SMB run can use more).
+    public var indexInFlight: Int?
     public var loadFailures = 0
 
     // The same loads split: reading the bytes, then decoding them. Nil in
@@ -168,18 +171,25 @@ public enum Benchmark {
     public static let compareCount = 200
     /// Photos read at a time in each pass, in order. The app's setting comes
     /// again at the end: if the two differ a lot, caching moved the numbers.
-    public static let compareInFlight = [Indexer.defaultInFlight, 2, 8, 16, Indexer.defaultInFlight]
+    public static let compareInFlight = compareInFlight(setting: Indexer.defaultInFlight)
+
+    /// The passes for a run that indexes `setting` at a time: the setting,
+    /// 2, 8 and 16 (whichever differ from it), the setting again.
+    public static func compareInFlight(setting: Int) -> [Int] {
+        [setting] + [2, 8, 16].filter { $0 != setting } + [setting]
+    }
     static let chunk = 8 * 1024 * 1024
 
     /// Stops when the task is cancelled, keeping what was measured.
     public static func run(_ folder: URL, using base: any FileSystem, context: LabsContext, repeatRun: Bool,
-                           screenPixels: Int,
+                           screenPixels: Int, inFlight: Int = Indexer.defaultInFlight,
                            clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
                            thermal: @Sendable () -> String = Benchmark.thermalState,
                            progress: @escaping @Sendable (Phase) -> Void = { _ in }) async -> BenchmarkResult {
         let start = clock()
         var result = BenchmarkResult(date: Date(), context: context, repeatRun: repeatRun, thermalStart: thermal())
         result.screenPixels = screenPixels
+        if inFlight != Indexer.defaultInFlight { result.indexInFlight = inFlight }
         let timing = TimingFileSystem(base, clock: clock)
         let doneBox = Box(0)
 
@@ -187,7 +197,7 @@ public enum Benchmark {
         var index: ShootIndex?
         let indexStart = clock()
         do {
-            index = try await Indexer.index(folder, using: timing, progress: { p in
+            index = try await Indexer.index(folder, using: timing, inFlight: inFlight, progress: { p in
                 doneBox.set(p.done)
                 progress(.indexing(done: p.done, total: p.total))
             })
@@ -308,7 +318,7 @@ public enum Benchmark {
             // reading different numbers of photos at a time. Every pass comes
             // after the first index, so all start from the same warm state.
             if !Task.isCancelled {
-                result.parallel = await compare(index, using: base, clock: clock, progress: progress)
+                result.parallel = await compare(index, using: base, setting: inFlight, clock: clock, progress: progress)
                 if Task.isCancelled { result.stopped = true }
             }
         }
@@ -414,7 +424,7 @@ public enum Benchmark {
 
     /// The app's memory footprint (what iOS counts against its limit), the
     /// most it has been since launch, and (on iOS) the limit, all in MB.
-    static func memory() -> (inUse: Double, peak: Double, limit: Double?)? {
+    public static func memory() -> (inUse: Double, peak: Double, limit: Double?)? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let status = withUnsafeMutablePointer(to: &info) {
@@ -435,14 +445,15 @@ public enum Benchmark {
 
     /// Indexes up to `compareCount` photos of `index` once per
     /// `compareInFlight` entry. Stops at cancellation, keeping finished passes.
-    static func compare(_ index: ShootIndex, using base: any FileSystem, clock: @escaping @Sendable () -> Double,
+    static func compare(_ index: ShootIndex, using base: any FileSystem, setting: Int = Indexer.defaultInFlight,
+                        clock: @escaping @Sendable () -> Double,
                         progress: @escaping @Sendable (Phase) -> Void) async -> [ParallelRun] {
         let sample = spread(index.photos, count: compareCount).map(\.photo)
         let names = Set(sample.flatMap { p in
             ([p.raw, p.compressed, p.sidecar, p.voiceMemo].compactMap { $0 } + p.ignored).map(\.name)
         })
         var runs: [ParallelRun] = []
-        for inFlight in compareInFlight {
+        for inFlight in compareInFlight(setting: setting) {
             if Task.isCancelled { break }
             let subset = SubsetFileSystem(base, names: names)
             let start = clock()
