@@ -1,3 +1,6 @@
+/* Modified for PhotoX, 2026-12-23: a sync connect to a name with several
+ * addresses tries them as the async API does (Happy Eyeballs), instead of
+ * waiting on the first one only. */
 /* Modified for PhotoX, 2026-12-23: smb2_fset_times / smb2_fset_times_async,
  * which set an open file's last write and change times. */
 /* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
@@ -202,6 +205,65 @@ static void sync_abort_pdus(struct smb2_context *smb2)
         smb2->nterror = nterror;
 }
 
+/*
+ * While connecting to a name that resolved to several addresses, every
+ * address being tried has its own socket: poll them all, start the next
+ * address when none has answered within the Happy Eyeballs delay (as an
+ * async caller does with smb2_get_fds() and smb2_service_fd()), and keep the
+ * first one that connects. Without this, an address that never answers
+ * (say, an IPv6 address with no route to the server) held up the others
+ * until the timeout. Returns 1 when the call completed, 0 to carry on
+ * waiting, -1 on an error.
+ */
+static int wait_for_connect(struct smb2_context *smb2,
+                            struct sync_cb_data *cb_data)
+{
+        const t_socket *fds;
+        struct pollfd *pfds;
+        size_t count, i;
+        int delay, rc;
+
+        fds = smb2_get_fds(smb2, &count, &delay);
+        pfds = calloc(count, sizeof(struct pollfd));
+        if (pfds == NULL) {
+                smb2_set_error(smb2, "Failed to allocate pollfds");
+                return -1;
+        }
+        for (i = 0; i < count; i++) {
+                pfds[i].fd = fds[i];
+                pfds[i].events = POLLOUT;
+        }
+        rc = poll(pfds, (nfds_t)count, delay >= 0 && delay < 1000 ? delay : 1000);
+        if (rc < 0 && errno != EINTR) {
+                free(pfds);
+                smb2_set_error(smb2, "Poll failed");
+                return -1;
+        }
+        if (rc == 0 && delay >= 0) {
+                /* None answered in time: start the next address too. */
+                if (smb2_service_fd(smb2, SMB2_INVALID_SOCKET, 0) < 0) {
+                        free(pfds);
+                        return -1;
+                }
+        }
+        for (i = 0; rc > 0 && i < count; i++) {
+                if (pfds[i].revents == 0) {
+                        continue;
+                }
+                /* A socket that lost the race was closed by the one that
+                 * connected: smb2_service_fd() ignores it. */
+                if (smb2_service_fd(smb2, pfds[i].fd, pfds[i].revents) < 0) {
+                        free(pfds);
+                        return cb_data->is_finished ? 1 : -1;
+                }
+                if (cb_data->is_finished || SMB2_VALID_SOCKET(smb2->fd)) {
+                        break;
+                }
+        }
+        free(pfds);
+        return 0;
+}
+
 static int wait_for_reply_inner(struct smb2_context *smb2,
                                 struct sync_cb_data *cb_data)
 {
@@ -209,6 +271,33 @@ static int wait_for_reply_inner(struct smb2_context *smb2,
 
         while (!cb_data->is_finished) {
 		struct pollfd pfd;
+
+		if (!SMB2_VALID_SOCKET(smb2->fd) &&
+		    smb2->connecting_fds_count > 0) {
+			int rc = wait_for_connect(smb2, cb_data);
+
+			if (rc == 1) {
+				return 1;
+			}
+			if (rc < 0) {
+				smb2_set_error(smb2, "smb2_service failed with : "
+				               "%s\n", smb2_get_error(smb2));
+				return -1;
+			}
+			if (smb2->timeout) {
+				smb2_timeout_pdus(smb2);
+				if (cb_data->is_finished) {
+					break;
+				}
+			}
+			if (!SMB2_VALID_SOCKET(smb2->fd) &&
+			    (time(NULL) - t) > smb2->timeout) {
+				smb2_set_error(smb2, "Timeout expired and no connection exists\n");
+				return -1;
+			}
+			continue;
+		}
+
 		memset(&pfd, 0, sizeof(struct pollfd));
 		pfd.fd = smb2_get_fd(smb2);
 		pfd.events = smb2_which_events(smb2);

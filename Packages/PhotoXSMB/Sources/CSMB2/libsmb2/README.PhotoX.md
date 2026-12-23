@@ -12,6 +12,7 @@ PhotoX's changes applied, from Packages/PhotoXSMB/patches:
 - 0001-rename-that-replaces.patch
 - 0002-set-an-open-files-times.patch
 - 0003-read-what-a-connection-negotiated.patch
+- 0004-sync-connect-tries-every-address.patch
 
 Each changed file says so at its top. The changes are under the same licence
 as the library. Upstream's build files, other platforms' folders, examples,
@@ -22,4 +23,4 @@ scripts/fetch-libsmb2.sh makes this folder: change a patch (or the pinned
 commit), run the script and commit the result. `scripts/fetch-libsmb2.sh
 --check` confirms the folder is exactly upstream plus the patches.
 
-Build: e6b47fe4bea553aa4297810f67989d9158555b88+c55e9529674e119e
+Build: e6b47fe4bea553aa4297810f67989d9158555b88+fc3bbeb9d0aa0f8a

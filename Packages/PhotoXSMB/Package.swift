@@ -47,6 +47,9 @@ let package = Package(
             ]
         ),
         .target(name: "PhotoXSMB", dependencies: ["CSMB2"]),
-        .testTarget(name: "PhotoXSMBTests", dependencies: ["PhotoXSMB"]),
+        // Tests only: resolves one reserved test name to an address that
+        // never answers, then 127.0.0.1 (PhotoX's own, Apache-2.0).
+        .target(name: "CSMB2TestResolver", path: "Tests/CSMB2TestResolver"),
+        .testTarget(name: "PhotoXSMBTests", dependencies: ["PhotoXSMB", "CSMB2TestResolver"]),
     ]
 )

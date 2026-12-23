@@ -27,6 +27,22 @@ enum SMBTestServer {
 struct SMBServerTests {
     private var t: (server: SMBServer, password: String, root: URL) { SMBTestServer.target! }
 
+    /// A name whose first address never answers still connects through the
+    /// next one, as on an IPv6-only mobile network, where iOS makes up a
+    /// NAT64 address for an IPv4-only name that only a VPN reaches. The test
+    /// resolver (CSMB2TestResolver) gives this name 127.0.0.2 (nobody there:
+    /// a connect gets no answer), then 127.0.0.1, where the test server is.
+    @Test func aNameWhoseFirstAddressNeverAnswersStillConnects() throws {
+        try #require(t.server.host == "127.0.0.1")
+        var server = t.server
+        server.host = "photox-first-address-never-answers.test"
+        let start = ContinuousClock.now
+        let info = try SMBConnection(server: server, password: t.password, timeout: 5).connect()
+        #expect(info.maxRead > 0)
+        // Past the 100 ms delay, nowhere near the 5 s timeout.
+        #expect(ContinuousClock.now - start < .seconds(2))
+    }
+
     @Test func listsStatsAndReadsTheSameBytes() throws {
         let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
         let info = try connection.connect()

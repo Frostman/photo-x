@@ -1,3 +1,6 @@
+/* Modified for PhotoX, 2026-12-23: while connecting to several addresses, one
+ * that fails is dropped and the others go on; the connect fails only when
+ * none is left (smb2_connecting_fd_failed). */
 /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
 /*
    Copyright (C) 2016 by Ronnie Sahlberg <ronniesahlberg@gmail.com>
@@ -1394,6 +1397,29 @@ smb2_close_connecting_fd(struct smb2_context *smb2, t_socket fd)
         }
 }
 
+/*
+ * A socket still connecting failed: drop it, start the next address if
+ * there is one, and go on with those still being tried. Returns 0 while an
+ * address is still being tried, -1 when none is left (the connect failed).
+ */
+static int
+smb2_connecting_fd_failed(struct smb2_context *smb2, t_socket fd)
+{
+        smb2_close_connecting_fd(smb2, fd);
+        if (smb2->next_addrinfo != NULL) {
+                if (smb2_connect_async_next_addr(smb2, smb2->next_addrinfo) == 0) {
+                        return 0;
+                }
+                /* Every address left failed at once: none to start later. */
+                smb2->next_addrinfo = NULL;
+        }
+        if (smb2->connecting_fds_count > 0) {
+                smb2_set_error(smb2, "");
+                return 0;
+        }
+        return -1;
+}
+
 int
 smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
 {
@@ -1404,7 +1430,17 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
                 if (smb2->next_addrinfo != NULL) {
                     int err = smb2_connect_async_next_addr(smb2,
                                                            smb2->next_addrinfo);
-                    return err == 0 ? 0 : -1;
+                    if (err == 0) {
+                            return 0;
+                    }
+                    /* Every address left failed at once: go on with those
+                     * still being tried, if any. */
+                    smb2->next_addrinfo = NULL;
+                    if (smb2->connecting_fds_count > 0) {
+                            smb2_set_error(smb2, "");
+                            return 0;
+                    }
+                    return -1;
                 }
                 goto out;
         } else if (fd != smb2->fd) {
@@ -1504,15 +1540,21 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
                 int err = 0;
                 socklen_t err_size = sizeof(err);
 
-                if (!SMB2_VALID_SOCKET(smb2->fd) && smb2->next_addrinfo != NULL) {
-                        /* Connecting fd failed, try to connect to the next addr */
-                        smb2_close_connecting_fd(smb2, fd);
-
-                        err = smb2_connect_async_next_addr(smb2, smb2->next_addrinfo);
-                        /* error already set by connect_async_ai() */
+                if (!SMB2_VALID_SOCKET(smb2->fd)) {
+                        /* Connecting fd failed: go on with the other
+                         * addresses, if any. */
+                        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &err_size) != 0) {
+                                err = errno;
+                        }
                         if (err == 0) {
+                                err = EIO;
+                        }
+                        if (smb2_connecting_fd_failed(smb2, fd) == 0) {
                                 return 0;
                         }
+                        smb2_set_error(smb2, "smb2_service: socket error "
+                                        "%s(%d) while connecting.",
+                                        strerror(err), err);
                 } else if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &err_size) != 0 || err != 0) {
                         if (err == 0) {
                                 err = errno;
@@ -1549,15 +1591,14 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
                                        (char *)&err, &err_size) != 0 && err == 0) {
                                 err = errno;
                         }
+                        /* A connecting fd that hung up failed, error or not. */
+                        if (err == 0 && !SMB2_VALID_SOCKET(smb2->fd)) {
+                                err = EIO;
+                        }
                         if (err != 0) {
                                 if (!SMB2_VALID_SOCKET(smb2->fd) &&
-                                    smb2->next_addrinfo != NULL) {
-                                        smb2_close_connecting_fd(smb2, fd);
-                                        err = smb2_connect_async_next_addr(
-                                                smb2, smb2->next_addrinfo);
-                                        if (err == 0) {
-                                                return 0;
-                                        }
+                                    smb2_connecting_fd_failed(smb2, fd) == 0) {
+                                        return 0;
                                 }
                                 smb2_set_error(smb2, "smb2_service: socket error "
                                                 "%s(%d).",
@@ -1595,20 +1636,14 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
                         if (err == 0) {
                                 err = errno;
                         }
-                        if (smb2->next_addrinfo != NULL) {
-                                /* Connecting fd failed, try to connect to the next addr */
-                                smb2_close_connecting_fd(smb2, fd);
-
-                                err = smb2_connect_async_next_addr(smb2, smb2->next_addrinfo);
-                                /* error already set by connect_async_ai() */
-                                if (err == 0) {
-                                        return 0;
-                                }
-                        } else {
-                                smb2_set_error(smb2, "smb2_service: socket error "
-                                                "%s(%d) while connecting.",
-                                                strerror(err), err);
+                        /* Connecting fd failed: go on with the other
+                         * addresses, if any. */
+                        if (smb2_connecting_fd_failed(smb2, fd) == 0) {
+                                return 0;
                         }
+                        smb2_set_error(smb2, "smb2_service: socket error "
+                                        "%s(%d) while connecting.",
+                                        strerror(err), err);
 
                         if (smb2->connect_cb) {
                                 smb2->connect_cb(smb2, err,

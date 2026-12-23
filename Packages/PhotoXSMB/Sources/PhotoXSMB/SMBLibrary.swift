@@ -8,11 +8,11 @@ public enum SMBLibrary {
     /// PhotoX's changes to it, in Packages/PhotoXSMB/patches (one per
     /// patch file, in order).
     public static let patches = ["a rename that can replace an existing file", "setting an open file's times",
-                                 "reading what a connection negotiated"]
+                                 "reading what a connection negotiated", "trying every address of a name when connecting"]
     /// The patches as built: the first 16 hex digits of the SHA-256 of the
     /// patch files in order (after the commit on the `Build:` line of
     /// Sources/CSMB2/libsmb2/README.PhotoX.md).
-    public static let patchDigest = "c55e9529674e119e"
+    public static let patchDigest = "fc3bbeb9d0aa0f8a"
     public static let upstream = "https://github.com/sahlberg/libsmb2"
 
     /// The copyright lines of the files compiled in (names and years, from

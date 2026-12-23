@@ -150,7 +150,8 @@ extension AppModel {
             return "\(server.title) requires an encryption method PhotoX doesn’t have. PhotoX uses AES-128-CCM: on the server, allow it, or set encryption to automatic."
         }
         if error.disconnected {
-            return "Can’t reach \(server.address). Check that it’s on and on the same network, and that Local Network is on for PhotoX in Settings → Apps → PhotoX."
+            let resolved = error.resolved.map { " (it resolves to \($0))" } ?? ""
+            return "Can’t reach \(server.address)\(resolved). Check that it’s on and on the same network, and that Local Network is on for PhotoX in Settings → Apps → PhotoX."
         }
         switch error.status {
         case SMBStatus.accessDenied:

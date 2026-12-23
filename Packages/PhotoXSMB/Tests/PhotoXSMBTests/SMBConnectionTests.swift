@@ -124,6 +124,43 @@ struct SMBConnectionTests {
         #expect(!error.timedOut)
     }
 
+    /// A connect that reaches nothing says what its name resolves to, in
+    /// the system's order; a typed address is left as it is.
+    @Test func aFailedConnectSaysWhatTheNameResolvesTo() {
+        let named = Self.failure("localhost")
+        #expect(named?.addresses == SMBConnection.addresses(of: "localhost"))
+        #expect(named?.addresses.isEmpty == false)
+        #expect(named?.description.contains("resolves") == false, "kept out of the description")
+        let typed = Self.failure("127.0.0.1")
+        #expect(typed?.addresses == [])
+        #expect(typed?.resolved == nil)
+    }
+
+    /// While one address is still being tried, another refusing at once, or
+    /// failing to start at all, doesn't end the connect: it waits for the
+    /// first until the timeout (the test resolver's names; 127.0.0.2 never
+    /// answers).
+    @Test(arguments: ["photox-silent-then-refused.test", "photox-silent-then-unroutable.test"])
+    func oneAddressFailingLeavesTheOthersTrying(host: String) {
+        let start = ContinuousClock.now
+        let error = Self.failure(host, port: 4459, timeout: 2)
+        #expect(error?.disconnected == true)
+        // The first address timed out: the second's failure didn't end it.
+        #expect(error?.message.contains("Timeout expired") == true, "\(String(describing: error?.message))")
+        #expect(ContinuousClock.now - start > .seconds(1.5), "\(String(describing: error))")
+    }
+
+    private static func failure(_ host: String, port: Int = 1, timeout: Int = 2) -> SMBError? {
+        let connection = SMBConnection(server: SMBServer(host: host, port: port, share: "none", user: "nobody"),
+                                       password: "x", timeout: timeout)
+        do {
+            try connection.connect()
+            return nil
+        } catch {
+            return error
+        }
+    }
+
     /// Nothing listens on port 1 here: the connect fails at once, as a lost
     /// connection, and is counted.
     @Test func aRefusedConnectFailsAsDisconnected() {

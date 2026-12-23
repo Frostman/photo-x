@@ -1,0 +1,262 @@
+PhotoX patch to libsmb2 (LGPL-2.1-or-later, like the library it changes).
+A sync connect (smb2_connect_share and the other sync calls) to a name with
+several addresses now tries them as the async API already does (Happy
+Eyeballs): it polls every connecting socket, starts the next address when
+none has answered within HAPPY_EYEBALLS_TIMEOUT (100 ms), and keeps the first
+one that connects. Before, it waited on the first address only, so one that
+never answers (an IPv6 address with no route to the server, as iOS makes up
+on an IPv6-only mobile network for a server only a VPN reaches) held the
+connect until the timeout. And while several addresses are being tried,
+one that fails (refused, or no route) is dropped and the others go on, for
+the async API too: the connect fails only when none is left. Applied by
+scripts/fetch-libsmb2.sh on top of 0001 to 0003.
+
+diff --git a/lib/socket.c b/lib/socket.c
+index e9d9fb8..a3cfe0f 100644
+--- a/lib/socket.c
++++ b/lib/socket.c
+@@ -1,3 +1,6 @@
++/* Modified for PhotoX, 2026-12-23: while connecting to several addresses, one
++ * that fails is dropped and the others go on; the connect fails only when
++ * none is left (smb2_connecting_fd_failed). */
+ /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
+ /*
+    Copyright (C) 2016 by Ronnie Sahlberg <ronniesahlberg@gmail.com>
+@@ -1394,6 +1397,29 @@ smb2_close_connecting_fd(struct smb2_context *smb2, t_socket fd)
+         }
+ }
+ 
++/*
++ * A socket still connecting failed: drop it, start the next address if
++ * there is one, and go on with those still being tried. Returns 0 while an
++ * address is still being tried, -1 when none is left (the connect failed).
++ */
++static int
++smb2_connecting_fd_failed(struct smb2_context *smb2, t_socket fd)
++{
++        smb2_close_connecting_fd(smb2, fd);
++        if (smb2->next_addrinfo != NULL) {
++                if (smb2_connect_async_next_addr(smb2, smb2->next_addrinfo) == 0) {
++                        return 0;
++                }
++                /* Every address left failed at once: none to start later. */
++                smb2->next_addrinfo = NULL;
++        }
++        if (smb2->connecting_fds_count > 0) {
++                smb2_set_error(smb2, "");
++                return 0;
++        }
++        return -1;
++}
++
+ int
+ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
+ {
+@@ -1404,7 +1430,17 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
+                 if (smb2->next_addrinfo != NULL) {
+                     int err = smb2_connect_async_next_addr(smb2,
+                                                            smb2->next_addrinfo);
+-                    return err == 0 ? 0 : -1;
++                    if (err == 0) {
++                            return 0;
++                    }
++                    /* Every address left failed at once: go on with those
++                     * still being tried, if any. */
++                    smb2->next_addrinfo = NULL;
++                    if (smb2->connecting_fds_count > 0) {
++                            smb2_set_error(smb2, "");
++                            return 0;
++                    }
++                    return -1;
+                 }
+                 goto out;
+         } else if (fd != smb2->fd) {
+@@ -1504,15 +1540,21 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
+                 int err = 0;
+                 socklen_t err_size = sizeof(err);
+ 
+-                if (!SMB2_VALID_SOCKET(smb2->fd) && smb2->next_addrinfo != NULL) {
+-                        /* Connecting fd failed, try to connect to the next addr */
+-                        smb2_close_connecting_fd(smb2, fd);
+-
+-                        err = smb2_connect_async_next_addr(smb2, smb2->next_addrinfo);
+-                        /* error already set by connect_async_ai() */
++                if (!SMB2_VALID_SOCKET(smb2->fd)) {
++                        /* Connecting fd failed: go on with the other
++                         * addresses, if any. */
++                        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &err_size) != 0) {
++                                err = errno;
++                        }
+                         if (err == 0) {
++                                err = EIO;
++                        }
++                        if (smb2_connecting_fd_failed(smb2, fd) == 0) {
+                                 return 0;
+                         }
++                        smb2_set_error(smb2, "smb2_service: socket error "
++                                        "%s(%d) while connecting.",
++                                        strerror(err), err);
+                 } else if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &err_size) != 0 || err != 0) {
+                         if (err == 0) {
+                                 err = errno;
+@@ -1549,15 +1591,14 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
+                                        (char *)&err, &err_size) != 0 && err == 0) {
+                                 err = errno;
+                         }
++                        /* A connecting fd that hung up failed, error or not. */
++                        if (err == 0 && !SMB2_VALID_SOCKET(smb2->fd)) {
++                                err = EIO;
++                        }
+                         if (err != 0) {
+                                 if (!SMB2_VALID_SOCKET(smb2->fd) &&
+-                                    smb2->next_addrinfo != NULL) {
+-                                        smb2_close_connecting_fd(smb2, fd);
+-                                        err = smb2_connect_async_next_addr(
+-                                                smb2, smb2->next_addrinfo);
+-                                        if (err == 0) {
+-                                                return 0;
+-                                        }
++                                    smb2_connecting_fd_failed(smb2, fd) == 0) {
++                                        return 0;
+                                 }
+                                 smb2_set_error(smb2, "smb2_service: socket error "
+                                                 "%s(%d).",
+@@ -1595,20 +1636,14 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
+                         if (err == 0) {
+                                 err = errno;
+                         }
+-                        if (smb2->next_addrinfo != NULL) {
+-                                /* Connecting fd failed, try to connect to the next addr */
+-                                smb2_close_connecting_fd(smb2, fd);
+-
+-                                err = smb2_connect_async_next_addr(smb2, smb2->next_addrinfo);
+-                                /* error already set by connect_async_ai() */
+-                                if (err == 0) {
+-                                        return 0;
+-                                }
+-                        } else {
+-                                smb2_set_error(smb2, "smb2_service: socket error "
+-                                                "%s(%d) while connecting.",
+-                                                strerror(err), err);
++                        /* Connecting fd failed: go on with the other
++                         * addresses, if any. */
++                        if (smb2_connecting_fd_failed(smb2, fd) == 0) {
++                                return 0;
+                         }
++                        smb2_set_error(smb2, "smb2_service: socket error "
++                                        "%s(%d) while connecting.",
++                                        strerror(err), err);
+ 
+                         if (smb2->connect_cb) {
+                                 smb2->connect_cb(smb2, err,
+diff --git a/lib/sync.c b/lib/sync.c
+index f036f8b..40e1e27 100644
+--- a/lib/sync.c
++++ b/lib/sync.c
+@@ -1,3 +1,6 @@
++/* Modified for PhotoX, 2026-12-23: a sync connect to a name with several
++ * addresses tries them as the async API does (Happy Eyeballs), instead of
++ * waiting on the first one only. */
+ /* Modified for PhotoX, 2026-12-23: smb2_fset_times / smb2_fset_times_async,
+  * which set an open file's last write and change times. */
+ /* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
+@@ -202,6 +205,65 @@ static void sync_abort_pdus(struct smb2_context *smb2)
+         smb2->nterror = nterror;
+ }
+ 
++/*
++ * While connecting to a name that resolved to several addresses, every
++ * address being tried has its own socket: poll them all, start the next
++ * address when none has answered within the Happy Eyeballs delay (as an
++ * async caller does with smb2_get_fds() and smb2_service_fd()), and keep the
++ * first one that connects. Without this, an address that never answers
++ * (say, an IPv6 address with no route to the server) held up the others
++ * until the timeout. Returns 1 when the call completed, 0 to carry on
++ * waiting, -1 on an error.
++ */
++static int wait_for_connect(struct smb2_context *smb2,
++                            struct sync_cb_data *cb_data)
++{
++        const t_socket *fds;
++        struct pollfd *pfds;
++        size_t count, i;
++        int delay, rc;
++
++        fds = smb2_get_fds(smb2, &count, &delay);
++        pfds = calloc(count, sizeof(struct pollfd));
++        if (pfds == NULL) {
++                smb2_set_error(smb2, "Failed to allocate pollfds");
++                return -1;
++        }
++        for (i = 0; i < count; i++) {
++                pfds[i].fd = fds[i];
++                pfds[i].events = POLLOUT;
++        }
++        rc = poll(pfds, (nfds_t)count, delay >= 0 && delay < 1000 ? delay : 1000);
++        if (rc < 0 && errno != EINTR) {
++                free(pfds);
++                smb2_set_error(smb2, "Poll failed");
++                return -1;
++        }
++        if (rc == 0 && delay >= 0) {
++                /* None answered in time: start the next address too. */
++                if (smb2_service_fd(smb2, SMB2_INVALID_SOCKET, 0) < 0) {
++                        free(pfds);
++                        return -1;
++                }
++        }
++        for (i = 0; rc > 0 && i < count; i++) {
++                if (pfds[i].revents == 0) {
++                        continue;
++                }
++                /* A socket that lost the race was closed by the one that
++                 * connected: smb2_service_fd() ignores it. */
++                if (smb2_service_fd(smb2, pfds[i].fd, pfds[i].revents) < 0) {
++                        free(pfds);
++                        return cb_data->is_finished ? 1 : -1;
++                }
++                if (cb_data->is_finished || SMB2_VALID_SOCKET(smb2->fd)) {
++                        break;
++                }
++        }
++        free(pfds);
++        return 0;
++}
++
+ static int wait_for_reply_inner(struct smb2_context *smb2,
+                                 struct sync_cb_data *cb_data)
+ {
+@@ -209,6 +271,33 @@ static int wait_for_reply_inner(struct smb2_context *smb2,
+ 
+         while (!cb_data->is_finished) {
+ 		struct pollfd pfd;
++
++		if (!SMB2_VALID_SOCKET(smb2->fd) &&
++		    smb2->connecting_fds_count > 0) {
++			int rc = wait_for_connect(smb2, cb_data);
++
++			if (rc == 1) {
++				return 1;
++			}
++			if (rc < 0) {
++				smb2_set_error(smb2, "smb2_service failed with : "
++				               "%s\n", smb2_get_error(smb2));
++				return -1;
++			}
++			if (smb2->timeout) {
++				smb2_timeout_pdus(smb2);
++				if (cb_data->is_finished) {
++					break;
++				}
++			}
++			if (!SMB2_VALID_SOCKET(smb2->fd) &&
++			    (time(NULL) - t) > smb2->timeout) {
++				smb2_set_error(smb2, "Timeout expired and no connection exists\n");
++				return -1;
++			}
++			continue;
++		}
++
+ 		memset(&pfd, 0, sizeof(struct pollfd));
+ 		pfd.fd = smb2_get_fd(smb2);
+ 		pfd.events = smb2_which_events(smb2);

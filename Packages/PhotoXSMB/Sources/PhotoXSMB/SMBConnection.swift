@@ -170,20 +170,31 @@ public struct SMBError: Error, Sendable, Equatable, CustomStringConvertible {
     /// The connection was lost (or never made): the next call reconnects.
     public var disconnected: Bool
     public var message: String
+    /// A connect that couldn't reach the server: what its host name resolves
+    /// to, in the system's order (on screen only: not in `description`).
+    public var addresses: [String]
 
-    public init(operation: String, name: String, code: Int32, status: UInt32 = 0, disconnected: Bool = false, message: String = "") {
+    public init(operation: String, name: String, code: Int32, status: UInt32 = 0, disconnected: Bool = false, message: String = "",
+                addresses: [String] = []) {
         self.operation = operation
         self.name = name
         self.code = code
         self.status = status
         self.disconnected = disconnected
         self.message = message
+        self.addresses = addresses
     }
 
     public var description: String {
         var text = "\(operation) \(name): \(SMBStatus.name(status) ?? String(cString: strerror(code)))"
         if disconnected { text += " (connection lost)" }
         return text
+    }
+
+    /// "64:ff9b::c0a8:114, 192.168.1.20": what the host name resolves to,
+    /// nil when there's nothing to add to the address the user typed.
+    public var resolved: String? {
+        addresses.isEmpty ? nil : addresses.joined(separator: ", ")
     }
 
     public var timedOut: Bool { code == ETIMEDOUT || status == SMBStatus.ioTimeout }
@@ -814,6 +825,14 @@ public final class SMBConnection: @unchecked Sendable {
             // A refusal (wrong password, no such share) isn't a lost
             // connection: retrying won't help, and could lock the account.
             error.disconnected = error.status == 0
+            // What the name resolves to (iOS may add an IPv6 address of its
+            // own on an IPv6-only network): news only when the host isn't
+            // already that one address, and nothing when it didn't resolve
+            // (libsmb2's own text for that, in smb2_connect_async).
+            if error.disconnected, !error.message.contains("Can not resolve") {
+                let found = Self.addresses(of: server.host)
+                if found != [Self.bare(server.host)] { error.addresses = found }
+            }
             smb2_destroy_context(made)
             throw error
         }
@@ -873,6 +892,32 @@ public final class SMBConnection: @unchecked Sendable {
             if error.timedOut { _counts.timeouts += 1 }
         }
         return error
+    }
+
+    /// A host without the brackets of a typed IPv6 address.
+    static func bare(_ host: String) -> String {
+        host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+    }
+
+    /// The numeric addresses `host` resolves to, in the order the system
+    /// gives them (libsmb2 starts with that order, alternating families).
+    static func addresses(of host: String) -> [String] {
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(bare(host), nil, &hints, &list) == 0 else { return [] }
+        defer { freeaddrinfo(list) }
+        var out: [String] = []
+        var next = list
+        while let entry = next {
+            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(entry.pointee.ai_addr, entry.pointee.ai_addrlen, &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let text = String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                if !out.contains(text) { out.append(text) }
+            }
+            next = entry.pointee.ai_next
+        }
+        return out
     }
 
     /// Drops a context after a lost connection; the next call connects
