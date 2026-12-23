@@ -71,11 +71,15 @@ final class DirectSMBModel {
         }
     }
 
-    /// Measured on a NAS (v0.697.0): 8 × 1 MB read about 3× as fast as one
-    /// request at a time, and a little faster than Files.
-    nonisolated static let defaultReadPlan = SMBReadPlan(pieces: 8, pieceSize: 1 << 20)
+    /// Measured on a NAS over Wi-Fi (v0.700.0, encrypted): 16 × 512 KB read
+    /// RAW about 3.5× and HIF/JPG about 4× as fast as one request at a
+    /// time, and 18% / 28% faster than Files; the 16 connections cost no
+    /// memory that shows. A server that takes fewer connections still
+    /// works (the extra workers are skipped), only slower. For the full
+    /// feature this becomes a setting, with this as its default.
+    nonisolated static let defaultReadPlan = SMBReadPlan(pieces: 16, pieceSize: 512 << 10)
     /// Connections in the pool, and so the most pieces in flight.
-    nonisolated static let poolSize = 8
+    nonisolated static let poolSize = 16
     /// Photos the whole-app run over direct SMB indexes at a time (the
     /// app's setting is 4): measured nearly twice as fast at 8.
     nonisolated static let directIndexInFlight = 8
@@ -162,7 +166,7 @@ final class DirectSMBModel {
 
     // MARK: Connect
 
-    /// Connects (a pool of eight connections, each made when first needed:
+    /// Connects (a pool of `poolSize` connections, each made when first needed:
     /// reads run at once, and a parallel read takes several) and lists the
     /// photo folder.
     func connect() {

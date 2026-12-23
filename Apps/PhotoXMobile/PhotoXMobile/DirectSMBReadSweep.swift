@@ -28,19 +28,20 @@ struct ReadSweep: Sendable, Equatable {
         a.date == b.date && a.rows == b.rows && a.error == b.error && a.stopped == b.stopped
     }
 
-    /// The plans compared: one request at a time, then pieces in flight ×
-    /// piece size ("fit": the file split evenly). Up to 16 at once: the
-    /// comparison makes a pool that wide.
+    /// The plans compared (and offered by the Whole files setting): one
+    /// request at a time, then pieces in flight × piece size, up to 16 at
+    /// once. Pieces fitted to each file (`SMBReadPlan.fit`) measured slower
+    /// than fixed ones (v0.700.0), so they're not among them.
     static let plans: [SMBReadPlan] = [
         .oneAtATime,
         SMBReadPlan(pieces: 4, pieceSize: 2 << 20),
         SMBReadPlan(pieces: 8, pieceSize: 1 << 20),
         SMBReadPlan(pieces: 8, pieceSize: 512 << 10),
-        .fit(8),
         SMBReadPlan(pieces: 12, pieceSize: 1 << 20),
+        SMBReadPlan(pieces: 12, pieceSize: 512 << 10),
         SMBReadPlan(pieces: 16, pieceSize: 1 << 20),
         SMBReadPlan(pieces: 16, pieceSize: 512 << 10),
-        .fit(16),
+        SMBReadPlan(pieces: 16, pieceSize: 256 << 10),
     ]
 
     enum Phase: Sendable {
@@ -198,8 +199,7 @@ struct ReadSweep: Sendable, Equatable {
         lines.append("to back before the next, the order turning from photo to photo and reversed every other round,")
         lines.append("so a Wi-Fi dip lands on all alike. Every connection is made and every file read once first,")
         lines.append("so the server has it in memory for each. Pieces × size: pieces read at once (each on its own")
-        lines.append("connection) × bytes per piece; largest: the server's largest read; fit: the file split evenly")
-        lines.append("(256 KB at least).")
+        lines.append("connection) × bytes per piece; largest: the server's largest read.")
         return lines.joined(separator: "\n")
     }
 

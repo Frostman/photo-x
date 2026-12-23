@@ -115,15 +115,17 @@ struct DirectSMBTests {
     @Test func theReadSettingIsRemembered() {
         let defaults = UserDefaults(suiteName: "DirectSMBTests-\(UUID())")!
         #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == DirectSMBModel.defaultReadPlan)
-        #expect(DirectSMBModel.defaultReadPlan.label == "8 × 1 MB")
+        #expect(DirectSMBModel.defaultReadPlan.label == "16 × 512 KB")
         DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan = SMBReadPlan(pieces: 4, pieceSize: 2 << 20)
         #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == SMBReadPlan(pieces: 4, pieceSize: 2 << 20))
-        DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan = .fit(8)
-        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == .fit(8))
+        DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan = SMBReadPlan(pieces: 16, pieceSize: 256 << 10)
+        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == SMBReadPlan(pieces: 16, pieceSize: 256 << 10))
+        // Every plan the comparison runs can be chosen, the 16 × ones too.
+        #expect(DirectSMBModel.choosablePlans == ReadSweep.plans)
         // Only plans the app's pool can run are offered.
         #expect(DirectSMBModel.choosablePlans.allSatisfy { $0.pieces <= DirectSMBModel.poolSize })
         #expect(DirectSMBModel.choosablePlans.contains(DirectSMBModel.defaultReadPlan))
-        defaults.set("16:1048576:0", forKey: DirectSMBModel.readPlanKey)
+        defaults.set("32:1048576:0", forKey: DirectSMBModel.readPlanKey)
         #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == DirectSMBModel.defaultReadPlan)
         // A setting the picker doesn't offer falls back to the default.
         defaults.set("3:12345", forKey: DirectSMBModel.readPlanKey)
