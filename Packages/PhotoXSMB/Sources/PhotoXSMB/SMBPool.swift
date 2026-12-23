@@ -142,8 +142,12 @@ public final class SMBPool: @unchecked Sendable {
     /// `plan.pieces` at once; the creating connection flushes it once at the
     /// end. One piece or less: a
     /// plain `SMBConnection.create`. On failure the file may be left part
-    /// written: the caller removes it. Labs' transfer benchmark only.
-    public func create(_ path: String, data: Data, plan: SMBReadPlan) throws(SMBError) {
+    /// written: the caller removes it. Labs' benchmarks only. The creating
+    /// connection is one of the pool's, so at most `connections.count - 1`
+    /// write at once.
+    /// `sizedFirst` false: the file isn't sized first, the pieces extend it
+    /// (compared in Labs: sizing first may make a server write zeros).
+    public func create(_ path: String, data: Data, plan: SMBReadPlan, sizedFirst: Bool = true) throws(SMBError) {
         let largest = connections.lazy.compactMap { $0.info?.maxWrite }.first ?? 0
         let pieceSize = plan.piece(total: data.count, largest: largest)
         guard plan.pieces > 1, connections.count > 2, data.count > pieceSize else {
@@ -152,7 +156,7 @@ public final class SMBPool: @unchecked Sendable {
         // The new file stays open on one connection while the others write
         // it, so its name can't be swapped for something else meanwhile.
         try using { creator throws(SMBError) in
-            try creator.create(path, size: data.count) { () -> SMBError? in
+            try creator.create(path, size: sizedFirst ? data.count : nil) { () -> SMBError? in
                 data.withUnsafeBytes { raw -> SMBError? in
                     let buffer = SMBPieceBuffer(base: UnsafeMutableRawPointer(mutating: raw.baseAddress!))
                     return self.run(plan: plan, total: data.count, piece: pieceSize, limit: self.connections.count - 1) {

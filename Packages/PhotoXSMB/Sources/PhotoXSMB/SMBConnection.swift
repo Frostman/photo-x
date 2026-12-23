@@ -412,17 +412,19 @@ public final class SMBConnection: @unchecked Sendable {
     /// A parallel read's size from the caller isn't the file's.
     public static let sizeChanged = "the file's size isn't the one expected"
 
-    // MARK: Writing (Labs' transfer benchmark only)
+    // MARK: Writing (Labs' benchmarks only)
 
     /// Makes a new file (fails if the name exists) `size` bytes long, all
     /// zeros, so writes anywhere in it land inside it (some servers drop a
     /// write past the end), and keeps it open while `meanwhile` runs (other
     /// connections writing it); then flushes and closes it. `meanwhile`'s
     /// error, if any.
-    func create(_ path: String, size: Int, meanwhile: () -> SMBError?) throws(SMBError) {
+    /// `size` nil: left empty, the writers extend it (Samba and Windows
+    /// take a write past the end; some servers drop it).
+    func create(_ path: String, size: Int?, meanwhile: () -> SMBError?) throws(SMBError) {
         try run("create", path) { context throws(SMBError) in
             guard let file = smb2_open(context, path, O_WRONLY | O_CREAT | O_EXCL) else { throw capture("create", path, context) }
-            if smb2_ftruncate(context, file, UInt64(size)) != 0 {
+            if let size, smb2_ftruncate(context, file, UInt64(size)) != 0 {
                 let failure = capture("create", path, context)
                 smb2_close(context, file)
                 throw failure
