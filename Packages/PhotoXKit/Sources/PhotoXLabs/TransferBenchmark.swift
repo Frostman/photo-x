@@ -559,6 +559,21 @@ public enum TransferBenchmark {
         let ours = Set(made)
         for path in made.reversed() {
             if path == keep { left.append(path); continue }
+            let (folder, name) = split(path)
+            if SidecarName.isTemp(name) {
+                // The sidecar save test's temp file: usually never there
+                // (each save removes its own), and a server may refuse its
+                // name outright. Looked for in a listing; removed only if
+                // there.
+                do {
+                    if try route.names(inScratch: folder).contains(name) { try route.removeFile(path) }
+                } catch where isNotFound(error) {
+                } catch {
+                    out.errors.append("remove: \(describe(error))")
+                    left.append(path)
+                }
+                continue
+            }
             if isFile(path) {
                 var gone = true
                 do {
@@ -663,8 +678,11 @@ public enum TransferBenchmark {
 
     static func isFile(_ path: String) -> Bool {
         let name = split(path).name
-        // The sidecar save test's own sidecar temp files too.
-        return (name.hasPrefix("bench-") || (name.hasPrefix(".bench-") && SidecarName.isTemp(name))) && name.contains(".")
+        // The sidecar save test's own sidecar temp files too, and its
+        // photo whose name starts with "_".
+        let plain = name.hasPrefix("_") ? String(name.dropFirst()) : name
+        let temp = name.hasPrefix("._") ? "." + name.dropFirst(2) : name
+        return (plain.hasPrefix("bench-") || (temp.hasPrefix(".bench-") && SidecarName.isTemp(name))) && name.contains(".")
     }
 
     static func split(_ path: String) -> (folder: String, name: String) {

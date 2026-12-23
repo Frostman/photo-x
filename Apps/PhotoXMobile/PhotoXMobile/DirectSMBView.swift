@@ -136,6 +136,43 @@ struct DirectSMBView: View {
         LabeledContent("Sign-in", value: info.authentication)
         LabeledContent("Largest read", value: "\(info.maxRead / 1024) KB")
         LabeledContent("Largest write", value: "\(info.maxWrite / 1024) KB")
+        // The server's own ID (it decides "the same server" later): compare
+        // it after reconnecting and after the server restarts.
+        LabeledContent("Server ID") {
+            VStack(alignment: .trailing) {
+                Text(info.serverGuid.map(Self.grouped) ?? "None")
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("smb.serverID")
+                // Some servers build it from their name: then it isn't
+                // unique, and changes when the server is renamed.
+                if let text = info.serverGuid.flatMap(Self.asText) {
+                    Text("Reads as “\(text)”").font(.caption).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    /// The ID's bytes as text, when most of them are printable ASCII (a
+    /// name padded with zeros); nil for a random ID.
+    static func asText(_ hex: String) -> String? {
+        var bytes: [UInt8] = []
+        var i = hex.startIndex
+        while i < hex.endIndex, let next = hex.index(i, offsetBy: 2, limitedBy: hex.endIndex),
+              let byte = UInt8(hex[i ..< next], radix: 16) {
+            bytes.append(byte)
+            i = next
+        }
+        let printable = bytes.filter { (0x20 ..< 0x7F).contains($0) }
+        guard printable.count >= 4, bytes.allSatisfy({ $0 == 0 || (0x20 ..< 0x7F).contains($0) }) else { return nil }
+        return String(decoding: printable, as: UTF8.self)
+    }
+
+    /// 32 hex digits in groups of 8, so two can be compared by eye.
+    static func grouped(_ hex: String) -> String {
+        stride(from: 0, to: hex.count, by: 8).map { i in
+            String(hex.dropFirst(i).prefix(8))
+        }.joined(separator: " ")
     }
 
     private var connectButton: some View {

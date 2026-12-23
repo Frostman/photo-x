@@ -18,6 +18,14 @@ struct DirectSMBTests {
         #expect(SMBFileSystem.path(SMBFileSystem.url("")) == "")
     }
 
+    @Test func aServerIDThatIsANameShowsAsText() {
+        #expect(DirectSMBView.asText(String(repeating: "41", count: 16)) == String(repeating: "A", count: 16))
+        // "NAS" padded with zeros.
+        #expect(DirectSMBView.asText("4e415331" + String(repeating: "00", count: 12)) == "NAS1")
+        #expect(DirectSMBView.asText("9f3a00c1d2e4f5061728394a5b6c7d8e") == nil)
+        #expect(DirectSMBView.grouped("000102030405060708090a0b0c0d0e0f") == "00010203 04050607 08090a0b 0c0d0e0f")
+    }
+
     @Test func encryptionRefusalsAreNamedNotBlamedOnTheNetwork() {
         let refused = SMBError(operation: "connect", name: "photos", code: EACCES, status: 0, disconnected: true,
                                message: "Server requires encryption on dialect 0x0210, which has no encryption")
@@ -423,6 +431,8 @@ struct DirectSMBServerTests {
         for row in result.rows {
             #expect(row.saved == 6 && row.asked == 6 && row.wrongOnDisk == 0, "\(row.label): \(row.errors)")
             #expect(row.leftoverHandled == true && row.conflictHandled == true, "\(row.label): \(row.errors)")
+            // The test server has no `fruit` veto: a name starting with "_" saves.
+            #expect(row.underscore == "saved", "\(row.label): \(row.underscore ?? "nil")")
         }
         #expect(result.passed && result.leftBehind.isEmpty && result.foreign.isEmpty, "\(result)")
         #expect(store.load() == nil)

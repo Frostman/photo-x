@@ -19,6 +19,9 @@ import PhotoXSidecar
 /// would) is found, and written over only when chosen. Keep saving: one
 /// save every 2 seconds for some minutes, to lock the phone, switch apps
 /// or walk out of Wi-Fi meanwhile.
+/// Also, on its own photo and queue, one save on a name starting with "_"
+/// (Sony's Adobe RGB `_DSC…`), whose temp files start with "._": some NAS
+/// setups refuse those (Samba's `fruit` veto).
 public enum SidecarSaveTest {
     public struct Way: Sendable {
         public var label: String
@@ -68,6 +71,11 @@ public enum SidecarSaveTest {
         public var leftoverHandled: Bool?
         /// A change made elsewhere was found, and written over when chosen.
         public var conflictHandled: Bool?
+        /// One save on a photo whose name starts with "_" (Sony names Adobe
+        /// RGB files `_DSC1234`): "saved", or why not. Its temp files start
+        /// with "._", which Samba's default `fruit` setup refuses. Reported
+        /// on its own, not part of passing. Nil: not checked.
+        public var underscore: String?
         public var errors: [String] = []
         public var id: String { label }
     }
@@ -266,6 +274,42 @@ public enum SidecarSaveTest {
                 result.rows[i].retries += 1
                 await way.queue.retryWaiting()
             }
+        }
+
+        /// One save on its own `_bench-u` photo, through a queue of its own,
+        /// so a refusal there leaves the rest of the run alone.
+        func checkUnderscore(_ i: Int) async -> String? {
+            guard let way = ready[i] else { return nil }
+            let key = ways[i].route.key, route = ways[i].route, fs = ways[i].fs, stem = "_bench-u"
+            for name in ["\(stem).HIF", "\(stem).xmp", SidecarName.temp(for: "\(stem).xmp")] {
+                guard note("\(way.top)/\(name)", key) else { return "not checked: its names couldn't be recorded" }
+            }
+            let photoURL = way.folder.appending(path: "\(stem).HIF")
+            let photo: FileFingerprint
+            do {
+                _ = try await io { try route.export(TransferBenchmark.randomData(photoSize), as: "\(stem).HIF", in: way.top,
+                                                    run: ExportName.newRun()) }
+                photo = try await io { try fs.fingerprint(of: photoURL) }
+            } catch {
+                // Copying it in uses a temp name starting with "._" too.
+                return "NO: its photo couldn't be copied in (\(TransferBenchmark.describe(error)))"
+            }
+            // One attempt answers the question (no retries to wait out).
+            let queue = SidecarWriteQueue(fs: fs, host: ways[i].host, retryDelays: [])
+            let location = SidecarLocation(folder: way.folder, volume: way.volume, stem: stem)
+            do {
+                try await queue.enqueue(SidecarIntent(rating: .some("3")), at: location, shownOnDisk: .empty, mainFile: .file(photo))
+            } catch {
+                return "NO: \(TransferBenchmark.describe(error))"
+            }
+            await queue.idle()
+            if let event = await queue.snapshot(in: way.folder, on: way.volume).first {
+                return "NO: \(describe(event.status))"
+            }
+            return "saved"
+        }
+        for i in ways.indices where ready[i] != nil && !cancelled() {
+            result.rows[i].underscore = await checkUnderscore(i)
         }
 
         let total = minutes.map { Int($0 * 30) } ?? rounds * photos
@@ -529,17 +573,24 @@ public enum SidecarSaveTest {
                 + (checks ? pad(check(row.leftoverHandled), 13) + check(row.conflictHandled)
                           : pad("\(row.leftovers)", 11) + "\(row.unsettled)"))
             if !row.setUp { lines.append("    didn't run: its folder or photos couldn't be made") }
+            if let underscore = row.underscore { lines.append("    a name starting with _ (_bench-u): " + underscore) }
             for error in Array(Set(row.errors)).sorted().prefix(3) { lines.append("    " + error) }
         }
         lines.append("")
         lines.append("Saved as the app saves a rating: the real write queue and writer (temp file written and flushed,")
         lines.append("renamed over the sidecar, read back) into synthetic sidecars of synthetic photos in the scratch")
         lines.append("folder, each way taking turns; removed after. Save time: queued to confirmed on disk. Wrong:")
-        lines.append("sidecars not holding the last change at the end. Interrupted: an earlier save's temp file is found")
-        lines.append("and, discarded, the save goes through. Elsewhere: a change by another app is found and written")
-        lines.append("over only when chosen. Keep saving: Saved counts saves that landed first time; Retries, the times")
-        lines.append("a failed save was retried; Cut short, saves whose temp file was left (discarded, then saved);")
-        lines.append("Unsettled, photos still waiting at the end. It passes when every change is on disk at the end.")
+        lines.append("sidecars not holding the last change at the end. Saved counts saves that landed first time;")
+        lines.append("Retries, the times a failed save was retried.")
+        if checks {
+            lines.append("Interrupted: an earlier save's temp file is found and, discarded, the save goes through.")
+            lines.append("Elsewhere: a change by another app is found and written over only when chosen.")
+        } else {
+            lines.append("Cut short, saves whose temp file was left (discarded, then saved); Unsettled, photos still")
+            lines.append("waiting at the end. It passes when every change is on disk at the end.")
+        }
+        lines.append("A name starting with _: Sony names Adobe RGB photos _DSC…; their temp files start with \"._\",")
+        lines.append("which some NAS setups refuse. Checked on its own photo, not part of the result.")
         return lines.joined(separator: "\n")
     }
 }
