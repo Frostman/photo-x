@@ -117,6 +117,13 @@ public struct SMBEntry: Sendable, Equatable {
     public var isDirectory: Bool
     public var size: Int64
     public var modified: Date
+
+    public init(name: String, isDirectory: Bool, size: Int64, modified: Date) {
+        self.name = name
+        self.isDirectory = isDirectory
+        self.size = size
+        self.modified = modified
+    }
 }
 
 /// A shared folder a server offers (its disk shares only: not printers,
@@ -292,6 +299,8 @@ public final class SMBConnection: @unchecked Sendable {
     /// the server's IPC$ share (srvsvc NetrShareEnum, level 1), closed again
     /// before this returns. Also says what that connection agreed to. Some
     /// servers refuse to list (access denied): open a share by name then.
+    /// That refusal isn't a lost connection (`disconnected` false; its
+    /// `message` is libsmb2's reason).
     public static func shares(of server: SMBServer, password: String,
                               timeout: Int = 15) throws(SMBError) -> (shares: [SMBShare], info: SMBSessionInfo) {
         var ipc = server
@@ -301,7 +310,16 @@ public final class SMBConnection: @unchecked Sendable {
         let info = try connection.connect()
         let shares = try connection.run("shares", "") { context throws(SMBError) -> [SMBShare] in
             guard let reply = smb2_share_enum_sync(context, SMB2_SHARE_INFO_1) else {
-                throw connection.capture("shares", "", context)
+                // A lost connection or a timeout, as any call; otherwise the
+                // server answered but wouldn't list (libsmb2 keeps its reason
+                // as text only, with no status): not a lost connection.
+                let status = UInt32(bitPattern: smb2_get_nterror(context))
+                if smb2_get_fd(context) < 0 || status == SMBStatus.ioTimeout {
+                    throw connection.capture("list shares", "IPC$", context)
+                }
+                let message = smb2_get_error(context).map { String(cString: $0) } ?? ""
+                throw SMBError(operation: "list shares", name: "IPC$", code: status == 0 ? EIO : Self.errno(for: status),
+                               status: status, message: message)
             }
             defer { smb2_free_data(context, UnsafeMutableRawPointer(reply)) }
             return Self.diskShares(reply.pointee)
