@@ -9,6 +9,11 @@
 #include "smb2/smb2.h"
 #include "smb2/smb2-errors.h"
 #include "smb2/libsmb2.h"
+#include "smb2/libsmb2-share-enum.h"
+
+/// Frees a reply libsmb2 allocated (the share list). Declared in
+/// libsmb2-raw.h, whose raw PDU calls PhotoX doesn't use.
+void smb2_free_data(struct smb2_context *smb2, void *ptr);
 
 /// Clears the context's last error and NTSTATUS (libsmb2 keeps them until
 /// the next error), so a failure is never read with an older call's status.

@@ -119,6 +119,23 @@ public struct SMBEntry: Sendable, Equatable {
     public var modified: Date
 }
 
+/// A shared folder a server offers (its disk shares only: not printers,
+/// IPC$ or other devices).
+public struct SMBShare: Sendable, Equatable, Hashable {
+    public var name: String
+    /// The server's description of it ("" when none).
+    public var remark: String
+    /// Marked hidden, or a name ending in "$" (admin shares such as C$):
+    /// Files doesn't list them; they still open by name.
+    public var hidden: Bool
+
+    public init(name: String, remark: String = "", hidden: Bool = false) {
+        self.name = name
+        self.remark = remark
+        self.hidden = hidden
+    }
+}
+
 /// A failed SMB call. `message` is libsmb2's own text and may contain a
 /// path: fine on screen, never logged.
 public struct SMBError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -267,6 +284,47 @@ public final class SMBConnection: @unchecked Sendable {
             context = nil
             connectedOnce = false
         }
+    }
+
+    // MARK: Shares
+
+    /// The server's shares, asked on a short-lived connection of its own to
+    /// the server's IPC$ share (srvsvc NetrShareEnum, level 1), closed again
+    /// before this returns. Also says what that connection agreed to. Some
+    /// servers refuse to list (access denied): open a share by name then.
+    public static func shares(of server: SMBServer, password: String,
+                              timeout: Int = 15) throws(SMBError) -> (shares: [SMBShare], info: SMBSessionInfo) {
+        var ipc = server
+        ipc.share = "IPC$"
+        let connection = SMBConnection(server: ipc, password: password, timeout: timeout)
+        defer { connection.disconnect() }
+        let info = try connection.connect()
+        let shares = try connection.run("shares", "") { context throws(SMBError) -> [SMBShare] in
+            guard let reply = smb2_share_enum_sync(context, SMB2_SHARE_INFO_1) else {
+                throw connection.capture("shares", "", context)
+            }
+            defer { smb2_free_data(context, UnsafeMutableRawPointer(reply)) }
+            return Self.diskShares(reply.pointee)
+        }
+        return (shares, info)
+    }
+
+    /// The disk shares in a level-1 reply, in the server's order.
+    static func diskShares(_ reply: smb2_share_enum_reply) -> [SMBShare] {
+        guard reply.level == UInt32(SMB2_SHARE_INFO_1.rawValue), let infos = reply.share_info.info_1 else { return [] }
+        var shares: [SMBShare] = []
+        for i in 0 ..< Int(reply.entries_read) {
+            let info = infos[i]
+            guard info.type & 3 == UInt32(SMB2_SHARE_TYPE_DISKTREE), let netname = info.netname else { continue }
+            let name = String(cString: netname)
+            // IPC$ by name too: not every server marks its type (the
+            // impacket test server sends it as a disk share).
+            guard !name.isEmpty, name.uppercased() != "IPC$" else { continue }
+            let remark = info.remark.map { String(cString: $0) } ?? ""
+            shares.append(SMBShare(name: name, remark: remark,
+                                   hidden: info.type & UInt32(SMB2_SHARE_TYPE_HIDDEN) != 0 || name.hasSuffix("$")))
+        }
+        return shares
     }
 
     // MARK: Reading

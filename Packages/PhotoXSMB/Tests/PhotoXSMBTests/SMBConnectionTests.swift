@@ -74,6 +74,38 @@ struct SMBConnectionTests {
         #expect(SMBConnection.errno(for: 0xC000_9999) == EIO)
     }
 
+    /// Disk shares only, in the server's order; "$" names and the hidden
+    /// flag mark hidden ones.
+    @Test func sharesAreDiskSharesWithHiddenMarked() {
+        let rows: [(String, UInt32, String)] = [
+            ("Shoots", UInt32(SMB2_SHARE_TYPE_DISKTREE), "Originals"),
+            ("IPC$", UInt32(SMB2_SHARE_TYPE_IPC) | UInt32(SMB2_SHARE_TYPE_HIDDEN), "IPC"),
+            ("printer", UInt32(SMB2_SHARE_TYPE_PRINTQ), ""),
+            ("ipc$", UInt32(SMB2_SHARE_TYPE_DISKTREE), "marked as a disk share"),
+            ("C$", UInt32(SMB2_SHARE_TYPE_DISKTREE) | UInt32(SMB2_SHARE_TYPE_HIDDEN), "Default share"),
+            ("backup$", UInt32(SMB2_SHARE_TYPE_DISKTREE), ""),
+            ("home", UInt32(SMB2_SHARE_TYPE_DISKTREE) | UInt32(SMB2_SHARE_TYPE_TEMPORARY), ""),
+        ]
+        var strings: [UnsafeMutablePointer<CChar>] = []
+        defer { strings.forEach { free($0) } }
+        func c(_ text: String) -> UnsafeMutablePointer<CChar> {
+            let copy = strdup(text)!
+            strings.append(copy)
+            return copy
+        }
+        var infos = rows.map { smb2_share_info_1(netname: c($0.0), type: $0.1, remark: c($0.2)) }
+        let shares = infos.withUnsafeMutableBufferPointer { buffer in
+            var reply = smb2_share_enum_reply()
+            reply.level = UInt32(SMB2_SHARE_INFO_1.rawValue)
+            reply.entries_read = UInt32(buffer.count)
+            reply.total_entries = UInt32(buffer.count)
+            reply.share_info.info_1 = buffer.baseAddress
+            return SMBConnection.diskShares(reply)
+        }
+        #expect(shares == [SMBShare(name: "Shoots", remark: "Originals"), SMBShare(name: "C$", remark: "Default share", hidden: true),
+                           SMBShare(name: "backup$", hidden: true), SMBShare(name: "home")])
+    }
+
     @Test func errorsNameOnlyTheLastComponent() {
         #expect(SMBConnection.lastComponent("Shoots/2026/DSC00001.ARW") == "DSC00001.ARW")
         #expect(SMBConnection.lastComponent("") == "")

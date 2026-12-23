@@ -204,6 +204,16 @@ struct SMBServerTests {
         #expect(connection.counts.connects == 0)
     }
 
+    /// Listed on a connection of its own to IPC$: the test share is there,
+    /// IPC$ itself isn't (not a disk share).
+    @Test func listsTheServersShares() throws {
+        let (shares, info) = try SMBConnection.shares(of: t.server, password: t.password, timeout: 5)
+        #expect(info.authentication == "NTLM")
+        let share = try #require(shares.first { $0.name.lowercased() == t.server.share.lowercased() }, "\(shares)")
+        #expect(!share.hidden)
+        #expect(!shares.contains { $0.name.uppercased() == "IPC$" })
+    }
+
     @Test func invalidateReconnectsAtTheNextCall() throws {
         let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
         _ = try connection.list("shoot")
