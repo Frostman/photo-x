@@ -16,6 +16,8 @@ struct SMBLocationTests {
         let url = place.url
         #expect(url.scheme == "photox-smb" && url.host() == id.uuidString.lowercased())
         #expect(SMBLocation(url) == place)
+        // One URL per folder, however the share was typed.
+        #expect(SMBLocation(server: id, share: "SHOOTS", path: "2026/12-20 Shoot").url == url)
         #expect(SMBLocation(url.appending(path: "DSC00001.ARW"))?.path == "2026/12-20 Shoot/DSC00001.ARW")
         #expect(SMBLocation(SMBLocation(server: id, share: "Shoots").url)?.path == "")
         // Labs' prototype URLs, other schemes and odd paths aren't server folders.
@@ -133,7 +135,10 @@ extension DirectSMBServerTests {
         let s = try serverApp()
         defer { s.remove() }
         let window = WindowModel(app: s.app)
-        let shoot = try #require(await openShoot(window, s.url()))
+        // Opened with the share typed in capitals; reopened below as listed.
+        let typed = SMBLocation(server: s.server.id, share: DirectSMBTestServer.target!.server.share.uppercased(),
+                                path: "scratch/\(s.name)").url
+        let shoot = try #require(await openShoot(window, typed))
         let photo = try #require(shoot.index.photos.first)
         s.app.serverStore.update(s.server.id) { $0.serverID = "00112233445566778899aabbccddeeff" }
         #expect(await window.score(.setRating(Rating(5)!), photo: photo.id))

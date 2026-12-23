@@ -9,6 +9,9 @@ struct SMBLocation: Hashable, Sendable {
     static let scheme = "photox-smb"
 
     var server: UUID
+    /// Lowercase: SMB share names ignore case, and one folder must have one
+    /// URL (the journal of unsaved ratings matches folders by it), however
+    /// the share was typed or listed.
     var share: String
     /// The path inside the share, "/"-separated, no leading or trailing
     /// "/" ("" for the share's top level).
@@ -16,7 +19,7 @@ struct SMBLocation: Hashable, Sendable {
 
     init(server: UUID, share: String, path: String = "") {
         self.server = server
-        self.share = share
+        self.share = share.lowercased()
         self.path = path.split(separator: "/").joined(separator: "/")
     }
 
