@@ -131,6 +131,12 @@ call sites stay clean. No `print(…)` in production code.
   `ThirdParty/` and `Resources/exiftool/`, then runs `xcodegen`. Vendored deps and
   the generated `.xcodeproj` files are never committed. Add any new dependency to
   `scripts/bootstrap.sh` as an idempotent step.
+  - **One exception: libsmb2** (LGPL-2.1, the mobile app's SMB client) is committed in
+    its own folder, `Packages/PhotoXSMB/Sources/CSMB2/libsmb2`, with its licence, so the
+    repo at every build's commit holds the library's complete source. It's the pinned
+    upstream commit with `Packages/PhotoXSMB/patches` applied. Never edit it by hand:
+    change a patch, run `scripts/fetch-libsmb2.sh` and commit both (`just smb-check`
+    verifies it).
 - **Builds:**
   - `just build` compiles only.
   - `just dev` rebuilds and relaunches the dev app by its full DerivedData path. A copy in
