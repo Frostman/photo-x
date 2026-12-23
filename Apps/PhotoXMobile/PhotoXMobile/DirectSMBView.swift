@@ -175,8 +175,8 @@ struct DirectSMBView: View {
                     .disabled(!model.connected || model.nativeFolder == nil || model.running != nil)
                     .accessibilityIdentifier("smb.compareReadSettings")
             }
-            Picker("Whole-file reads", selection: Bindable(model).readPlan) {
-                ForEach(ReadSweep.plans, id: \.self) { plan in
+            Picker("Whole files", selection: Bindable(model).readPlan) {
+                ForEach(DirectSMBModel.choosablePlans, id: \.self) { plan in
                     Text(plan == .oneAtATime ? "One at a time" : plan.label).tag(plan)
                 }
             }
@@ -204,8 +204,9 @@ struct DirectSMBView: View {
                 Whole-app: Labs' own benchmark (indexing, viewer, RAW) through direct SMB; run Labs → Run benchmark on \
                 the same folder through Files to compare. Read settings: each photo read whole through Files and with every \
                 direct setting (one request at a time, or in pieces on several connections at once), back to back, \
-                before the next photo, so the Wi-Fi affects them alike. Whole-file reads: the setting Compare reads, \
-                the export and the whole-app run use (not the reliability test).
+                before the next photo, so the Wi-Fi affects them alike. Whole files: how Compare reads, the export and \
+                the whole-app run read and write whole files (not the reliability test); the whole-app run indexes \
+                \(DirectSMBModel.directIndexInFlight) photos at a time.
                 """)
         }
     }

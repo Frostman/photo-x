@@ -114,12 +114,20 @@ struct DirectSMBTests {
 
     @Test func theReadSettingIsRemembered() {
         let defaults = UserDefaults(suiteName: "DirectSMBTests-\(UUID())")!
-        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == .oneAtATime)
+        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == DirectSMBModel.defaultReadPlan)
+        #expect(DirectSMBModel.defaultReadPlan.label == "8 × 1 MB")
         DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan = SMBReadPlan(pieces: 4, pieceSize: 2 << 20)
         #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == SMBReadPlan(pieces: 4, pieceSize: 2 << 20))
-        // A setting the picker no longer has falls back to one at a time.
+        DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan = .fit(8)
+        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == .fit(8))
+        // Only plans the app's pool can run are offered.
+        #expect(DirectSMBModel.choosablePlans.allSatisfy { $0.pieces <= DirectSMBModel.poolSize })
+        #expect(DirectSMBModel.choosablePlans.contains(DirectSMBModel.defaultReadPlan))
+        defaults.set("16:1048576:0", forKey: DirectSMBModel.readPlanKey)
+        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == DirectSMBModel.defaultReadPlan)
+        // A setting the picker doesn't offer falls back to the default.
         defaults.set("3:12345", forKey: DirectSMBModel.readPlanKey)
-        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == .oneAtATime)
+        #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == DirectSMBModel.defaultReadPlan)
     }
 
     @Test func readSettingsSummariesAreMiddleFastestSlowest() {
@@ -149,7 +157,9 @@ enum DirectSMBTestServer {
     }
 }
 
-@Suite(.enabled(if: DirectSMBTestServer.target != nil))
+/// One test at a time: they share `scratch/`, and the test server takes
+/// only a few connects at once.
+@Suite(.serialized, .enabled(if: DirectSMBTestServer.target != nil))
 struct DirectSMBServerTests {
     private var t: (server: SMBServer, password: String, root: URL) { DirectSMBTestServer.target! }
 
@@ -173,12 +183,23 @@ struct DirectSMBServerTests {
     /// Every read setting, and Files (here: the same folder, locally),
     /// reads the files whole with no errors.
     @Test func theReadSettingsComparisonRunsEverySetting() {
-        let pool = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        let wide = ReadSweep.plans.map(\.pieces).max() ?? 16
+        let pool = SMBPool(server: t.server, password: t.password, size: wide, timeout: 5)
         defer { pool.disconnect() }
         let sweep = ReadSweep.run(pool: pool, folder: "shoot", filesFolder: t.root.appending(path: "shoot"), rounds: 2,
                                   cancelled: { false })
         #expect(sweep.error == nil, "\(sweep.error ?? "")")
         #expect(sweep.rows.map(\.label) == ReadSweep.plans.map(\.label) + ["Files"])
+        #expect(sweep.notes.contains { $0.0 == "Connections" && $0.1 == "\(wide) of \(wide) made" })
+        #expect(!sweep.notes.contains { $0.0 == "Not run" })
+        // Fewer connections than a plan needs: that plan is left out, and
+        // the result says so (never run narrower under its label).
+        let narrow = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        defer { narrow.disconnect() }
+        let fewer = ReadSweep.run(pool: narrow, folder: "shoot", filesFolder: t.root.appending(path: "shoot"), rounds: 1,
+                                  cancelled: { false })
+        #expect(fewer.rows.map(\.label) == ReadSweep.plans.filter { $0.pieces <= 8 }.map(\.label) + ["Files"])
+        #expect(fewer.notes.contains { $0.0 == "Not run" && $0.1.contains("16 × 1 MB") })
         for row in sweep.rows {
             #expect(row.raw.count == 2 && row.compressed.count == 2 && (row.raw + row.compressed).allSatisfy { $0 > 0 }, "\(row.label)")
         }
@@ -192,7 +213,10 @@ struct DirectSMBServerTests {
     /// export: no errors, everything read back the same, nothing left.
     @Test func theTransferBenchmarkRunsBothWaysAndCleansUp() async throws {
         let pool = SMBPool(server: t.server, password: t.password, size: 4, timeout: 5)
-        let direct = SMBTransferRoute(pool: pool, photoPath: "shoot", scratch: "scratch")
+        pool.connectAll()
+        // Pieces small enough that reads and writes split even here.
+        let direct = SMBTransferRoute(pool: pool, photoPath: "shoot", scratch: "scratch",
+                                      plan: SMBReadPlan(pieces: 4, pieceSize: 64 * 1024))
         let files = LocalTransferRoute(photoFolder: t.root.appending(path: "shoot"), scratch: t.root.appending(path: "scratch"))
         var plan = TransferPlan()
         plan.rounds = 2

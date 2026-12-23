@@ -52,6 +52,10 @@ final class DirectSMBModel {
     }
     private(set) var status: Status = .idle
     private(set) var pool: SMBPool?
+    /// The read-settings comparison's own pool, while it runs.
+    private var sweepPool: SMBPool?
+    /// The password `pool` connected with (the field may change after).
+    private var connectedPassword = ""
 
     private(set) var running: String?
     private(set) var phase = ""
@@ -60,12 +64,23 @@ final class DirectSMBModel {
     private(set) var lastReadSweep: ReadSweep?
     /// How whole files are read over direct SMB (the benchmarks and the
     /// whole-app run use it); remembered on this device.
-    var readPlan: SMBReadPlan = .oneAtATime {
+    var readPlan: SMBReadPlan = DirectSMBModel.defaultReadPlan {
         didSet {
             guard !loading else { return }
-            defaults.set("\(readPlan.pieces):\(readPlan.pieceSize)", forKey: Self.readPlanKey)
+            defaults.set("\(readPlan.pieces):\(readPlan.pieceSize):\(readPlan.fitsFile ? 1 : 0)", forKey: Self.readPlanKey)
         }
     }
+
+    /// Measured on a NAS (v0.697.0): 8 × 1 MB read about 3× as fast as one
+    /// request at a time, and a little faster than Files.
+    nonisolated static let defaultReadPlan = SMBReadPlan(pieces: 8, pieceSize: 1 << 20)
+    /// Connections in the pool, and so the most pieces in flight.
+    nonisolated static let poolSize = 8
+    /// Photos the whole-app run over direct SMB indexes at a time (the
+    /// app's setting is 4): measured nearly twice as fast at 8.
+    nonisolated static let directIndexInFlight = 8
+    /// The plans the Whole-file reads setting offers: those the pool can run.
+    nonisolated static var choosablePlans: [SMBReadPlan] { ReadSweep.plans.filter { $0.pieces <= poolSize } }
     private(set) var leftover: TransferRecord?
     private(set) var cleanupReport: String?
 
@@ -103,9 +118,10 @@ final class DirectSMBModel {
         domain = saved["domain"] ?? ""
         folder = saved["folder"] ?? ""
         scratch = saved["scratch"] ?? ""
-        if let saved = defaults.string(forKey: Self.readPlanKey)?.split(separator: ":").compactMap({ Int($0) }), saved.count == 2,
-           ReadSweep.plans.contains(SMBReadPlan(pieces: saved[0], pieceSize: saved[1])) {
-            readPlan = SMBReadPlan(pieces: saved[0], pieceSize: saved[1])
+        if let saved = defaults.string(forKey: Self.readPlanKey)?.split(separator: ":").compactMap({ Int($0) }),
+           saved.count >= 2 {
+            let plan = SMBReadPlan(pieces: saved[0], pieceSize: saved[1], fitsFile: saved.count > 2 && saved[2] == 1)
+            if Self.choosablePlans.contains(plan) { readPlan = plan }
         }
         loading = false
         if let resultsURL, let data = try? Data(contentsOf: resultsURL) {
@@ -157,7 +173,7 @@ final class DirectSMBModel {
         let password = password, folder = folder
         Task {
             let outcome = await Task.detached(priority: .userInitiated) { () -> Result<(SMBPool, SMBSessionInfo, Int, Double), SMBError> in
-                let pool = SMBPool(server: server, password: password, size: 8)
+                let pool = SMBPool(server: server, password: password, size: Self.poolSize)
                 let start = ProcessInfo.processInfo.systemUptime
                 do {
                     let info = try pool.use { try $0.connect() }
@@ -173,6 +189,7 @@ final class DirectSMBModel {
             switch outcome {
             case .success(let (pool, info, photos, ms)):
                 self.pool = pool
+                connectedPassword = password
                 status = .connected(info, photos: photos, ms: ms)
             case .failure(let error):
                 status = .failed(Self.explain(error))
@@ -184,6 +201,7 @@ final class DirectSMBModel {
         stop()
         let old = pool
         pool = nil
+        connectedPassword = ""
         status = .idle
         // Off the main thread: it may wait for a call in progress.
         if let old { Task.detached { old.disconnect() } }
@@ -201,6 +219,7 @@ final class DirectSMBModel {
     /// Back from the background: iOS may have taken the sockets.
     func becameActive() {
         pool?.invalidate()
+        sweepPool?.invalidate()
     }
 
     static func explain(_ error: SMBError) -> String {
@@ -302,7 +321,7 @@ final class DirectSMBModel {
         if case .connected(let info, _, _) = status {
             notes["SMB"] = "\(info.dialect), \(info.protection), \(info.authentication), reads up to \(info.maxRead / 1024) KB, writes up to \(info.maxWrite / 1024) KB"
         }
-        notes["Direct whole-file reads"] = readPlan.label
+        notes["Direct whole-file reads and writes"] = readPlan.label
         let scratchNames = places
         task = Task {
             let access = [nativeFolder, nativeScratch].compactMap { $0 }.map { ($0, $0.startAccessingSecurityScopedResource()) }
@@ -363,14 +382,16 @@ final class DirectSMBModel {
         let url = SMBFileSystem.url(folder)
         var connection: String?
         if case .connected(let info, _, _) = status {
-            connection = "SMB \(info.dialect), \(info.protection), whole-file reads \(readPlan.label)"
+            connection = "SMB \(info.dialect), \(info.protection), whole-file reads \(readPlan.label), "
+                + "indexing \(Self.directIndexInFlight) at a time"
         }
         let plan = readPlan
         let context = LabsContext(device: DeviceModel.identifier, system: UIDevice.current.systemVersion, location: "directSMB",
                                   folderName: (folder as NSString).lastPathComponent, volumeName: nil, connection: connection)
         task = Task {
             let work = Task.detached(priority: .userInitiated) {
-                await Benchmark.run(url, using: SMBFileSystem(pool: pool, plan: plan), context: context, repeatRun: false, screenPixels: screenPixels,
+                await Benchmark.run(url, using: SMBFileSystem(pool: pool, plan: plan), context: context, repeatRun: false,
+                                    screenPixels: screenPixels, inFlight: Self.directIndexInFlight,
                                     progress: { phase in Task { @MainActor in self.showFull(phase) } })
             }
             lastFullRun = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
@@ -395,9 +416,13 @@ final class DirectSMBModel {
     /// Times whole-file reads with each read plan, and through Files when
     /// the same photo folder is picked there.
     func runReadSweep() {
-        guard running == nil, let pool, nativeFolder != nil else { return }
+        guard running == nil, let server = pool?.server, nativeFolder != nil else { return }
         running = "reads"
         phase = "Starting…"
+        // A pool of its own, as wide as the widest plan compared (the app's
+        // stays at `poolSize`), gone when it's done.
+        let pool = SMBPool(server: server, password: connectedPassword, size: ReadSweep.plans.map(\.pieces).max() ?? Self.poolSize)
+        sweepPool = pool
         let folder = Self.cleanPath(folder) ?? folder
         let filesFolder = nativeFolder
         let check = isNetworkShare
@@ -414,6 +439,8 @@ final class DirectSMBModel {
                 }
             } onCancel: { stop.request() }
             if started { filesFolder?.stopAccessingSecurityScopedResource() }
+            sweepPool = nil
+            Task.detached { pool.disconnect() }
             running = nil
             phase = ""
         }

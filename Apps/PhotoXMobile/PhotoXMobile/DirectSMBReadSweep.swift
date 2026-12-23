@@ -1,5 +1,6 @@
 import Foundation
 import PhotoXFiles
+import PhotoXLabs
 import PhotoXModel
 import PhotoXSMB
 
@@ -27,15 +28,19 @@ struct ReadSweep: Sendable, Equatable {
         a.date == b.date && a.rows == b.rows && a.error == b.error && a.stopped == b.stopped
     }
 
-    /// The plans compared: today's, then pieces in flight × piece size.
+    /// The plans compared: one request at a time, then pieces in flight ×
+    /// piece size ("fit": the file split evenly). Up to 16 at once: the
+    /// comparison makes a pool that wide.
     static let plans: [SMBReadPlan] = [
         .oneAtATime,
-        SMBReadPlan(pieces: 2, pieceSize: 4 << 20),
         SMBReadPlan(pieces: 4, pieceSize: 2 << 20),
-        SMBReadPlan(pieces: 4, pieceSize: 1 << 20),
         SMBReadPlan(pieces: 8, pieceSize: 1 << 20),
         SMBReadPlan(pieces: 8, pieceSize: 512 << 10),
-        SMBReadPlan(pieces: 4, pieceSize: 0),
+        .fit(8),
+        SMBReadPlan(pieces: 12, pieceSize: 1 << 20),
+        SMBReadPlan(pieces: 16, pieceSize: 1 << 20),
+        SMBReadPlan(pieces: 16, pieceSize: 512 << 10),
+        .fit(16),
     ]
 
     enum Phase: Sendable {
@@ -56,6 +61,17 @@ struct ReadSweep: Sendable, Equatable {
                     progress: @Sendable (Phase) -> Void = { _ in }) -> ReadSweep {
         var sweep = ReadSweep(rounds: rounds)
         let prefix = folder.isEmpty ? "" : folder + "/"
+        // Every connection made first, so no timed read pays for a connect:
+        // what they cost in memory, and how many the server took.
+        let before = Benchmark.memory()
+        pool.connectAll()
+        let after = Benchmark.memory()
+        let connected = pool.connections.count { $0.info != nil }
+        var connectionNotes = [("Connections", "\(connected) of \(pool.connections.count) made")]
+        if let before, let after {
+            connectionNotes.append(("App memory", "\(Int(before.inUse)) MB before connecting, \(Int(after.inUse)) MB with "
+                + "\(connected) connections (\(Int((after.inUse - before.inUse).rounded())) MB more)"))
+        }
         let entries: [SMBEntry]
         do {
             entries = try pool.use { try $0.list(folder) }
@@ -85,15 +101,19 @@ struct ReadSweep: Sendable, Equatable {
             viaFiles = url
         }
         let mb = { (entries: [SMBEntry]) in Double(entries.reduce(0) { $0 + $1.size }) / 1e6 }
+        // Plans wider than the server let us connect would run narrower
+        // under the same label: left out, and said so.
+        let runnable = plans.filter { $0.pieces <= connected }
+        if runnable.count < plans.count {
+            connectionNotes.append(("Not run", plans.filter { $0.pieces > connected }.map(\.label).joined(separator: ", ")
+                + ": the server took only \(connected) connections"))
+        }
         sweep.notes = [
             ("Files read", "\(raws.count) RAW (\(Int(mb(raws).rounded())) MB), \(compressed.count) HIF/JPG (\(Int(mb(compressed).rounded())) MB), whole, one file at a time"),
             ("Files route", viaFiles == nil ? "not compared (pick the same photo folder in Files)" : "the same files through Files, skipping the phone's cache"),
-        ]
+        ] + connectionNotes
 
-        // Every connection made, and every file read once, so no timed
-        // read pays for a connect and each finds the file in the server's
-        // memory.
-        pool.connectAll()
+        // Every file read once, so each finds it in the server's memory.
         let all = raws + compressed
         for (i, entry) in all.enumerated() {
             if cancelled() { sweep.stopped = true; return sweep }
@@ -102,7 +122,7 @@ struct ReadSweep: Sendable, Equatable {
         }
 
         enum Way { case plan(SMBReadPlan), files(URL) }
-        var ways: [(String, Way)] = plans.map { ($0.label, .plan($0)) }
+        var ways: [(String, Way)] = runnable.map { ($0.label, .plan($0)) }
         if let viaFiles { ways.append(("Files", .files(viaFiles))) }
         sweep.rows = ways.map { Row(label: $0.0) }
 
@@ -112,7 +132,8 @@ struct ReadSweep: Sendable, Equatable {
             let bytes: Int
             switch way {
             case .plan(let plan):
-                do throws(SMBError) { bytes = try pool.read(prefix + entry.name, plan: plan).count }
+                // With the listed size, as the app reads photos.
+                do throws(SMBError) { bytes = try pool.read(prefix + entry.name, plan: plan, size: entry.size).count }
                 catch { throw error }
             case .files(let url):
                 do throws(FileSystemError) { bytes = try files.read(url.appending(path: entry.name), offset: 0, length: .max).count }
@@ -167,9 +188,9 @@ struct ReadSweep: Sendable, Equatable {
         if let error { lines.append("Error: \(error)") }
         lines.append("")
         func pad(_ s: String, _ n: Int) -> String { s.count >= n ? s + " " : s + String(repeating: " ", count: n - s.count) }
-        lines.append(pad("Pieces × size", 20) + pad("RAW (MB/s)", 20) + "HIF/JPG (MB/s)")
+        lines.append(pad("Pieces × size", 24) + pad("RAW (MB/s)", 20) + "HIF/JPG (MB/s)")
         for row in rows {
-            lines.append(pad(row.label + (row.label == current?.label ? " (in use)" : ""), 20)
+            lines.append(pad(row.label + (row.label == current?.label ? " (in use)" : ""), 24)
                          + pad(Self.summary(row.raw), 20) + Self.summary(row.compressed))
         }
         lines.append("")
@@ -177,7 +198,8 @@ struct ReadSweep: Sendable, Equatable {
         lines.append("to back before the next, the order turning from photo to photo and reversed every other round,")
         lines.append("so a Wi-Fi dip lands on all alike. Every connection is made and every file read once first,")
         lines.append("so the server has it in memory for each. Pieces × size: pieces read at once (each on its own")
-        lines.append("connection) × bytes per piece; largest: the server's largest read.")
+        lines.append("connection) × bytes per piece; largest: the server's largest read; fit: the file split evenly")
+        lines.append("(256 KB at least).")
         return lines.joined(separator: "\n")
     }
 

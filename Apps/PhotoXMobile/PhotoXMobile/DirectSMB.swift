@@ -13,10 +13,23 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
     let pool: SMBPool
     /// How whole files (anything over one piece) are read.
     let plan: SMBReadPlan
+    /// Photos' sizes from listings and lookups (paths in the share), so a
+    /// whole-photo read doesn't look the size up again. Photos only:
+    /// originals don't change; a sidecar may.
+    private let sizes = Sizes()
 
     init(pool: SMBPool, plan: SMBReadPlan = .oneAtATime) {
         self.pool = pool
         self.plan = plan
+    }
+
+    private final class Sizes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bytes: [String: Int64] = [:]
+        subscript(path: String) -> Int64? {
+            get { lock.withLock { bytes[path] } }
+            set { lock.withLock { bytes[path] = newValue } }
+        }
     }
 
     /// The URL of a path inside the share ("" for its root).
@@ -32,21 +45,42 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
     }
 
     func names(in folder: URL) throws(FileSystemError) -> [String] {
-        try call(.list, folder) { (c: SMBConnection) throws(SMBError) in try c.list(Self.path(folder)).map(\.name) }
+        let path = Self.path(folder)
+        let entries = try call(.list, folder) { (c: SMBConnection) throws(SMBError) in try c.list(path) }
+        for entry in entries where !entry.isDirectory && DirectSMBModel.isPhoto(entry.name) {
+            sizes[path.isEmpty ? entry.name : path + "/" + entry.name] = entry.size
+        }
+        return entries.map(\.name)
     }
 
     func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
         try call(.attributes, file) { (c: SMBConnection) throws(SMBError) in
             let entry = try c.stat(Self.path(file))
+            if DirectSMBModel.isPhoto(file.lastPathComponent) { sizes[Self.path(file)] = entry.size }
             return FileFingerprint(name: file.lastPathComponent, size: entry.size,
                                    modificationTimeNanos: Int64(entry.modified.timeIntervalSince1970 * 1e9))
         }
     }
 
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        let path = Self.path(file)
+        // Not a photo (a sidecar, small, and it changes): one plain read.
+        guard DirectSMBModel.isPhoto(file.lastPathComponent) else {
+            do throws(SMBError) { return try pool.read(path, offset: offset, length: length, plan: .oneAtATime) } catch {
+                throw FileSystemError(.read, name: file.lastPathComponent, code: error.code)
+            }
+        }
+        let known = sizes[path]
         do throws(SMBError) {
-            return try pool.read(Self.path(file), offset: offset, length: length, plan: plan)
+            return try pool.read(path, offset: offset, length: length, plan: plan, size: known)
         } catch {
+            sizes[path] = nil
+            // The size it was listed with may be stale: once more, looking
+            // it up.
+            if known != nil, !error.disconnected || error.message == SMBConnection.sizeChanged,
+               let data = try? pool.read(path, offset: offset, length: length, plan: plan) {
+                return data
+            }
             throw FileSystemError(.read, name: file.lastPathComponent, code: error.code)
         }
     }
@@ -111,14 +145,18 @@ final class SMBTransferRoute: TransferRoute, @unchecked Sendable {
         try call(.list, path) { connection, full throws(SMBError) in try connection.list(full).map(\.name) }
     }
 
-    /// Temp file written, flushed and closed, then renamed to `name` (never
-    /// over anything). SMB has no folder flush here: none is timed.
+    /// Temp file written (in pieces, as `plan` says), flushed and closed,
+    /// then renamed to `name` (never over anything). SMB has no folder
+    /// flush here: none is timed.
     func export(_ data: Data, as name: String, in folder: String, run: String) throws -> TransferExportSteps {
         let temp = "\(folder)/\(ExportName.temp(for: name, run: run))"
         let clock = { ProcessInfo.processInfo.systemUptime }
         var t = clock()
         do {
-            try call(.write, temp) { connection, full throws(SMBError) in try connection.create(full, data: data) }
+            let target = try self.full(temp)
+            do throws(SMBError) { try pool.create(target, data: data, plan: plan) } catch {
+                throw FileSystemError(.write, name: (temp as NSString).lastPathComponent, code: error.code)
+            }
         } catch {
             try? removeFile(temp)
             throw error
