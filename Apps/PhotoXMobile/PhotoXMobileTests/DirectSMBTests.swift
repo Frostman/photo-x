@@ -112,6 +112,62 @@ struct DirectSMBTests {
         #expect(!saved.values.contains { ($0 as? String)?.hasPrefix("secret-") == true })
     }
 
+    /// Browsing: a RAW and its HIF/JPG are one photo; folders and other
+    /// files are counted apart; names PhotoX can't put in a path are marked.
+    @Test func folderSummariesCountPhotosByStem() {
+        func file(_ name: String) -> SMBEntry { SMBEntry(name: name, isDirectory: false, size: 1, modified: .now) }
+        func dir(_ name: String) -> SMBEntry { SMBEntry(name: name, isDirectory: true, size: 0, modified: .now) }
+        let summary = SMBFolderSummary.of([file("DSC00001.ARW"), file("DSC00001.HIF"), file("dsc00002.jpg"), file("DSC00001.xmp"),
+                                           file(".DS_Store"), dir("Selects"), dir(".hidden"), dir("@eaDir")])
+        #expect(summary == SMBFolderSummary(photos: 2, folders: 1, otherFiles: 1))
+        #expect(summary.text == "1 folder · 2 photos")
+        #expect(SMBFolderSummary(otherFiles: 3).text == "3 files")
+        #expect(SMBFolderSummary().text == "Empty")
+        #expect(SMBFolderSummary(photos: 1906, folders: 2).text == "2 folders · \(1906.formatted()) photos")
+        #expect(SMBBrowser.openable("2026-12-14 Shoot"))
+        for name in ["", ".", "..", "a:b", "a\\b", " lead", "trail ", "a/b"] { #expect(!SMBBrowser.openable(name), "\(name)") }
+        let place = SMBPlace(share: "Shoots", path: "")
+        #expect(place.name == "Shoots" && place.child("2026").child("A").path == "2026/A")
+        #expect(place.child("2026").child("A").trail == "Shoots › 2026 › A")
+        #expect(place.child("2026").child("A").name == "A")
+    }
+
+    /// Browsing needs no share; a scratch folder can only come from the
+    /// photo folder's share, inside it.
+    @Test func browsingNeedsNoShareAndScratchStaysOnTheShare() {
+        let model = DirectSMBModel(defaults: UserDefaults(suiteName: "DirectSMBTests-\(UUID())")!, resultsURL: nil, recordURL: nil)
+        #expect(model.browseServer == nil && !model.canBrowse)
+        model.host = "nas.example"
+        #expect(model.server == nil, "no share")
+        #expect(model.browseServer?.host == "nas.example" && model.canBrowse)
+        model.port = "0"
+        #expect(!model.canBrowse)
+        model.port = "445"
+        model.share = "Shoots"
+        model.folder = "2026/Shoot"
+        let empty = SMBFolderSummary(otherFiles: 2)
+        #expect(model.canUseAsScratch(SMBPlace(share: "shoots", path: "Scratch"), holding: empty))
+        #expect(!model.canUseAsScratch(SMBPlace(share: "Shoots", path: ""), holding: empty), "not the share's top level")
+        #expect(!model.canUseAsScratch(SMBPlace(share: "Archive", path: "Scratch"), holding: empty), "another share")
+        #expect(!model.canUseAsScratch(SMBPlace(share: "Shoots", path: "Scratch"), holding: SMBFolderSummary(photos: 1)))
+        #expect(!model.canUseAsScratch(SMBPlace(share: "Shoots", path: "Scratch"), holding: SMBFolderSummary(folders: 1)))
+        #expect(!model.canUseAsScratch(SMBPlace(share: "Shoots", path: "2026/shoot"), holding: empty), "the photo folder")
+        #expect(!model.canUseAsScratch(SMBPlace(share: "Shoots", path: "2026/Shoot/Empty"), holding: empty), "inside it")
+        model.chooseScratch(SMBPlace(share: "Archive", path: "Scratch"), holding: empty)
+        #expect(model.scratch.isEmpty)
+        model.startBrowsing()
+        #expect(model.browser != nil && !model.canBrowse)
+        model.chooseScratch(SMBPlace(share: "Shoots", path: "Scratch"), holding: empty)
+        #expect(model.scratch == "Scratch" && model.browser == nil)
+        // A photo folder on another share: the scratch path (a folder on
+        // the old share) goes. (It connects: to a closed port on this Mac.)
+        model.host = "127.0.0.1"
+        model.port = "9"
+        model.choose(SMBPlace(share: "Archive", path: "2025/Shoot"))
+        #expect(model.share == "Archive" && model.folder == "2025/Shoot" && model.scratch.isEmpty)
+        model.disconnect()
+    }
+
     @Test func theReadSettingIsRemembered() {
         let defaults = UserDefaults(suiteName: "DirectSMBTests-\(UUID())")!
         #expect(DirectSMBModel(defaults: defaults, resultsURL: nil, recordURL: nil).readPlan == DirectSMBModel.defaultReadPlan)
@@ -284,6 +340,60 @@ struct DirectSMBServerTests {
         #expect(result.routes[1].exportSyncMs.isEmpty)
         #expect(store.load() == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: t.root.appending(path: "scratch").path).isEmpty)
+    }
+
+    /// Browsing: the share is listed; a folder lists its subfolders sorted,
+    /// without hidden ones, each counted; what it holds itself; names PhotoX
+    /// can't open are marked. The folders are made locally (in the served
+    /// folder's scratch/) and removed after.
+    @Test func browsingListsSharesFoldersAndCounts() async throws {
+        let local = t.root.appending(path: "scratch/browse-\(UUID().uuidString.prefix(8))")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: local) }
+        for folder in ["2026-a", "2026-b/inner", "empty", ".hidden", "@eaDir"] {
+            try fm.createDirectory(at: local.appending(path: folder), withIntermediateDirectories: true)
+        }
+        for file in ["2026-a/DSC00010.HIF", "2026-a/DSC00010.ARW", "2026-a/notes.txt", "DSC00020.JPG"] {
+            try Data(repeating: 7, count: 1000).write(to: local.appending(path: file))
+        }
+        // A colon is fine in a file name here, never in a path PhotoX sends.
+        let colon = (try? fm.createDirectory(at: local.appending(path: "a:b"), withIntermediateDirectories: false)) != nil
+
+        let browser = await SMBBrowser(base: SMBServer(host: t.server.host, port: t.server.port, share: "", user: t.server.user),
+                                       password: t.password)
+        await browser.loadShares()
+        guard case .loaded(let shares, _, _) = await browser.shares else {
+            Issue.record("shares: \(await browser.shares)")
+            return
+        }
+        #expect(shares.contains { $0.name.lowercased() == t.server.share.lowercased() }, "\(shares)")
+        let place = SMBPlace(share: t.server.share, path: "scratch/\(local.lastPathComponent)")
+        let listing = await browser.listing(for: place)
+        await listing.load(await browser.pool(for: place.share))
+        #expect(await listing.state == .loaded)
+        let folders = await listing.folders
+        #expect(folders.map(\.name) == ["2026-a", "2026-b"] + (colon ? ["a:b"] : []) + ["empty"])
+        #expect(folders.map { $0.summary?.text } == ["1 photo", "1 folder"] + (colon ? [nil] : []) + ["Empty"])
+        #expect(folders.first { $0.name == "a:b" }?.openable != true)
+        #expect(await listing.here == SMBFolderSummary(photos: 1, folders: folders.count))
+        #expect(await listing.countMs != nil)
+        #expect(await browser.listing(for: place) === listing, "kept for Back")
+        await browser.close()
+    }
+
+    /// A share that isn't there says so.
+    @Test func browsingAMissingShareSaysSo() async {
+        let browser = await SMBBrowser(base: SMBServer(host: t.server.host, port: t.server.port, share: "", user: t.server.user),
+                                       password: t.password)
+        let place = SMBPlace(share: "no-such-share", path: "")
+        let listing = await browser.listing(for: place)
+        await listing.load(await browser.pool(for: place.share))
+        guard case .failed(let message) = await listing.state else {
+            Issue.record("listed a missing share")
+            return
+        }
+        #expect(!message.isEmpty)
+        await browser.close()
     }
 
     /// A route refuses anything outside its run folder, whatever it's given.

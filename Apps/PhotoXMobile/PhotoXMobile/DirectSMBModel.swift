@@ -53,6 +53,9 @@ final class DirectSMBModel {
     }
     private(set) var status: Status = .idle
     private(set) var pool: SMBPool?
+    /// Bumped by every connect and disconnect: a connect that finishes
+    /// after a newer one started is dropped.
+    private var connectGeneration = 0
     /// The read-settings comparison's own pool, while it runs.
     private var sweepPool: SMBPool?
     /// The password `pool` connected with (the field may change after).
@@ -179,6 +182,8 @@ final class DirectSMBModel {
         if let old = pool { Task.detached { old.disconnect() } }
         pool = nil
         status = .connecting
+        connectGeneration += 1
+        let generation = connectGeneration
         let password = password, folder = folder
         Task {
             let outcome = await Task.detached(priority: .userInitiated) { () -> Result<(SMBPool, SMBSessionInfo, Int, Double), SMBError> in
@@ -195,6 +200,10 @@ final class DirectSMBModel {
                     return .failure(Self.smb(error))
                 }
             }.value
+            guard generation == connectGeneration else {
+                if case .success(let (stale, _, _, _)) = outcome { Task.detached { stale.disconnect() } }
+                return
+            }
             switch outcome {
             case .success(let (pool, info, photos, ms)):
                 self.pool = pool
@@ -210,10 +219,75 @@ final class DirectSMBModel {
         stop()
         let old = pool
         pool = nil
+        connectGeneration += 1
         connectedPassword = ""
         status = .idle
         // Off the main thread: it may wait for a call in progress.
         if let old { Task.detached { old.disconnect() } }
+    }
+
+    // MARK: Browse
+
+    /// The server being browsed (the Browse sheet), if any.
+    private(set) var browser: SMBBrowser?
+
+    /// Host, port, user and domain from the form, without a share: enough
+    /// to list the server's shares.
+    var browseServer: SMBServer? {
+        let host = host.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, let port = Int(port), (1 ... 65535).contains(port) else { return nil }
+        return SMBServer(host: host, port: port, share: "", user: user.trimmingCharacters(in: .whitespaces),
+                         domain: domain.trimmingCharacters(in: .whitespaces))
+    }
+
+    var canBrowse: Bool { browseServer != nil && running == nil && browser == nil && status != .connecting }
+
+    func startBrowsing() {
+        guard canBrowse, let base = browseServer else { return }
+        browser = SMBBrowser(base: base, password: password)
+    }
+
+    func endBrowsing() {
+        browser?.close()
+        browser = nil
+    }
+
+    /// A folder picked while browsing becomes the photo folder (its share
+    /// and path), and PhotoX connects to it.
+    func choose(_ place: SMBPlace) {
+        guard running == nil else { return }
+        // The scratch path means a folder on the photo folder's share: on
+        // another share it would name some other folder.
+        let newShare = place.share.lowercased()
+        if newShare != share.trimmingCharacters(in: .whitespaces).lowercased() || newShare != scratchShare { scratch = "" }
+        share = place.share
+        folder = place.path
+        endBrowsing()
+        connect()
+    }
+
+    /// The share the scratch path is on: the connection's when connected
+    /// (the benchmarks write through it), else the form's.
+    private var scratchShare: String {
+        (pool?.server.share ?? share).trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
+    /// The scratch folder is a path in the photo folder's share: only a
+    /// folder on that share, inside it (not its top level), with no photos
+    /// and no folders in it, and not the photo folder or inside it. The
+    /// export's own checks (`exportProblem`) still apply when it runs.
+    func canUseAsScratch(_ place: SMBPlace, holding summary: SMBFolderSummary) -> Bool {
+        guard !place.path.isEmpty, summary.photos == 0, summary.folders == 0,
+              place.share.lowercased() == scratchShare else { return false }
+        let path = place.path.lowercased()
+        guard let photo = Self.cleanPath(folder)?.lowercased() else { return false }
+        return photo.isEmpty || !(path == photo || path.hasPrefix(photo + "/"))
+    }
+
+    func chooseScratch(_ place: SMBPlace, holding summary: SMBFolderSummary) {
+        guard running == nil, canUseAsScratch(place, holding: summary) else { return }
+        scratch = place.path
+        endBrowsing()
     }
 
     /// Forgets an unfinished benchmark's record without removing anything:
@@ -229,6 +303,7 @@ final class DirectSMBModel {
     func becameActive() {
         pool?.invalidate()
         sweepPool?.invalidate()
+        browser?.invalidate()
     }
 
     static func explain(_ error: SMBError) -> String {
@@ -268,6 +343,12 @@ final class DirectSMBModel {
         guard let nativeScratch, let nativeFolder else { return "Pick the scratch folder in Files too." }
         guard let photoPath = Self.cleanPath(folder), let scratchPath = Self.cleanPath(scratch) else {
             return "A folder path has a part PhotoX doesn’t accept (“.”, “..”, “\\” or “:”)."
+        }
+        if let server = pool?.server {
+            guard let form = self.server, server.share.lowercased() == form.share.lowercased(),
+                  server.host.lowercased() == form.host.lowercased(), server.port == form.port else {
+                return "The form names another server or share than the connection: connect again."
+            }
         }
         if photoPath.isEmpty { return "Pick a photo folder inside the share, not its top level." }
         if scratchPath.isEmpty { return "Name a scratch folder inside the share, not its top level." }

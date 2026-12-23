@@ -40,11 +40,14 @@ struct DirectSMBView: View {
                 }
                 field("Domain", "usually empty", $model.domain, id: "smb.domain")
                 field("Photo folder", "path in the share", $model.folder, id: "smb.folder")
+                Button("Browse Server…", systemImage: "folder.badge.gearshape") { model.startBrowsing() }
+                    .disabled(!model.canBrowse)
+                    .accessibilityIdentifier("smb.browse")
                 connectRow
             } header: {
                 Text("Server")
             } footer: {
-                Text("The password stays in memory only until PhotoX quits; the rest is remembered on this device. Messages are encrypted (AES-128-CCM) when the server or the share asks for it, and signed otherwise. A server that allows only AES-GCM refuses PhotoX.")
+                Text("Browse Server lists the server’s shared folders and lets you go folder by folder, then fills in Share and Photo folder (reads only). The password stays in memory only until PhotoX quits; the rest is remembered on this device. Messages are encrypted (AES-128-CCM) when the server or the share asks for it, and signed otherwise. A server that allows only AES-GCM refuses PhotoX.")
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -77,6 +80,9 @@ struct DirectSMBView: View {
             }
         }
         .navigationTitle("Direct SMB")
+        .sheet(item: Binding(get: { model.browser }, set: { if $0 == nil { model.endBrowsing() } })) { browser in
+            SMBBrowserSheet(browser: browser, model: model)
+        }
         .task { await model.checkAllowed() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { model.becameActive() } }
         .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in

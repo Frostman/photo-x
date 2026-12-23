@@ -125,6 +125,11 @@ struct TestSnapshot: Codable, Equatable {
     var smbStatus: String
     /// Photos in the folder it connected to (nil: not connected).
     var smbPhotos: Int?
+    /// Labs → Direct SMB's Share and Photo folder fields, and whether the
+    /// Browse sheet is up.
+    var smbShare: String
+    var smbFolder: String
+    var smbBrowsing: Bool
 
     @MainActor init(_ model: WindowModel) {
         cardTestState = switch model.cardTest.state {
@@ -188,6 +193,9 @@ struct TestSnapshot: Codable, Equatable {
         holidaySnow = model.app.holiday.showsSnow
         holidaySeason = model.app.holiday.inSeason
         appIcon = model.app.holiday.currentIcon
+        smbShare = model.app.directSMB.share
+        smbFolder = model.app.directSMB.folder
+        smbBrowsing = model.app.directSMB.browser != nil
         switch model.app.directSMB.status {
         case .idle: smbStatus = "idle"
         case .connecting: smbStatus = "connecting"
