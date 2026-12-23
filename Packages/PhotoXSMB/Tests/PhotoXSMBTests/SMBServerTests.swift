@@ -267,6 +267,26 @@ struct SMBServerTests {
         #expect(again.serverGuid == id)
     }
 
+    /// A file written in order on its own connection, given a modification
+    /// time, flushed and closed (export's writer); free space is known.
+    @Test func aWriterWritesInOrderAndSetsTheTime() throws {
+        let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let path = "scratch/writer-\(UUID().uuidString.prefix(8)).bin"
+        defer { try? connection.removeFile(path) }
+        let a = Data((0 ..< 300_000).map { UInt8($0 % 251) }), b = Data((0 ..< 70_000).map { UInt8($0 % 13) })
+        let writer = try connection.openNew(path)
+        try writer.write(a)
+        try writer.write(b)
+        let when = Date(timeIntervalSince1970: 1_700_000_000.25)
+        try writer.finish(modified: when)
+        let entry = try connection.stat(path)
+        #expect(entry.size == Int64(a.count + b.count))
+        #expect(abs(entry.modified.timeIntervalSince(when)) < 1, "\(entry.modified)")
+        #expect(try connection.read(path) == a + b)
+        #expect(throws: SMBError.self) { _ = try connection.openNew(path) }
+        // (Free space isn't asked: the test server drops the connection.)
+    }
+
     @Test func aServerWithAnotherIDIsRefused() throws {
         let id = try #require(try SMBConnection(server: t.server, password: t.password, timeout: 5).connect().serverGuid)
         let same = SMBConnection(server: t.server, password: t.password, timeout: 5, expectedServerGuid: id)

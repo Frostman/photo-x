@@ -249,6 +249,9 @@ public final class SMBConnection: @unchecked Sendable {
     private let queue = DispatchQueue(label: "photox.smb.connection")
     /// Only on `queue`.
     private var context: OpaquePointer?
+    /// Bumped with every new context (only on `queue`): a file opened on an
+    /// older one is gone with it.
+    fileprivate var contextNumber = 0
     private var connectedOnce = false
 
     // Read from any thread (never waiting behind a call in progress).
@@ -623,6 +626,80 @@ public final class SMBConnection: @unchecked Sendable {
         }
     }
 
+    /// Starts a new file (fails if the name exists), kept open for writing
+    /// in order: `SMBFileWriter`. Only one at a time per connection, and
+    /// nothing else on the connection meanwhile (export's own connection).
+    public func openNew(_ path: String) throws(SMBError) -> SMBFileWriter {
+        try run("create", path) { context throws(SMBError) in
+            guard let file = smb2_open(context, path, O_WRONLY | O_CREAT | O_EXCL) else { throw capture("create", path, context) }
+            return SMBFileWriter(connection: self, path: path, file: file, number: contextNumber)
+        }
+    }
+
+    /// Writes `data` at `offset` of an open file, in the server's largest
+    /// chunks. On the queue.
+    fileprivate func write(_ writer: SMBFileWriter, _ data: Data, at offset: UInt64) throws(SMBError) {
+        try run("write", writer.path) { context throws(SMBError) in
+            let file = try writer.handle(on: contextNumber)
+            let chunk = Int(max(64 * 1024, smb2_get_max_write_size(context)))
+            var done = 0
+            while done < data.count {
+                let want = UInt32(min(chunk, data.count - done))
+                let put = data.withUnsafeBytes { buffer in
+                    smb2_pwrite(context, file, buffer.baseAddress!.advanced(by: done).assumingMemoryBound(to: UInt8.self),
+                                want, offset + UInt64(done))
+                }
+                if put <= 0 { throw capture("write", writer.path, context, code: put == 0 ? EIO : Self.code(put)) }
+                done += Int(put)
+            }
+        }
+    }
+
+    /// Sets the modification time (best effort: a server that refuses it is
+    /// left as it is), flushes and closes.
+    fileprivate func finish(_ writer: SMBFileWriter, modified: Date?) throws(SMBError) {
+        try run("close", writer.path) { context throws(SMBError) in
+            let file = try writer.handle(on: contextNumber)
+            writer.forget()
+            if let modified {
+                let t = modified.timeIntervalSince1970
+                let seconds = t.rounded(.down)
+                _ = photox_smb2_set_modified(context, file, Int64(seconds), Int32(((t - seconds) * 1_000_000).rounded(.down)))
+            }
+            if smb2_fsync(context, file) != 0 {
+                let failure = capture("flush", writer.path, context)
+                smb2_close(context, file)
+                throw failure
+            }
+            guard smb2_close(context, file) == 0 else { throw capture("close", writer.path, context) }
+        }
+    }
+
+    /// Closes an open file without finishing it (the caller removes it).
+    /// Never connects: a file on a connection that's gone went with it.
+    fileprivate func abandon(_ writer: SMBFileWriter) {
+        queue.sync {
+            guard let context, let file = try? writer.handle(on: contextNumber) else {
+                writer.forget()
+                return
+            }
+            writer.forget()
+            smb2_close(context, file)
+        }
+    }
+
+    /// Free space on the share, in bytes (capped where a server reports
+    /// made-up counts).
+    public func freeBytes(_ path: String = "") throws(SMBError) -> Int64 {
+        try run("statvfs", path) { context throws(SMBError) in
+            var vfs = smb2_statvfs()
+            guard smb2_statvfs(context, path, &vfs) == 0 else { throw capture("statvfs", path, context) }
+            let size = UInt64(vfs.f_frsize != 0 ? vfs.f_frsize : vfs.f_bsize)
+            let (bytes, overflow) = vfs.f_bavail.multipliedReportingOverflow(by: size)
+            return overflow ? .max : Int64(clamping: bytes)
+        }
+    }
+
     /// Renames a file or folder within the share. `replacing`: over an
     /// existing `to` in one step (a sidecar's finished temp file over the
     /// sidecar; libsmb2's smb2_rename_ex, PhotoX's patch); otherwise an
@@ -759,6 +836,7 @@ public final class SMBConnection: @unchecked Sendable {
         }
         connectedOnce = true
         context = made
+        contextNumber += 1
         return made
     }
 
@@ -823,4 +901,50 @@ public final class SMBConnection: @unchecked Sendable {
     static func lastComponent(_ path: String) -> String {
         path.split(separator: "/").last.map(String.init) ?? path
     }
+}
+
+/// A new file open on a connection, written in order (`SMBConnection.openNew`).
+/// If the connection is made again meanwhile, the file is gone with the old
+/// one: every call then fails as a lost connection.
+public final class SMBFileWriter: @unchecked Sendable {
+    public let path: String
+    private let connection: SMBConnection
+    /// Touched only on the connection's queue.
+    private var file: OpaquePointer?
+    private let number: Int
+    private var written: UInt64 = 0
+
+    fileprivate init(connection: SMBConnection, path: String, file: OpaquePointer, number: Int) {
+        self.connection = connection
+        self.path = path
+        self.file = file
+        self.number = number
+    }
+
+    deinit { if file != nil { connection.abandon(self) } }
+
+    /// The open file, if the connection is still the one it was opened on.
+    fileprivate func handle(on current: Int) throws(SMBError) -> OpaquePointer {
+        guard let file, current == number else {
+            throw SMBError(operation: "write", name: path, code: ENOTCONN,
+                           message: "the connection was made again: the file isn't open any more")
+        }
+        return file
+    }
+
+    fileprivate func forget() { file = nil }
+
+    /// Appends `data`.
+    public func write(_ data: Data) throws(SMBError) {
+        try connection.write(self, data, at: written)
+        written += UInt64(data.count)
+    }
+
+    /// Sets the modification time (nil: leaves it), flushes, closes.
+    public func finish(modified: Date?) throws(SMBError) {
+        try connection.finish(self, modified: modified)
+    }
+
+    /// Closes without finishing.
+    public func close() { connection.abandon(self) }
 }
