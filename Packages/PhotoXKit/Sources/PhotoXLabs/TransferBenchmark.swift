@@ -663,7 +663,8 @@ public enum TransferBenchmark {
 
     static func isFile(_ path: String) -> Bool {
         let name = split(path).name
-        return name.hasPrefix("bench-") && name.contains(".")
+        // The sidecar save test's own sidecar temp files too.
+        return (name.hasPrefix("bench-") || (name.hasPrefix(".bench-") && SidecarName.isTemp(name))) && name.contains(".")
     }
 
     static func split(_ path: String) -> (folder: String, name: String) {
