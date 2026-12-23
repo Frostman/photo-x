@@ -32,9 +32,8 @@ public enum Exporter {
             }
             guard !name.hasPrefix(".") else { continue }
             let url = target.appending(path: name, directoryHint: .notDirectory)
-            var isFolder: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), !isFolder.boolValue,
-                  let print = try? fs.fingerprint(of: url) else { continue }
+            // Through the file system: a target on a saved server too.
+            guard !fs.isFolder(url), let print = try? fs.fingerprint(of: url) else { continue }
             listing.files.append(print)
         }
         return listing

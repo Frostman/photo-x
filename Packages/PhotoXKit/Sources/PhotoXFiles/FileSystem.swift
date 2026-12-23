@@ -21,6 +21,18 @@ public protocol FileSystem: Sendable {
     /// the file (empty past it). A huge `length` reads to the end without
     /// allocating more than the file holds.
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data
+
+    /// Whether `url` is a folder (false when it can't be told). Export's
+    /// listing of its target leaves folders out.
+    func isFolder(_ url: URL) -> Bool
+}
+
+extension FileSystem {
+    /// A local file's kind, read from the volume.
+    public func isFolder(_ url: URL) -> Bool {
+        var folder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) && folder.boolValue
+    }
 }
 
 public struct FileSystemError: Error, Equatable, Sendable, CustomStringConvertible {
