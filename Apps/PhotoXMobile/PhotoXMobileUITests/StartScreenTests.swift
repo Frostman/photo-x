@@ -102,7 +102,9 @@ final class StartScreenTests: XCTestCase {
         version.tap()
         let full = app.descendants(matching: .any)["about.version"]
         XCTAssertTrue(full.waitForExistence(timeout: 5))
-        XCTAssertTrue(full.label.hasSuffix(" · " + short), "\(full.label) ends with \(short)")
+        // The footer has the version alone; the sheet has it with its commit.
+        XCTAssertFalse(short.contains("-"), short)
+        XCTAssertTrue(full.label.contains(" · " + short), "\(full.label) has \(short)")
         let copy = app.buttons["about.copy"]
         copy.tap()
         let copied = NSPredicate(format: "label == %@", "Copied")

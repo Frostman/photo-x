@@ -179,10 +179,10 @@ struct StartView: View {
                 Button("Demo", systemImage: "play.circle", action: startDemo)
                     .font(.footnote)
                     .accessibilityIdentifier("start.demo")
-                // Just the git version (v0.547.0-f2a5ebc43); tapping it shows the
-                // build number too, Copy version and Labs.
+                // Just the version (v0.547.0); tapping it shows the build
+                // number and commit too, Copy version and Labs.
                 Button { showingAbout = true } label: {
-                    Text(BuildInfo.gitDescribe)
+                    Text(BuildInfo.shortDescribe)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -191,7 +191,7 @@ struct StartView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Version \(BuildInfo.gitDescribe)")
+                .accessibilityLabel("Version \(BuildInfo.shortDescribe)")
                 .accessibilityHint("Shows the version, Copy version and Labs")
                 .accessibilityIdentifier("start.version")
             }
