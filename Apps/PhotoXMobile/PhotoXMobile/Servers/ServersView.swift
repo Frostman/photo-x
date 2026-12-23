@@ -33,33 +33,58 @@ struct ServersSheet: View {
     /// One browser per server while the sheet is open (made as a page
     /// first needs it; not observed).
     @State private var browsers = BrowserCache()
+    /// Bumped when a server's browser is dropped (new password, new
+    /// details): every page is made afresh, never left on a closed browser.
+    @State private var generation = 0
 
     var body: some View {
+        let generation = generation
         NavigationStack(path: $path) {
             ServersListView(app: app, purpose: purpose, path: $path, close: close)
                 .navigationDestination(for: ServersRoute.self) { route in
-                    page(route)
+                    page(route).id("\(route)-\(generation)")
                 }
         }
+        .presentationSizing(.form)
         .onDisappear { browsers.closeAll() }
+        // Back from the background: the sockets may be gone.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            browsers.invalidateAll()
+        }
+    }
+
+    /// A server's browser goes, and the pages are made again.
+    private func renew(_ id: UUID) {
+        browsers.drop(id)
+        generation += 1
     }
 
     @ViewBuilder private func page(_ route: ServersRoute) -> some View {
         switch route {
         case .add:
             ServerFormView(app: app, editing: nil) { server in
-                // Inside the new server, not back on a filled-in form.
-                path = [.shares(server.id)]
+                // Inside the new server, not back on a filled-in form (only
+                // if the form is still showing).
+                if path.last == .add { path = [.shares(server.id)] }
             }
         case .edit(let id):
-            ServerFormView(app: app, editing: id) { _ in
-                browsers.drop(id)
-                if !path.isEmpty { path.removeLast() }
+            let before = app.serverStore.server(id)
+            ServerFormView(app: app, editing: id) { saved in
+                // New sign-in details or a new password (it connected: a
+                // new last connection): browsed afresh. A new name or speed
+                // keeps what's listed.
+                if before.map({ !$0.sameSignIn(as: saved) || $0.last?.date != saved.last?.date }) ?? true {
+                    renew(id)
+                }
+                if path.last == .edit(id) { path.removeLast() }
             }
         case .signIn(let id):
             ServerSignInView(app: app, id: id) {
-                browsers.drop(id)
-                path = [.shares(id)]
+                renew(id)
+                if path.last == .signIn(id) {
+                    path.removeLast()
+                    if path.isEmpty { path = [.shares(id)] }
+                }
             }
         case .info(let id):
             ServerInfoView(app: app, id: id, path: $path)
@@ -67,10 +92,7 @@ struct ServersSheet: View {
             if let browser = browser(id) {
                 ServerSharesView(app: app, id: id, browser: browser)
             } else {
-                ServerSignInView(app: app, id: id) {
-                    browsers.drop(id)
-                    path = [.shares(id)]
-                }
+                ServerSignInView(app: app, id: id) { renew(id) }
             }
         case .folder(let id, let place):
             if let browser = browser(id) {
@@ -79,10 +101,7 @@ struct ServersSheet: View {
                     choose(url, name)
                 }
             } else {
-                ServerSignInView(app: app, id: id) {
-                    browsers.drop(id)
-                    path = [.shares(id)]
-                }
+                ServerSignInView(app: app, id: id) { renew(id) }
             }
         }
     }
@@ -110,6 +129,10 @@ final class BrowserCache {
     func closeAll() {
         browsers.values.forEach { $0.close() }
         browsers = [:]
+    }
+
+    func invalidateAll() {
+        browsers.values.forEach { $0.invalidate() }
     }
 }
 
@@ -146,7 +169,7 @@ private struct ServersListView: View {
                         .foregroundStyle(.primary)
                         .accessibilityIdentifier("servers.row.\(index)")
                         .swipeActions {
-                            Button("Forget", role: .destructive) { askForget(server) }
+                            Button("Forget") { askForget(server) }.tint(.red)
                             Button("Edit") { path.append(.edit(server.id)) }
                         }
                         .contextMenu {
@@ -165,8 +188,8 @@ private struct ServersListView: View {
             if let problem {
                 Section { Text(problem).foregroundStyle(.red).accessibilityIdentifier("servers.problem") }
             }
-            if let unreadable = app.serverStore.unreadable {
-                Section { Text("The saved servers couldn’t be read (\(unreadable)).").foregroundStyle(.red) }
+            if app.serverStore.unreadable != nil {
+                Section { Text("The saved servers couldn’t be read. New ones are kept until PhotoX quits.").foregroundStyle(.red) }
             }
         }
         .navigationTitle(purpose == .exportTarget ? "Export to a Server" : "Servers")
@@ -181,9 +204,16 @@ private struct ServersListView: View {
         .onAppear(perform: notePasswords)
         .confirmationDialog(forgetTitle, isPresented: forgetShown, titleVisibility: .visible, presenting: forgetting) { server in
             Button(waiting.isEmpty ? "Forget Server" : "Discard Ratings and Forget", role: .destructive) {
+                let confirmed = Set(waiting)
                 Task {
-                    if !(await app.forgetServer(server.id)) {
-                        problem = "\(server.title) wasn’t forgotten: close its shoot first, then try again."
+                    switch await app.forgetServer(server.id, confirmed: confirmed) {
+                    case .forgotten: problem = nil
+                    case .refused(let reason): problem = reason
+                    case .askAgain(let now):
+                        // More ratings wait than the user was told: asked again.
+                        waiting = now
+                        forgetting = server
+                        return
                     }
                     forgetting = nil
                 }
@@ -202,6 +232,11 @@ private struct ServersListView: View {
     }
 
     private func askForget(_ server: SavedServer) {
+        if let reason = app.forgetBlocked(server.id) {
+            problem = reason
+            return
+        }
+        problem = nil
         Task {
             waiting = await app.foldersWaiting(on: server.id)
             forgetting = server
@@ -211,12 +246,15 @@ private struct ServersListView: View {
     /// A saved server opens inside, at the last folder open there (SR17),
     /// or on Sign In when PhotoX has no password for it.
     private func openServer(_ server: SavedServer) {
-        guard app.hasPassword(server.id) else {
+        // No password, or a refused one: never sent again by itself.
+        guard !app.needsSignIn(server.id) else {
             path = [.signIn(server.id)]
             return
         }
         var stack: [ServersRoute] = [.shares(server.id)]
-        if let last = server.lastFolder {
+        // Export starts at the shares: the last folder is usually the shoot
+        // being exported.
+        if purpose == .open, let last = server.lastFolder {
             var place = SMBPlace(share: last.share, path: "")
             stack.append(.folder(server.id, place))
             for part in last.path.split(separator: "/") {
@@ -245,21 +283,26 @@ struct ServerRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "server.rack").foregroundStyle(.tint).frame(width: 28)
+            Image(systemName: "server.rack").foregroundStyle(.tint).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(server.title).font(.body)
                 Text("\(server.address) · \(server.user)").font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 6) {
-                    status
-                    ServerLock(encrypted: server.last?.encrypted)
-                        .accessibilityIdentifier("servers.lock.\(index)")
+                // Side by side where they fit, else one under the other.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { status; lock }
+                    VStack(alignment: .leading, spacing: 2) { status; lock }
                 }
                 .font(.caption)
             }
             Spacer()
             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
         .contentShape(.rect)
+    }
+
+    private var lock: some View {
+        ServerLock(encrypted: server.last?.encrypted).accessibilityIdentifier("servers.lock.\(index)")
     }
 
     @ViewBuilder private var status: some View {
@@ -310,6 +353,11 @@ struct ServerFormView: View {
     @State private var busy = false
     @State private var failure: String?
     @State private var loaded = false
+    /// Port, domain and speed, collapsed (SV11).
+    @State private var advanced = false
+    /// Connect or Save in progress: cancelled when the page goes (Back
+    /// cancels the attempt; nothing is saved then).
+    @State private var work: Task<Void, Never>?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -367,36 +415,52 @@ struct ServerFormView: View {
                      : "Kept until PhotoX quits; then PhotoX asks again, and ratings waiting for this server wait until you sign in.")
             }
             Section {
-                TextField("Port", text: $draft.port)
-                    .keyboardType(.numberPad)
-                    .accessibilityIdentifier("servers.form.port")
-                TextField("Domain (optional)", text: $draft.domain)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Picker("Read and write", selection: $draft.plan) {
-                    ForEach(SavedServer.plans, id: \.self) { Text($0.label).tag($0) }
+                DisclosureGroup(isExpanded: $advanced) {
+                    LabeledContent("Port") {
+                        TextField("445", text: $draft.port)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("servers.form.port")
+                    }
+                    LabeledContent("Domain") {
+                        TextField("Optional", text: $draft.domain)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Picker("Read and write", selection: $draft.plan) {
+                        ForEach(SavedServer.plans, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .accessibilityIdentifier("servers.form.plan")
+                    VStack(alignment: .leading) {
+                        Text("Index photos at a time")
+                        Picker("Index photos at a time", selection: $draft.indexInFlight) {
+                            ForEach(SavedServer.indexChoices, id: \.self) { Text("\($0)").tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                } label: {
+                    Text("Advanced").accessibilityIdentifier("servers.form.advanced")
                 }
-                .accessibilityIdentifier("servers.form.plan")
-                Picker("Index photos at a time", selection: $draft.indexInFlight) {
-                    ForEach(SavedServer.indexChoices, id: \.self) { Text("\($0)").tag($0) }
-                }
-                .pickerStyle(.segmented)
-            } header: {
-                Text("Advanced")
             } footer: {
                 Text("Pieces of each photo read or written at once, each on its own connection. More is faster on most NAS boxes; pick fewer if the server limits connections. PhotoX encrypts the connection when the server asks for it (AES-128-CCM) and signs it otherwise.")
             }
         }
         .disabled(busy)
+        .interactiveDismissDisabled(busy)
         .navigationTitle(editing == nil ? "Add Server" : "Edit Server")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(editing == nil ? "Connect" : "Save") { Task { await submit() } }
-                    .disabled(!canSubmit || busy)
-                    .accessibilityIdentifier("servers.form.connect")
+                Button(editing == nil ? "Connect" : "Save") {
+                    busy = true
+                    work = Task { await submit() }
+                }
+                .disabled(!canSubmit || busy)
+                .accessibilityIdentifier("servers.form.connect")
             }
         }
+        .onDisappear { work?.cancel() }
         .onAppear {
             guard !loaded else { return }
             loaded = true
@@ -410,6 +474,7 @@ struct ServerFormView: View {
         busy = true
         failure = nil
         defer { busy = false }
+        guard !Task.isCancelled else { return }
         if let editing {
             if let problem = await app.editServer(editing, draft) {
                 failure = problem.message
@@ -419,7 +484,7 @@ struct ServerFormView: View {
         } else {
             switch await app.addServer(draft) {
             case .success(let server): done(server)
-            case .failure(let problem): failure = problem.message
+            case .failure(let problem): if !Task.isCancelled { failure = problem.message }
             }
         }
     }
@@ -435,6 +500,8 @@ struct ServerSignInView: View {
     @State private var remember = true
     @State private var busy = false
     @State private var failure: String?
+    @State private var work: Task<Void, Never>?
+    @State private var loaded = false
 
     var body: some View {
         let server = app.serverStore.server(id)
@@ -461,20 +528,30 @@ struct ServerSignInView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 if busy { ProgressView() } else {
-                    Button("Sign In") { Task { await submit() } }
-                        .disabled(password.isEmpty)
-                        .accessibilityIdentifier("servers.signIn.submit")
+                    Button("Sign In") {
+                        busy = true
+                        work = Task { await submit() }
+                    }
+                    .disabled(password.isEmpty)
+                    .accessibilityIdentifier("servers.signIn.submit")
                 }
             }
         }
-        .onAppear { remember = server?.remembersPassword ?? true }
+        .interactiveDismissDisabled(busy)
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            remember = server?.remembersPassword ?? true
+        }
+        .onDisappear { work?.cancel() }
     }
 
     private func submit() async {
         busy = true
         defer { busy = false }
+        guard !Task.isCancelled else { return }
         if let problem = await app.signIn(id, password: password, remember: remember) {
-            failure = problem.message
+            if !Task.isCancelled { failure = problem.message }
         } else {
             done()
         }
@@ -489,6 +566,7 @@ struct ServerInfoView: View {
     @Binding var path: [ServersRoute]
     @State private var forgetting = false
     @State private var waiting: [URL] = []
+    @State private var problem: String?
 
     var body: some View {
         if let server = app.serverStore.server(id) {
@@ -512,7 +590,7 @@ struct ServerInfoView: View {
                         Label("Another server answered at this address: PhotoX won’t use it or save ratings to it.",
                               systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
-                        Button("Try Again") { app.lookAgain(id) }
+                        Button("Try Again") { Task { await app.lookAgain(id) } }
                             .accessibilityIdentifier("servers.info.tryAgain")
                     }
                 } header: {
@@ -525,20 +603,35 @@ struct ServerInfoView: View {
                 Section {
                     Button("Edit Server…") { path.append(.edit(id)) }.accessibilityIdentifier("servers.info.edit")
                     Button("Forget Server…", role: .destructive) {
+                        if let reason = app.forgetBlocked(id) {
+                            problem = reason
+                            return
+                        }
+                        problem = nil
                         Task {
                             waiting = await app.foldersWaiting(on: id)
                             forgetting = true
                         }
                     }
                     .accessibilityIdentifier("servers.info.forget")
+                    if let problem {
+                        Text(problem).foregroundStyle(.red).accessibilityIdentifier("servers.info.problem")
+                    }
                 }
             }
             .navigationTitle(server.title)
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Forget \(server.title)?", isPresented: $forgetting, titleVisibility: .visible) {
                 Button(waiting.isEmpty ? "Forget Server" : "Discard Ratings and Forget", role: .destructive) {
+                    let confirmed = Set(waiting)
                     Task {
-                        if await app.forgetServer(id) { path = [] }
+                        switch await app.forgetServer(id, confirmed: confirmed) {
+                        case .forgotten: path = []
+                        case .refused(let reason): problem = reason
+                        case .askAgain(let now):
+                            waiting = now
+                            forgetting = true
+                        }
                     }
                 }
             } message: {

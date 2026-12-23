@@ -289,3 +289,38 @@ struct SameFolderBothRoutesTests {
         #expect(!same("smb://editor@nas.local/Shoots", "/somewhere/else/2026/12-20 Shoot"))
     }
 }
+
+extension DirectSMBServerTests {
+    /// Forget never throws away a rating the user wasn't asked about: with
+    /// ratings waiting it asks (and asks again if more wait by then); it's
+    /// refused while a shoot from the server is open; then the server, its
+    /// password and its waiting ratings go, and nothing on the server.
+    @Test @MainActor func forgetAsksBeforeDiscardingWaitingRatings() async throws {
+        let s = try serverApp()
+        defer { s.remove() }
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url()))
+        let photo = try #require(shoot.index.photos.first)
+        // A rating that can't be saved (another server's ID pinned) waits.
+        s.app.serverStore.update(s.server.id) { $0.serverID = "00112233445566778899aabbccddeeff" }
+        #expect(await window.score(.setRating(Rating(3)!), photo: photo.id))
+        await s.app.queue.idle()
+        let waiting = await s.app.foldersWaiting(on: s.server.id)
+        #expect(waiting.count == 1)
+        #expect(s.app.forgetBlocked(s.server.id) != nil, "a shoot from it is open")
+        guard case .refused = await s.app.forgetServer(s.server.id, confirmed: Set(waiting)) else {
+            Issue.record("forgot with its shoot open")
+            return
+        }
+        window.close()
+        #expect(s.app.forgetBlocked(s.server.id) == nil)
+        // Confirmed without that folder: asked again, nothing discarded.
+        #expect(await s.app.forgetServer(s.server.id, confirmed: []) == .askAgain(waiting))
+        #expect(await s.app.foldersWaiting(on: s.server.id) == waiting)
+        #expect(await s.app.forgetServer(s.server.id, confirmed: Set(waiting)) == .forgotten)
+        #expect(s.app.serverStore.server(s.server.id) == nil)
+        #expect(await s.app.foldersWaiting(on: s.server.id).isEmpty)
+        #expect(try s.app.servers.passwords.password(for: s.server) == nil)
+        #expect(!FileManager.default.fileExists(atPath: s.shoot.appending(path: photo.photo.sidecarName).path))
+    }
+}

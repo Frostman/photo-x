@@ -76,6 +76,9 @@ final class SMBBrowser: Identifiable {
         case failed(String)
     }
     private(set) var shares: SharesState = .loading
+    /// Why listing the shares failed (a saved server's page offers Sign In
+    /// for a refused password, and its row is told).
+    @ObservationIgnored private(set) var sharesError: SMBError?
     @ObservationIgnored private var loadingShares = false
 
     /// Connections per share: one lists the folder, the rest count its
@@ -105,9 +108,18 @@ final class SMBBrowser: Identifiable {
         !name.isEmpty && !name.contains("/") && DirectSMBModel.cleanPath(name) == name
     }
 
-    func loadShares() async {
-        if case .loaded = shares { return }
-        guard !loadingShares, !closed else { return }
+    /// What a load did: listed just now, failed just now, or nothing (it
+    /// had the listing, or one was already under way).
+    enum LoadOutcome {
+        case listed(SMBSessionInfo)
+        case failed(SMBError)
+        case unchanged
+    }
+
+    @discardableResult
+    func loadShares() async -> LoadOutcome {
+        if case .loaded = shares { return .unchanged }
+        guard !loadingShares, !closed else { return .unchanged }
         loadingShares = true
         defer { loadingShares = false }
         shares = .loading
@@ -124,10 +136,16 @@ final class SMBBrowser: Identifiable {
                 return .failure(error)
             }
         }
-        guard !closed else { return }
+        guard !closed else { return .unchanged }
         switch outcome {
-        case .success(let (list, info, ms)): shares = .loaded(shares: list, info: info, ms: ms)
-        case .failure(let error): shares = .failed(Self.explain(error))
+        case .success(let (list, info, ms)):
+            sharesError = nil
+            shares = .loaded(shares: list, info: info, ms: ms)
+            return .listed(info)
+        case .failure(let error):
+            sharesError = error
+            shares = .failed(Self.explain(error))
+            return .failed(error)
         }
     }
 
@@ -211,6 +229,8 @@ final class SMBFolderListing {
     private(set) var countMs: Double?
     /// The browser closed: nothing more is listed or counted.
     @ObservationIgnored private(set) var stopped = false
+    /// Why the listing failed (nil after one that worked).
+    @ObservationIgnored private(set) var lastError: SMBError?
 
 
     /// Subfolders counted at once (the pool's other connections).
@@ -226,8 +246,13 @@ final class SMBFolderListing {
     /// subfolders not counted yet, again those that failed before (coming
     /// back to a folder retries them). Cancelled with the task (leaving the
     /// folder): counting stops after the listings in flight.
-    func load(_ pool: SMBPool) async {
-        guard !stopped else { return }
+    /// `retryFailed`: false leaves a failed listing as it is (a refused
+    /// password is never tried again by itself).
+    @discardableResult
+    func load(_ pool: SMBPool, retryFailed: Bool = true) async -> SMBBrowser.LoadOutcome {
+        guard !stopped else { return .unchanged }
+        if case .failed = state, !retryFailed { return .unchanged }
+        var outcomeNow = SMBBrowser.LoadOutcome.unchanged
         if state != .loaded {
             state = .loading
             let path = place.path
@@ -243,10 +268,12 @@ final class SMBFolderListing {
                     return .failure(DirectSMBModel.smb(error))
                 }
             }
-            guard !stopped else { return }
+            guard !stopped else { return .unchanged }
             switch outcome {
             case .success(let (list, info, ms)):
                 self.info = info
+                lastError = nil
+                outcomeNow = .listed(info)
                 entries = list.count
                 listMs = ms
                 here = SMBFolderSummary.of(list)
@@ -255,12 +282,14 @@ final class SMBFolderListing {
                     .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 state = .loaded
             case .failure(let error):
+                lastError = error
                 state = .failed(SMBBrowser.explain(error))
-                return
+                return .failed(error)
             }
         }
         for i in folders.indices where folders[i].failed { folders[i].failed = false }
         await countFolders(pool)
+        return outcomeNow
     }
 
     private func countFolders(_ pool: SMBPool) async {

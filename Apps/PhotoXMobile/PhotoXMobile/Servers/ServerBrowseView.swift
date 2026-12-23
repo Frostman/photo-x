@@ -17,8 +17,12 @@ struct ServerSharesView: View {
                 Section { HStack { ProgressView(); Text("Listing shared folders…") } }
             case .failed(let message):
                 Section {
-                    Text(message).foregroundStyle(.red).accessibilityIdentifier("servers.browse.error")
-                    Button("Try Again") { Task { await browser.loadShares() } }
+                    Text(words(browser.sharesError) ?? message).foregroundStyle(.red).accessibilityIdentifier("servers.browse.error")
+                    if browser.sharesError?.code == EAUTH {
+                        NavigationLink("Sign In…", value: ServersRoute.signIn(id)).accessibilityIdentifier("servers.browse.signIn")
+                    } else {
+                        Button("Try Again") { Task { await load() } }
+                    }
                 }
             case .loaded(let shares, let info, _):
                 let visible = shares.filter { !$0.hidden }
@@ -38,9 +42,9 @@ struct ServerSharesView: View {
                         .accessibilityIdentifier("servers.share.\(index)")
                     }
                 } header: {
-                    HStack(spacing: 6) {
-                        Text("Connected · SMB \(info.dialect)")
-                    }
+                    // No lock here: this list comes over a session of its
+                    // own; each share shows its own once open.
+                    Text("Connected · SMB \(info.dialect)")
                 } footer: {
                     let hidden = shares.count - visible.count
                     Text((visible.isEmpty ? "The server listed no shared folders. " : "")
@@ -69,12 +73,22 @@ struct ServerSharesView: View {
                     .accessibilityIdentifier("servers.info")
             }
         }
-        .task {
-            await browser.loadShares()
-            if case .loaded(_, let info, _) = browser.shares {
-                app.serverConnected(id, ConnectionReport(info: info))
-            }
+        // Listed once (Back to this page shows what it has); after a
+        // failure only Try Again lists again.
+        .task { if case .loading = browser.shares { await load() } }
+    }
+
+    private func load() async {
+        // Only what happened just now is reported.
+        if case .failed(let error) = await browser.loadShares() { app.browsingFailed(id, error) }
+    }
+
+    private func words(_ error: SMBError?) -> String? {
+        guard let error, let server = app.serverStore.server(id) else { return nil }
+        if error.operation == "list shares", !error.disconnected {
+            return "\(server.title) doesn’t list its shared folders. Type the share name below."
         }
+        return AppModel.explain(error, server: server)
     }
 }
 
@@ -89,6 +103,8 @@ struct ServerFolderView: View {
     let purpose: ServersPurpose
     let choose: (URL, String) -> Void
     @State private var attempt = 0
+    /// Try Again was tapped (attempt) since the last listing.
+    @State private var listedFor = -1
 
     var body: some View {
         let place = listing.place
@@ -98,8 +114,12 @@ struct ServerFolderView: View {
                 case .loading:
                     HStack { ProgressView(); Text("Listing…") }
                 case .failed(let message):
-                    Text(message).foregroundStyle(.red).accessibilityIdentifier("servers.browse.error")
-                    Button("Try Again") { attempt += 1 }
+                    Text(words(listing.lastError) ?? message).foregroundStyle(.red).accessibilityIdentifier("servers.browse.error")
+                    if listing.lastError?.code == EAUTH {
+                        NavigationLink("Sign In…", value: ServersRoute.signIn(id)).accessibilityIdentifier("servers.browse.signIn")
+                    } else {
+                        Button("Try Again") { attempt += 1 }
+                    }
                 case .loaded:
                     if listing.here.photos > 0 {
                         Label {
@@ -119,12 +139,11 @@ struct ServerFolderView: View {
                     }
                 }
             } header: {
-                HStack(spacing: 6) {
-                    if let info = listing.info {
-                        Image(systemName: info.encrypted ? "lock.fill" : "lock.open")
-                            .accessibilityLabel(info.encrypted ? "Encrypted" : "Not encrypted")
-                    }
+                VStack(alignment: .leading, spacing: 2) {
                     Text("\(app.serverStore.server(id)?.title ?? browser.base.host) › \(place.trail)")
+                    if let info = listing.info {
+                        ServerLock(encrypted: info.encrypted).accessibilityIdentifier("servers.browse.headerLock")
+                    }
                 }
                 .textCase(nil)
             }
@@ -162,9 +181,22 @@ struct ServerFolderView: View {
             }
         }
         .task(id: attempt) {
-            await listing.load(browser.pool(for: place.share))
-            if let info = listing.info { app.serverConnected(id, ConnectionReport(info: info)) }
+            // A failed listing is listed again only by Try Again (a refused
+            // password is never sent again by itself).
+            let retry = attempt != listedFor
+            listedFor = attempt
+            // Only what happened just now is reported.
+            switch await listing.load(browser.pool(for: place.share), retryFailed: retry) {
+            case .listed(let info): app.serverConnected(id, ConnectionReport(info: info))
+            case .failed(let error): app.browsingFailed(id, error)
+            case .unchanged: break
+            }
         }
+    }
+
+    private func words(_ error: SMBError?) -> String? {
+        guard let error, let server = app.serverStore.server(id) else { return nil }
+        return AppModel.explain(error, server: server)
     }
 
     @ViewBuilder private var protection: some View {

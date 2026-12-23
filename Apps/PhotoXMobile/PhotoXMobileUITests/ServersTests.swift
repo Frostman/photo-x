@@ -94,7 +94,7 @@ final class ServersTests: XCTestCase {
         let row = element(app, "servers.row.0")
         XCTAssertTrue(row.waitForExistence(timeout: 5), "the saved server")
         XCTAssertTrue(row.label.contains("Test server"), row.label)
-        XCTAssertFalse(element(app, "servers.lock.0").exists, "no lock before the first connection")
+        XCTAssertFalse(row.label.contains("ncrypted"), "no lock before the first connection: \(row.label)")
         row.tap()
         browseToShoot(app, t)
         let photos = element(app, "servers.browse.photos")
@@ -133,6 +133,10 @@ final class ServersTests: XCTestCase {
         fill(app, "servers.form.address", t.host)
         fill(app, "servers.form.user", t.user)
         fill(app, "servers.form.password", "not-the-password")
+        let advanced = element(app, "servers.form.advanced")
+        for _ in 0 ..< 4 where !(advanced.exists && advanced.isHittable) { app.swipeUp() }
+        XCTAssertTrue(advanced.waitForExistence(timeout: 5), "Advanced, collapsed")
+        advanced.tap()
         let port = element(app, "servers.form.port")
         for _ in 0 ..< 4 where !(port.exists && port.isHittable) { app.swipeUp() }
         fill(app, "servers.form.port", t.port, clear: 5)
@@ -153,13 +157,21 @@ final class ServersTests: XCTestCase {
         XCTAssertEqual(s.servers, 1)
         XCTAssertEqual(s.serverOutcome, "connected")
         XCTAssertEqual(s.serverEncrypted, false)
+        // Back to the list: the row shows its lock, in words.
+        let done = element(app, "servers.done")
+        for _ in 0 ..< 5 where !done.exists { app.navigationBars.firstMatch.buttons.firstMatch.tap() }
+        let row = element(app, "servers.row.0")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the saved server")
+        XCTAssertTrue(row.label.contains("Not encrypted"), "the row's lock: \(row.label)")
     }
 
     @MainActor
     private func fill(_ app: XCUIApplication, _ id: String, _ text: String, clear: Int = 0) {
         let field = element(app, id)
         XCTAssertTrue(field.waitForExistence(timeout: 5), "\(id) missing")
-        field.tap()
+        // At the right end, so the cursor goes after what's there and
+        // deleting clears it (Port is right-aligned).
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
         if clear > 0 { field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: clear)) }
         field.typeText(text)
     }
