@@ -42,6 +42,11 @@ struct SMBServerTests {
         #expect(try connection.read("shoot/\(name)") == bytes)
         #expect(try connection.read("shoot/\(name)", offset: 1000, length: 4096) == bytes[1000 ..< 5096])
         #expect(try connection.read("shoot/\(name)", offset: Int64(bytes.count) - 10, length: 100).count == 10)
+        // Up to 1 MB without asking the size first; more, and a sidecar's
+        // "up to 16 MB", with it.
+        #expect(try connection.read("shoot/\(name)", length: 1 << 20) == bytes.prefix(1 << 20))
+        #expect(try connection.read("shoot/\(name)", offset: 1000, length: 300_000) == bytes[1000 ..< 301_000])
+        #expect(try connection.read("shoot/\(name)", length: 16 << 20) == bytes)
         do {
             _ = try connection.read("shoot/no-such-file")
             Issue.record("read a missing file")

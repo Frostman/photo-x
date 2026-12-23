@@ -295,13 +295,42 @@ public final class SMBConnection: @unchecked Sendable {
 
     /// Up to `length` bytes from `offset`; shorter only at the end of the
     /// file (the default reads it all: the whole file is in memory).
-    /// Opens, reads in the server's largest chunks, closes.
+    /// Opens, reads in the server's largest chunks, closes. A short read of
+    /// a given length (up to 1 MB: a photo's header) doesn't ask the file's
+    /// size first, a round trip saved. It stops at `length`, at a read that
+    /// returns nothing (libsmb2's end of file), or at a short read that
+    /// isn't whole 64 KB blocks: libsmb2 itself shortens requests in whole
+    /// blocks when the server has granted few credits, so that isn't the
+    /// end. Anything longer (a sidecar, a whole file) looks the size up and
+    /// reads exactly that.
     public func read(_ path: String, offset: Int64 = 0, length: Int = .max) throws(SMBError) -> Data {
         try run("read", path) { context throws(SMBError) in
             guard offset >= 0, length >= 0 else { throw SMBError(operation: "read", name: Self.lastComponent(path), code: EINVAL) }
             guard let file = smb2_open(context, path, O_RDONLY) else { throw capture("read", path, context) }
             var failure: SMBError?
             var data = Data()
+            if length <= Self.unsizedReadLimit {
+                let chunk = Int(max(64 * 1024, smb2_get_max_read_size(context)))
+                // Grown as it fills: a sidecar read asks for up to 16 MB.
+                data = Data(count: min(length, 256 * 1024))
+                var done = 0
+                while done < length {
+                    if done == data.count { data.count = min(length, data.count * 2) }
+                    let want = UInt32(min(chunk, data.count - done))
+                    let got = data.withUnsafeMutableBytes { buffer in
+                        smb2_pread(context, file, buffer.baseAddress!.advanced(by: done).assumingMemoryBound(to: UInt8.self),
+                                   want, UInt64(offset) + UInt64(done))
+                    }
+                    if got < 0 { failure = capture("read", path, context, code: Self.code(got)); break }
+                    if got == 0 { break }
+                    done += Int(got)
+                    if UInt32(got) < want, got % 65536 != 0 { break }
+                }
+                if failure == nil, done < data.count { data.removeSubrange(done...) }
+                smb2_close(context, file)
+                if let failure { throw failure }
+                return data
+            }
             readLoop: do {
                 var st = smb2_stat_64()
                 guard smb2_fstat(context, file, &st) == 0 else { failure = capture("read", path, context); break readLoop }
@@ -375,6 +404,9 @@ public final class SMBConnection: @unchecked Sendable {
         }
     }
 
+    /// The longest read that doesn't look the file's size up first.
+    static let unsizedReadLimit = 1 << 20
+
     /// A parallel read's piece came back short.
     static let shrank = "the file got shorter while it was read"
     /// A parallel read's size from the caller isn't the file's.
@@ -385,7 +417,8 @@ public final class SMBConnection: @unchecked Sendable {
     /// Makes a new file (fails if the name exists) `size` bytes long, all
     /// zeros, so writes anywhere in it land inside it (some servers drop a
     /// write past the end), and keeps it open while `meanwhile` runs (other
-    /// connections writing it); then closes it. `meanwhile`'s error, if any.
+    /// connections writing it); then flushes and closes it. `meanwhile`'s
+    /// error, if any.
     func create(_ path: String, size: Int, meanwhile: () -> SMBError?) throws(SMBError) {
         try run("create", path) { context throws(SMBError) in
             guard let file = smb2_open(context, path, O_WRONLY | O_CREAT | O_EXCL) else { throw capture("create", path, context) }
@@ -394,7 +427,10 @@ public final class SMBConnection: @unchecked Sendable {
                 smb2_close(context, file)
                 throw failure
             }
-            let failure = meanwhile()
+            var failure = meanwhile()
+            // One flush for the whole file, once every piece is in (the
+            // writers don't flush their own handles).
+            if failure == nil, smb2_fsync(context, file) != 0 { failure = capture("flush", path, context) }
             let closed = smb2_close(context, file) == 0
             if let failure { throw failure }
             guard closed else { throw capture("close", path, context) }
@@ -403,8 +439,9 @@ public final class SMBConnection: @unchecked Sendable {
 
     /// Writes the pieces `next` hands out (byte ranges of `buffer`, its byte
     /// 0 the file's byte 0) into the existing file `path` on one handle,
-    /// then flushes and closes: one worker of `SMBPool.create(_:data:plan:)`,
-    /// while the creating connection holds the file open.
+    /// then closes it: one worker of `SMBPool.create(_:data:plan:)`, while
+    /// the creating connection holds the file open (and flushes it once
+    /// they're all done).
     func writePieces(_ path: String, from buffer: SMBPieceBuffer, pieces: SMBPieces) throws(SMBError) {
         try run("write", path) { context throws(SMBError) in
             guard let first = pieces.next() else { return }
@@ -427,7 +464,6 @@ public final class SMBConnection: @unchecked Sendable {
                 pieces.finished()
                 piece = pieces.next()
             }
-            if failure == nil, smb2_fsync(context, file) != 0 { failure = capture("flush", path, context) }
             if let failure {
                 smb2_close(context, file)
                 throw failure

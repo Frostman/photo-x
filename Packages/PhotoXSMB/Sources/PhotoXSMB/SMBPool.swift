@@ -139,7 +139,8 @@ public final class SMBPool: @unchecked Sendable {
 
     /// Writes a new file (fails if the name exists), as `plan` says: made
     /// at its full size on one connection, then its pieces written on up to
-    /// `plan.pieces` at once, each flushed and closed. One piece or less: a
+    /// `plan.pieces` at once; the creating connection flushes it once at the
+    /// end. One piece or less: a
     /// plain `SMBConnection.create`. On failure the file may be left part
     /// written: the caller removes it. Labs' transfer benchmark only.
     public func create(_ path: String, data: Data, plan: SMBReadPlan) throws(SMBError) {
