@@ -101,7 +101,6 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
 /// works only on the benchmark's own paths (`TransferBenchmark.isOwnPath`)
 /// under `scratch`, a folder inside the share.
 final class SMBTransferRoute: TransferRoute, @unchecked Sendable {
-    let label = "Direct SMB"
     let key = "direct"
     let pool: SMBPool
     let photos: any FileSystem
@@ -111,10 +110,17 @@ final class SMBTransferRoute: TransferRoute, @unchecked Sendable {
     let scratch: String?
 
     let plan: SMBReadPlan
+    /// Whether a file written in pieces is sized first (see
+    /// `SMBPool.create`).
+    let sizedFirst: Bool
+    let label: String
 
-    init(pool: SMBPool, photoPath: String, scratch: String?, plan: SMBReadPlan = .oneAtATime) {
+    init(pool: SMBPool, photoPath: String, scratch: String?, plan: SMBReadPlan = .oneAtATime, sizedFirst: Bool = true,
+         label: String = "Direct SMB") {
         self.pool = pool
         self.plan = plan
+        self.sizedFirst = sizedFirst
+        self.label = label
         photos = SMBFileSystem(pool: pool, plan: plan)
         photoFolder = SMBFileSystem.url(photoPath)
         self.scratch = scratch.flatMap(DirectSMBModel.cleanPath).flatMap { $0.isEmpty ? nil : $0 }
@@ -154,7 +160,7 @@ final class SMBTransferRoute: TransferRoute, @unchecked Sendable {
         var t = clock()
         do {
             let target = try self.full(temp)
-            do throws(SMBError) { try pool.create(target, data: data, plan: plan) } catch {
+            do throws(SMBError) { try pool.create(target, data: data, plan: plan, sizedFirst: sizedFirst) } catch {
                 throw FileSystemError(.write, name: (temp as NSString).lastPathComponent, code: error.code)
             }
         } catch {

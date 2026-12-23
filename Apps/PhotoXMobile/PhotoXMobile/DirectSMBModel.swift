@@ -10,9 +10,10 @@ import UIKit
 /// PhotoX's own SMB client and compares it with the Files app's on the same
 /// folder. The password lives only in memory while the app runs; the other
 /// fields are remembered on this device. Reads only, except the transfer
-/// benchmark's export (Dangerous builds), which writes only inside a
-/// scratch folder the user names, never a card and never the photo folder
-/// (CLAUDE.md, the Labs transfer benchmark exception).
+/// benchmark's export and the write comparison (Dangerous builds), which
+/// write only inside their own folder in a scratch folder the user names,
+/// never a card and never the photo folder (CLAUDE.md, the Labs transfer
+/// benchmark exception).
 @MainActor @Observable
 final class DirectSMBModel {
     // The form (remembered, except the password).
@@ -62,6 +63,9 @@ final class DirectSMBModel {
     private(set) var results: [TransferResult] = []
     private(set) var lastFullRun: BenchmarkResult?
     private(set) var lastReadSweep: ReadSweep?
+    private(set) var lastWriteSweep: WriteSweep.Result?
+    /// Why the write comparison didn't run (shown under its button).
+    private(set) var writeProblem: String?
     /// How whole files are read over direct SMB (the benchmarks and the
     /// whole-app run use it); remembered on this device.
     var readPlan: SMBReadPlan = DirectSMBModel.defaultReadPlan {
@@ -448,6 +452,105 @@ final class DirectSMBModel {
             Task.detached { pool.disconnect() }
             running = nil
             phase = ""
+        }
+    }
+
+    // MARK: Write settings
+
+    /// The direct ways the write comparison tries: one request at a time,
+    /// then pieces at once, each sized first and grown.
+    nonisolated static let writePlans: [SMBReadPlan] = [
+        SMBReadPlan(pieces: 4, pieceSize: 2 << 20),
+        SMBReadPlan(pieces: 8, pieceSize: 1 << 20),
+        SMBReadPlan(pieces: 16, pieceSize: 512 << 10),
+        SMBReadPlan(pieces: 16, pieceSize: 1 << 20),
+        SMBReadPlan(pieces: 16, pieceSize: 256 << 10),
+    ]
+
+    /// Writes synthetic files of your photos' sizes through Files and with
+    /// each direct setting, side by side, into the scratch folder (both
+    /// ways), as the export benchmark does: Dangerous, same checks.
+    func runWriteSweep() {
+        guard running == nil, let server = pool?.server, exportProblem == nil, let nativeScratch, let nativeFolder,
+              let scratchPath = Self.cleanPath(scratch), !scratchPath.isEmpty else { return }
+        running = "writes"
+        phase = "Starting…"
+        writeProblem = nil
+        let photoPath = Self.cleanPath(folder) ?? folder
+        // A pool of its own: the connection that holds a new file open is
+        // one of the pool's, so 16 writers need 17.
+        let pool = SMBPool(server: server, password: connectedPassword,
+                           size: (Self.writePlans.map(\.pieces).max() ?? Self.poolSize) + 1)
+        sweepPool = pool
+        let files = LocalTransferRoute(photoFolder: nativeFolder, scratch: nativeScratch)
+        var ways = [WriteSweep.Way(label: "Files", route: files),
+                    WriteSweep.Way(label: "Direct 1 × largest",
+                                   route: SMBTransferRoute(pool: pool, photoPath: photoPath, scratch: scratchPath, plan: .oneAtATime))]
+        for plan in Self.writePlans {
+            for sized in [true, false] {
+                let label = "Direct \(plan.label), " + (sized ? "sized first" : "grown")
+                ways.append(WriteSweep.Way(label: label, route: SMBTransferRoute(pool: pool, photoPath: photoPath, scratch: scratchPath,
+                                                                                plan: plan, sizedFirst: sized, label: label)))
+            }
+        }
+        let check = isNetworkShare
+        let store = store
+        let scratchNames = places
+        let stop = Stop()
+        let allWays = ways
+        task = Task {
+            let access = [nativeFolder, nativeScratch].map { ($0, $0.startAccessingSecurityScopedResource()) }
+            let outcome = await withTaskCancellationHandler {
+                await BlockingIO.run { () -> Result<WriteSweep.Result, WriteRefusal> in
+                    // The same refusals as the export.
+                    guard check(nativeScratch) else { return .failure(.init("the scratch folder in Files isn’t on a network share")) }
+                    guard let local = try? LocalFileSystem().names(in: nativeScratch),
+                          let remote = try? pool.use({ try $0.list(scratchPath) }).map(\.name) else {
+                        return .failure(.init("couldn’t list the scratch folder both ways"))
+                    }
+                    if (local + remote).contains(where: Self.isPhoto) {
+                        return .failure(.init("the scratch folder has photos in it: pick an empty one"))
+                    }
+                    // Your photos' sizes: a typical HIF/JPG and RAW of the folder.
+                    let listed = (try? pool.use { try $0.list(photoPath) }) ?? []
+                    func middle(_ role: PhotoFile.Role, _ fallback: Int) -> Int {
+                        let sizes = listed.filter { !$0.isDirectory && Self.isPhoto($0.name) && PhotoFile.Role(fileName: $0.name) == role }
+                            .map { min(Int($0.size), 200_000_000) }.sorted()
+                        return sizes.isEmpty ? fallback : sizes[sizes.count / 2]
+                    }
+                    pool.connectAll()
+                    return .success(WriteSweep.run(allWays, fileSizes: [middle(.compressed, 10_000_000), middle(.raw, 35_000_000)],
+                                                   rounds: 3, store: store, scratchNames: scratchNames, cancelled: { stop.requested },
+                                                   progress: { phase in Task { @MainActor in self.showWrites(phase) } }))
+                }
+            } onCancel: { stop.request() }
+            for (url, started) in access where started { url.stopAccessingSecurityScopedResource() }
+            switch outcome {
+            case .success(let result):
+                lastWriteSweep = result
+                writeProblem = result.refused
+            case .failure(let refusal):
+                writeProblem = refusal.reason
+            }
+            sweepPool = nil
+            Task.detached { pool.disconnect() }
+            leftover = store.load()
+            running = nil
+            phase = ""
+        }
+    }
+
+    struct WriteRefusal: Error, Sendable {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+    }
+
+    private func showWrites(_ phase: WriteSweep.Phase) {
+        guard running == "writes" else { return }
+        self.phase = switch phase {
+        case .preparing: "Making its folders…"
+        case .round(let round, let of, let file, let files, let way): "Round \(round) of \(of) · file \(file) of \(files) · \(way)"
+        case .cleaning: "Cleaning up…"
         }
     }
 

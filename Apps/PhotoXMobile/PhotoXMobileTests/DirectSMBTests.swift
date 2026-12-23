@@ -212,6 +212,46 @@ struct DirectSMBServerTests {
         #expect(other.error?.contains("isn’t the same folder") == true && other.rows.isEmpty)
     }
 
+    /// The write comparison through direct SMB: written in pieces (sized
+    /// first) and one at a time, read back the same, nothing left. (This
+    /// test server drops writes past a file's end, so "grown" is left to
+    /// real servers.)
+    @Test func theWriteComparisonWritesReadsBackAndCleansUp() throws {
+        let pool = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        defer { pool.disconnect() }
+        pool.connectAll()
+        let ways = [
+            WriteSweep.Way(label: "one", route: SMBTransferRoute(pool: pool, photoPath: "shoot", scratch: "scratch")),
+            WriteSweep.Way(label: "pieces", route: SMBTransferRoute(pool: pool, photoPath: "shoot", scratch: "scratch",
+                                                                     plan: SMBReadPlan(pieces: 4, pieceSize: 64 * 1024))),
+        ]
+        let store = TransferRecordStore(url: nil)
+        let result = WriteSweep.run(ways, fileSizes: [300_000, 700_000], rounds: 2, store: store, cancelled: { false })
+        for row in result.rows {
+            #expect(row.sameBytes && row.errors.isEmpty && row.writeMBps.count == 2, "\(row.label): \(row.errors)")
+        }
+        #expect(result.leftBehind.isEmpty && store.load() == nil)
+        #expect(try pool.use { try $0.list("scratch") }.isEmpty)
+    }
+
+    /// "Grown": this test server drops writes past a file's end, so the
+    /// bytes don't come back the same; it says so, shows no speed, and
+    /// still leaves nothing behind.
+    @Test func aWayThatLosesBytesSaysSoAndCleansUp() throws {
+        let pool = SMBPool(server: t.server, password: t.password, size: 8, timeout: 5)
+        defer { pool.disconnect() }
+        pool.connectAll()
+        let grown = SMBTransferRoute(pool: pool, photoPath: "shoot", scratch: "scratch",
+                                     plan: SMBReadPlan(pieces: 4, pieceSize: 64 * 1024), sizedFirst: false)
+        let store = TransferRecordStore(url: nil)
+        let result = WriteSweep.run([WriteSweep.Way(label: "grown", route: grown)], fileSizes: [500_000], rounds: 1,
+                                    store: store, cancelled: { false })
+        #expect(!result.rows[0].sameBytes)
+        #expect(WriteSweep.text(result, header: []).contains("grown                         –"))
+        #expect(result.leftBehind.isEmpty && store.load() == nil)
+        #expect(try pool.use { try $0.list("scratch") }.isEmpty)
+    }
+
     /// The whole transfer benchmark, local route against direct SMB, with
     /// export: no errors, everything read back the same, nothing left.
     @Test func theTransferBenchmarkRunsBothWaysAndCleansUp() async throws {

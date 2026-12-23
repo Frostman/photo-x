@@ -148,7 +148,7 @@ struct DirectSMBView: View {
 
     private var benchmarkSection: some View {
         Section {
-            if model.running == "transfer" || model.running == "full" || model.running == "reads" {
+            if ["transfer", "full", "reads", "writes"].contains(model.running) {
                 HStack {
                     ProgressView()
                     Text(model.phase).monospacedDigit().accessibilityIdentifier("smb.progress")
@@ -163,6 +163,12 @@ struct DirectSMBView: View {
                 if dangerous {
                     Button("Compare reads and export", systemImage: "square.and.arrow.up.on.square") { model.runTransfer(export: true) }
                         .disabled(!model.connected || model.nativeFolder == nil || model.running != nil || exportProblem != nil)
+                    Button("Compare write settings", systemImage: "square.and.pencil") { model.runWriteSweep() }
+                        .disabled(!model.connected || model.running != nil || exportProblem != nil)
+                        .accessibilityIdentifier("smb.compareWriteSettings")
+                    if let problem = model.writeProblem {
+                        Text("Write settings not run: \(problem).").font(.caption).foregroundStyle(.orange)
+                    }
                     if let exportProblem, model.connected {
                         Text(exportProblem).font(.caption).foregroundStyle(.secondary)
                     }
@@ -182,6 +188,11 @@ struct DirectSMBView: View {
             }
             .disabled(model.running != nil)
             .accessibilityIdentifier("smb.readPlan")
+            if let writes = model.lastWriteSweep {
+                NavigationLink("Last write settings comparison") {
+                    WriteSweepView(result: writes, header: model.sweepHeader)
+                }
+            }
             if let sweep = model.lastReadSweep {
                 NavigationLink("Last read settings comparison") {
                     ReadSweepView(sweep: sweep, header: model.sweepHeader, current: model.readPlan)
@@ -204,7 +215,8 @@ struct DirectSMBView: View {
                 Whole-app: Labs' own benchmark (indexing, viewer, RAW) through direct SMB; run Labs → Run benchmark on \
                 the same folder through Files to compare. Read settings: each photo read whole through Files and with every \
                 direct setting (one request at a time, or in pieces on several connections at once), back to back, \
-                before the next photo, so the Wi-Fi affects them alike. Whole files: how Compare reads, the export and \
+                before the next photo, so the Wi-Fi affects them alike. Write settings (TestFlight): synthetic files of your photos' sizes written through Files and with \
+                each direct setting, side by side, into the scratch folder both ways, read back and removed. Whole files: how Compare reads, the export and \
                 the whole-app run read and write whole files (not the reliability test); the whole-app run indexes \
                 \(DirectSMBModel.directIndexInFlight) photos at a time.
                 """)
@@ -289,6 +301,26 @@ struct DirectSMBView: View {
         let bounds = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds }.first
             ?? CGRect(x: 0, y: 0, width: 1000, height: 1000)
         return Int(max(bounds.width, bounds.height) * displayScale)
+    }
+}
+
+/// A write-settings comparison, as text to read and share.
+struct WriteSweepView: View {
+    let result: WriteSweep.Result
+    let header: [(String, String)]
+
+    var body: some View {
+        let text = WriteSweep.text(result, header: header)
+        ScrollView([.vertical, .horizontal]) {
+            Text(text)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .padding()
+        }
+        .navigationTitle("Write settings")
+        .toolbar {
+            ShareLink(item: text)
+        }
     }
 }
 
