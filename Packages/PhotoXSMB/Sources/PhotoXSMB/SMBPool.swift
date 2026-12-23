@@ -75,9 +75,13 @@ public final class SMBPool: @unchecked Sendable {
     private var free: [Int]
     private let available: DispatchSemaphore
 
-    public init(server: SMBServer, password: String, size: Int = 4, timeout: Int = 15) {
+    /// `expectedServerGuid`: every connection refuses a server with another
+    /// ID (`SMBConnection.expectedServerGuid`).
+    public init(server: SMBServer, password: String, size: Int = 4, timeout: Int = 15, expectedServerGuid: String? = nil) {
         let size = max(1, size)
-        connections = (0 ..< size).map { _ in SMBConnection(server: server, password: password, timeout: timeout) }
+        connections = (0 ..< size).map { _ in
+            SMBConnection(server: server, password: password, timeout: timeout, expectedServerGuid: expectedServerGuid)
+        }
         free = Array(0 ..< size)
         available = DispatchSemaphore(value: size)
     }

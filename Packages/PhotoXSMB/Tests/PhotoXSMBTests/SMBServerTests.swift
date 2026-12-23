@@ -258,4 +258,30 @@ struct SMBServerTests {
         #expect(connection.counts.connects == 2)
         #expect(connection.counts.reconnects == 1)
     }
+
+    @Test func theServerIDIsTheSameOnEveryConnection() throws {
+        let first = try SMBConnection(server: t.server, password: t.password, timeout: 5).connect()
+        let again = try SMBConnection(server: t.server, password: t.password, timeout: 5).connect()
+        let id = try #require(first.serverGuid)
+        #expect(id.count == 32 && id.allSatisfy(\.isHexDigit))
+        #expect(again.serverGuid == id)
+    }
+
+    @Test func aServerWithAnotherIDIsRefused() throws {
+        let id = try #require(try SMBConnection(server: t.server, password: t.password, timeout: 5).connect().serverGuid)
+        let same = SMBConnection(server: t.server, password: t.password, timeout: 5, expectedServerGuid: id)
+        #expect(try same.list("shoot").isEmpty == false)
+        let another = String(id.reversed())
+        let other = SMBConnection(server: t.server, password: t.password, timeout: 5, expectedServerGuid: another)
+        do {
+            _ = try other.list("shoot")
+            Issue.record("listed a server with another ID")
+        } catch {
+            #expect(error.isNotTheSameServer && !error.disconnected, "\(error)")
+        }
+        #expect(other.counts.connects == 0)
+        // A pool's every connection checks.
+        let pool = SMBPool(server: t.server, password: t.password, size: 2, expectedServerGuid: another)
+        #expect(throws: SMBError.self) { try pool.read("shoot/DSC00001.HIF", plan: .oneAtATime) }
+    }
 }

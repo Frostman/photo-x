@@ -63,6 +63,15 @@ struct SMBConnectionTests {
         #expect(share.protection == "encrypted (AES-128-CCM)")
     }
 
+    @Test func theServerIDIsHexAndZerosAreNone() throws {
+        #expect(SMBSessionInfo.guidText(Array(0 ..< 16)) == "000102030405060708090a0b0c0d0e0f")
+        #expect(SMBSessionInfo.guidText([UInt8](repeating: 0, count: 16)) == nil)
+        #expect(SMBSessionInfo.guidText([1, 2, 3]) == nil)
+        // Saved info from before the ID decodes without one.
+        let old = #"{"dialect":"3.1.1","maxRead":1,"maxWrite":1,"encrypted":true,"authentication":"NTLM"}"#
+        #expect(try JSONDecoder().decode(SMBSessionInfo.self, from: Data(old.utf8)).serverGuid == nil)
+    }
+
     @Test func statusesMapToErrnos() {
         #expect(SMBConnection.errno(for: SMBStatus.objectNameNotFound) == ENOENT)
         #expect(SMBConnection.errno(for: SMBStatus.noSuchFile) == ENOENT)

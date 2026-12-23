@@ -46,9 +46,16 @@ public struct SMBSessionInfo: Sendable, Equatable, Codable {
     public var signing: String?
     /// "NTLM" (this build of libsmb2 has no Kerberos).
     public var authentication: String
+    /// The server's ID from negotiate (ServerGuid), its raw 16 bytes as 32
+    /// lowercase hex digits (wire order, not Windows' GUID text). Nil when
+    /// the server sends zeros. Whether it survives a restart or a rename
+    /// depends on the server: some build it from their own name (then it's
+    /// not unique either). Identifies the server, so it's never shown
+    /// outside Labs, logged or written to a report.
+    public var serverGuid: String?
 
     public init(dialect: String, maxRead: Int, maxWrite: Int, encrypted: Bool = false, cipher: String? = nil,
-                signing: String? = nil, authentication: String = "NTLM") {
+                signing: String? = nil, authentication: String = "NTLM", serverGuid: String? = nil) {
         self.dialect = dialect
         self.maxRead = maxRead
         self.maxWrite = maxWrite
@@ -56,6 +63,7 @@ public struct SMBSessionInfo: Sendable, Equatable, Codable {
         self.cipher = cipher
         self.signing = signing
         self.authentication = authentication
+        self.serverGuid = serverGuid
     }
 
     /// How the session is protected, for a status line: "encrypted
@@ -67,12 +75,18 @@ public struct SMBSessionInfo: Sendable, Equatable, Codable {
     }
 
     /// Reads the security state of a connected context.
-    init(dialect value: UInt16, maxRead: Int, maxWrite: Int, security: photox_smb2_security) {
+    init(dialect value: UInt16, maxRead: Int, maxWrite: Int, security: photox_smb2_security, guid: [UInt8] = []) {
         self.init(dialect: Self.dialectName(value), maxRead: maxRead, maxWrite: maxWrite,
                   encrypted: security.encrypted != 0,
                   cipher: security.encrypted != 0 ? Self.cipherName(security.cipher, dialect: value) : nil,
                   signing: security.encrypted == 0 && security.signing != 0 ? Self.signingName(dialect: value) : nil,
-                  authentication: Self.authenticationName(security.auth))
+                  authentication: Self.authenticationName(security.auth), serverGuid: Self.guidText(guid))
+    }
+
+    /// 16 bytes as 32 lowercase hex digits; nil for anything else or all zeros.
+    static func guidText(_ bytes: [UInt8]) -> String? {
+        guard bytes.count == 16, bytes.contains(where: { $0 != 0 }) else { return nil }
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     /// SMB 3.0 and 3.0.2 have one cipher, AES-128-CCM, and don't name it;
@@ -173,6 +187,9 @@ public struct SMBError: Error, Sendable, Equatable, CustomStringConvertible {
     }
 
     public var timedOut: Bool { code == ETIMEDOUT || status == SMBStatus.ioTimeout }
+    /// The connection was refused because another server answers at the
+    /// address (`SMBConnection.expectedServerGuid`).
+    public var isNotTheSameServer: Bool { operation == "connect" && code == ENODEV && message == SMBConnection.notTheSameServer }
 }
 
 /// The NTSTATUS values PhotoX tells apart.
@@ -224,6 +241,10 @@ public final class SMBConnection: @unchecked Sendable {
     /// Seconds before a request that gets no reply fails (whole seconds,
     /// at least 1).
     public let timeout: Int
+    /// The server ID (`SMBSessionInfo.serverGuid`) this connection must
+    /// find; nil: any. A connection, or a reconnect, to a server with
+    /// another ID is refused (`notTheSameServer`) before any request.
+    public let expectedServerGuid: String?
 
     private let queue = DispatchQueue(label: "photox.smb.connection")
     /// Only on `queue`.
@@ -244,12 +265,16 @@ public final class SMBConnection: @unchecked Sendable {
         public var timeouts = 0
     }
 
-    public init(server: SMBServer, password: String, timeout: Int = 15) {
+    public init(server: SMBServer, password: String, timeout: Int = 15, expectedServerGuid: String? = nil) {
         self.server = server
         self.password = password
         self.timeout = max(1, timeout)
+        self.expectedServerGuid = expectedServerGuid
         _ = Self.ignoreSIGPIPE
     }
+
+    /// The message of a refused connection to another server.
+    public static let notTheSameServer = "another server answers at this address (its ID differs)"
 
     deinit {
         if let context { smb2_destroy_context(context) }
@@ -716,8 +741,17 @@ public final class SMBConnection: @unchecked Sendable {
         }
         var security = photox_smb2_security()
         photox_smb2_get_security(made, &security)
+        // Filled in by negotiate (16 bytes in the context, never freed).
+        let guid = smb2_get_server_guid(made).map { p in (0 ..< 16).map { UInt8(bitPattern: p[$0]) } } ?? []
         let info = SMBSessionInfo(dialect: smb2_get_dialect(made), maxRead: Int(smb2_get_max_read_size(made)),
-                                  maxWrite: Int(smb2_get_max_write_size(made)), security: security)
+                                  maxWrite: Int(smb2_get_max_write_size(made)), security: security, guid: guid)
+        if let expectedServerGuid, info.serverGuid != expectedServerGuid {
+            // Not the server it should be: nothing is sent to it. Not a lost
+            // connection (retrying finds the same server), and not counted.
+            smb2_disconnect_share(made)
+            smb2_destroy_context(made)
+            throw SMBError(operation: "connect", name: server.share, code: ENODEV, message: Self.notTheSameServer)
+        }
         lock.withLock {
             _info = info
             _counts.connects += 1
