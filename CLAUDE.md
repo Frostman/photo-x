@@ -40,7 +40,8 @@ If a design needs to break one of these, raise it with the user before building 
    - The app may create or update exactly one kind of file on a card: `<stem>.xmp`,
      through the sidecar write queue (plus the transient temp file of its atomic write). It
      never renames, moves, deletes or rewrites originals, folders or any other file. This
-     holds on every platform, including cards and NAS folders opened on iOS.
+     holds on every platform, including cards and NAS folders opened on iOS, through Files or
+     PhotoX's own SMB client.
    - One exception: **Export** copies photos and their sidecars into a folder the user picks,
      which may be on another card. It never writes into the folder it exports from. It only
      creates new files there, each under a temporary name and renamed once complete, and it
@@ -50,6 +51,12 @@ If a design needs to break one of these, raise it with the user before building 
      may create one `photox-bench-<run>-<route>` folder per route (Files, direct SMB) with
      nested folders and its own synthetic files, then delete exactly what it created, by
      recorded name, non-recursively. Anything else found there is left and reported.
+   - One more: a saved server's **speed test** (Edit Server → Advanced). Inside an empty folder
+     the user picks on that server, never a share's top level, it may create one
+     `photox-speed-<run>` folder with its own synthetic files, then delete exactly what it
+     created, by recorded name, non-recursively. Anything else found there is left and reported.
+   - One more: **New Folder** while browsing a saved server. It creates one empty folder, named
+     by the user, in the folder they're in, and never replaces, renames or removes anything.
    - The one deletion allowed: the app's own temp file (`.<stem>.xmp.photox-next`) left by
      an interrupted write, and only after showing the user what it would have changed and
      the user chooses to discard it (or apply it).
