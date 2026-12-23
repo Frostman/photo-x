@@ -73,6 +73,9 @@ enum DemoStore {
 
     /// Whether `url` is one run's copy of the demo shoot.
     static func isSession(_ url: URL) -> Bool {
+        // Only ever a file on this device (never a server's folder: ending a
+        // demo throws its folder's waiting changes away).
+        guard url.isFileURL else { return false }
         // The whole path first (so `runs/.` or `runs/x/..` aren't runs), then its parent.
         let path = DemoShoot.canonicalPath(url)
         return (path as NSString).deletingLastPathComponent == DemoShoot.canonicalPath(sessions)

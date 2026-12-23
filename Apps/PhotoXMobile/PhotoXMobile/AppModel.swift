@@ -37,6 +37,13 @@ final class AppModel {
     let cardTest: CardTestModel
     /// Labs → Direct SMB (prototype).
     let directSMB: DirectSMBModel
+    /// Servers: the saved list (with passwords in the Keychain), and the
+    /// connections the file system uses for their folders.
+    let serverStore: ServerStore
+    let servers: SMBServers
+    /// Saved servers that wait for the user to sign in (no password this
+    /// launch, or it was refused): their rows say "Password needed".
+    var passwordNeeded: Set<UUID> = []
     /// What Photos export adds to Photos, and what it noted it added.
     let photosLibrary: any PhotosLibrary
     let photosAlbums: any PhotosAlbums
@@ -57,13 +64,23 @@ final class AppModel {
     /// exists (also while iPadOS has set it aside).
     @ObservationIgnored private var sceneWindows: [String: WindowModel] = [:]
 
-    init(fileSystem: any FileSystem = LocalFileSystem(), writeFS: any SidecarFileSystem = LocalFileSystem(),
-         exportFS: any ExportFileSystem = LocalFileSystem(),
+    /// `fileSystem`, `writeFS`, `exportFS`: nil, the app's own (files, and
+    /// saved servers' folders through `servers`).
+    init(fileSystem: (any FileSystem)? = nil, writeFS: (any SidecarFileSystem)? = nil,
+         exportFS: (any ExportFileSystem)? = nil,
          photosLibrary: any PhotosLibrary = PhotoKitLibrary(), photosAlbums: any PhotosAlbums = PhotoKitLibrary(),
          photosRecordURL: URL = ExportModel.recordURL, journalURL: URL = AppModel.defaultJournalURL, labsURL: URL? = LabsModel.defaultHistoryURL,
-         cardTestURL: URL? = CardTestModel.defaultURL, defaults: UserDefaults = .standard,
+         cardTestURL: URL? = CardTestModel.defaultURL, serversURL: URL? = ServerStore.defaultURL,
+         passwords: ServerPasswords = ServerPasswords(), defaults: UserDefaults = .standard,
          today: @escaping () -> Date = Date.init, switchesIcon: Bool = !AppModel.inUnitTests,
          slowWritesAfter: Duration = .seconds(10)) {
+        serverStore = ServerStore(url: serversURL)
+        servers = SMBServers(passwords: passwords)
+        servers.update(serverStore.servers)
+        serverStore.onChange = { [servers] in servers.update($0) }
+        FolderDetailsReader.savedServer = { [serverStore] in serverStore.server($0) }
+        let own = AppFileSystem(servers: servers)
+        let fileSystem = fileSystem ?? own, writeFS = writeFS ?? own, exportFS = exportFS ?? own
         self.fileSystem = fileSystem
         labs = LabsModel(historyURL: labsURL)
         cardTest = CardTestModel(url: cardTestURL)
@@ -91,6 +108,10 @@ final class AppModel {
         Task { [weak self] in
             for await event in events { self?.handle(event) }
         }
+        // What connections to saved servers find shows in the list.
+        servers.onConnection = { [weak self] id, report in
+            Task { @MainActor in self?.serverConnected(id, report) }
+        }
         // Demo runs an earlier launch didn't end (it quit mid-demo).
         Task { [weak self] in await self?.endLeftoverDemos() }
         // Window life, from the scenes themselves (works for every window,
@@ -103,6 +124,11 @@ final class AppModel {
                     guard let id = scene?.session.persistentIdentifier else { return }
                     self?.windowDisconnected(id)
                 }
+            },
+            // Back from the background: server connections are made again,
+            // and ratings waiting for a server are tried again.
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.serversBackInForeground() }
             },
             center.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] note in
                 let scene = note.object as? UIScene
@@ -183,6 +209,11 @@ final class AppModel {
         weak var window: WindowModel?
     }
 
+    /// Every window's open shoot folder.
+    var sceneWindowsOpenFolders: [URL] {
+        windows.compactMap { $0.window?.openFolder }
+    }
+
     func add(_ window: WindowModel) {
         windows.removeAll { $0.window == nil }
         windows.append(WeakWindow(window: window))
@@ -259,7 +290,7 @@ final class AppModel {
     /// with its export target (Export refuses its own folder itself).
     func claim(_ folder: URL, _ kind: ClaimKind, for window: WindowModel) -> Clash? {
         folderClaims.removeAll { $0.window == nil }
-        let path = folder.standardizedFileURL.path
+        let path = folder.folderKey
         if let held = folderClaims.first(where: { $0.path == path && $0.window !== window }), let holder = held.window {
             return Clash(window: holder, kind: held.kind)
         }
@@ -282,7 +313,7 @@ final class AppModel {
 
     /// Who holds `folder` (by its claimed path), other than `window`.
     func clash(at folder: URL, excluding window: WindowModel?) -> Clash? {
-        let path = folder.standardizedFileURL.path
+        let path = folder.folderKey
         guard let held = folderClaims.first(where: { $0.path == path && $0.window != nil && $0.window !== window }),
               let holder = held.window else { return nil }
         return Clash(window: holder, kind: held.kind)
@@ -355,7 +386,8 @@ final class AppQueueHost: SidecarQueueHost {
     private let state = Mutex(State())
 
     func beginAccess(to folder: URL) {
-        if folder.startAccessingSecurityScopedResource() {
+        // A saved server's folder needs no access grant.
+        if folder.isFileURL, folder.startAccessingSecurityScopedResource() {
             state.withLock { _ = $0.started.insert(folder) }
         }
     }

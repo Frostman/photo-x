@@ -16,13 +16,29 @@ enum FolderDetailsReader {
 
     @MainActor static var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
 
+    /// The saved server a server folder is on (set by the app model).
+    @MainActor static var savedServer: ((UUID) -> SavedServer?)?
+
     @MainActor static func read(_ folder: URL, lane: Lane = .open) async -> FolderDetails {
+        if let place = SMBLocation(folder) { return serverDetails(place) }
         let device = Self.device
         return await withCheckedContinuation { done in
             (lane == .open ? openQueue : targetQueue).async {
                 done.resume(returning: FolderDetails.of(folder, deviceName: device))
             }
         }
+    }
+}
+
+extension FolderDetailsReader {
+    /// A folder on a saved server: where it is inside the share, and the
+    /// server as the user named it (never read from the network here).
+    @MainActor static func serverDetails(_ place: SMBLocation) -> FolderDetails {
+        let server = savedServer?(place.server)
+        let folders = place.path.split(separator: "/").map(String.init)
+        return FolderDetails(kind: .networkShare, place: place.share, folders: folders,
+                             fullPath: ([place.share] + folders).joined(separator: "/"), volumeName: place.share,
+                             fileSystem: "SMB (PhotoX)", server: server?.title, user: server?.user, share: place.share)
     }
 }
 

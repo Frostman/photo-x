@@ -236,9 +236,9 @@ final class ExportModel {
         guard !isRunning else { return }
         releaseTarget()
         waiting = nil
-        if url.startAccessingSecurityScopedResource() { accessed = url }
+        if url.isFileURL, url.startAccessingSecurityScopedResource() { accessed = url }
         target = url
-        targetLocation = FolderLocation.of(url)
+        targetLocation = SMBLocation(url).map { FolderLocation(kind: .networkShare, volumeName: $0.share) } ?? FolderLocation.of(url)
         targetDetails = nil
         rescan()
     }

@@ -51,6 +51,8 @@ import UniformTypeIdentifiers
 /// - `-PhotoXToday <yyyy-MM-dd>`: the holiday theme goes by this date, and
 ///   only then may the app icon change. Without it UI tests run on a day
 ///   outside the season (15 June) and never change the icon.
+/// - `-PhotoXServer host:port:user:password`: a saved server ("Test
+///   server", the password in memory, never the Keychain).
 /// - `-PhotoXIconDelay <seconds>`: the start screen waits this long (not
 ///   1 s) before it changes the app icon (time to open a sheet first).
 enum TestLaunch {
@@ -78,6 +80,7 @@ enum TestLaunch {
         var exportScoreLands: String?
         var exportReaskDelayMs = 0
         var photosFake = false
+        var server: String?
         /// The synthetic fixture's photos come in bursts (`burstPlan`).
         var bursts = false
         /// `-PhotoXDemoTour YES`: the demo fixture starts with the guided tour.
@@ -122,6 +125,8 @@ enum TestLaunch {
                 options.filterBar = value == "YES" || value == "1" || value == "true"
             case "-PhotoXUnsavedList":
                 options.unsavedList = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXServer":
+                options.server = value
             case "-PhotoXPhotosFake":
                 options.photosFake = value == "YES" || value == "1" || value == "true"
             case "-PhotoXExportTarget":
@@ -272,10 +277,38 @@ enum TestLaunch {
         return url
     }()
 
-    /// The file system the app uses: the real one, slowed down on request.
-    static var fileSystem: any FileSystem {
-        guard let ms = current.slowReadsMs else { return LocalFileSystem() }
+    /// The file system the app reads with: its own (nil), or local files
+    /// slowed down on request.
+    static var fileSystem: (any FileSystem)? {
+        guard let ms = current.slowReadsMs else { return nil }
         return SlowFileSystem(delay: .milliseconds(ms))
+    }
+
+    /// Saved servers: a fresh list in UI tests, with the `-PhotoXServer`
+    /// one in it.
+    @MainActor static let serversURL: URL? = {
+        guard current.uiTest else { return ServerStore.defaultURL }
+        let url = FileManager.default.temporaryDirectory.appending(path: "PhotoXUITest-servers.json")
+        try? FileManager.default.removeItem(at: url)
+        return url
+    }()
+
+    /// Passwords: never the Keychain in UI tests.
+    static let passwords: ServerPasswords = {
+        current.uiTest ? ServerPasswords(keychain: MemoryPasswords()) : ServerPasswords()
+    }()
+
+    /// `-PhotoXServer host:port:user:password`: a saved server ("Test
+    /// server", password in memory) for UI tests, added at launch.
+    @MainActor static func addServer(to app: AppModel) {
+        guard current.uiTest, let spec = current.server else { return }
+        let parts = spec.split(separator: ":", maxSplits: 3).map(String.init)
+        guard parts.count == 4, let port = Int(parts[1]) else { return }
+        // Few connections: the local test server takes only a few at once.
+        let server = SavedServer(name: "Test server", host: parts[0], port: port, user: parts[2],
+                                 plan: .oneAtATime, indexInFlight: 2)
+        try? app.servers.passwords.signedIn(server, password: parts[3])
+        app.serverStore.save(server)
     }
 
     /// The launch arguments' fixture opens in the first window only.
@@ -309,7 +342,7 @@ enum TestLaunch {
         case .path(let path):
             // A host folder (the local sample shoot): never written to.
             let url = URL(filePath: path, directoryHint: .isDirectory)
-            model.readOnlyFolders.insert(url.standardizedFileURL.path)
+            model.readOnlyFolders.insert(url.folderKey)
             await model.open(url)
         }
         guard case .shoot(let shoot) = model.screen else { return true }

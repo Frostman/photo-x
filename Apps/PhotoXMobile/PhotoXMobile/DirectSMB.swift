@@ -17,6 +17,9 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
     /// whole-photo read doesn't look the size up again. Photos only:
     /// originals don't change; a sidecar may.
     private let sizes = Sizes()
+    /// Told every SMB error (a saved server's connections note what they
+    /// say about the server). Set once, before use.
+    var onError: (@Sendable (SMBError) -> Void)?
 
     init(pool: SMBPool, plan: SMBReadPlan = .oneAtATime) {
         self.pool = pool
@@ -67,6 +70,7 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
         // Not a photo (a sidecar, small, and it changes): one plain read.
         guard DirectSMBModel.isPhoto(file.lastPathComponent) else {
             do throws(SMBError) { return try pool.read(path, offset: offset, length: length, plan: .oneAtATime) } catch {
+                onError?(error)
                 throw FileSystemError(.read, name: file.lastPathComponent, code: error.code)
             }
         }
@@ -81,6 +85,7 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
                let data = try? pool.read(path, offset: offset, length: length, plan: plan) {
                 return data
             }
+            onError?(error)
             throw FileSystemError(.read, name: file.lastPathComponent, code: error.code)
         }
     }
@@ -90,6 +95,7 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
         do {
             return try pool.use { connection in try body(connection) }
         } catch let error as SMBError {
+            onError?(error)
             throw FileSystemError(operation, name: url.lastPathComponent, code: error.code)
         } catch {
             throw FileSystemError(operation, name: url.lastPathComponent, code: EIO)
@@ -268,7 +274,8 @@ final class SMBSidecarFolder: SidecarFolder {
         self.path = path
     }
 
-    private func full(_ name: String) -> String { path + "/" + name }
+    /// `name` inside the folder (the share's top level when `path` is "").
+    private func full(_ name: String) -> String { path.isEmpty ? name : path + "/" + name }
 
     /// A name inside `path` only: "\\" is SMB's own separator, ":" a stream.
     private static func plain(_ name: String) -> Bool {

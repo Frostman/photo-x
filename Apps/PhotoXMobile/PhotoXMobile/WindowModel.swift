@@ -344,8 +344,8 @@ final class WindowModel {
             refuseOpenElsewhere(name, clash)
             return
         }
-        if url.startAccessingSecurityScopedResource() { accessed = url }
-        let location = FolderLocation.of(url)
+        if url.isFileURL, url.startAccessingSecurityScopedResource() { accessed = url }
+        let location = app.location(of: url)
         opening = url
         screen = .indexing(Indexing(folderName: name, location: location))
         // What this session saved here before is about to be read fresh from
@@ -371,6 +371,7 @@ final class WindowModel {
             guard mine == generation else { return }
         }
         let fs = fileSystem
+        let inFlight = app.indexInFlight(for: url)
         let start = ProcessInfo.processInfo.systemUptime
         let thermalStart = Benchmark.thermalState()
         let reporter = ProgressThrottle { [weak self] progress in
@@ -378,7 +379,8 @@ final class WindowModel {
         }
         let task = Task.detached(priority: .userInitiated) { () -> Result<ShootIndex, any Error> in
             do {
-                return .success(try await Indexer.index(url, using: fs, dngIsRAW: dngIsRAW, progress: { reporter.report($0) }))
+                return .success(try await Indexer.index(url, using: fs, inFlight: inFlight, dngIsRAW: dngIsRAW,
+                                                        progress: { reporter.report($0) }))
             } catch {
                 return .failure(error)
             }
@@ -401,7 +403,7 @@ final class WindowModel {
             // On screen first, so the queue's events for it land.
             screen = .shoot(Shoot(folder: url, folderName: name, location: location, index: index, volume: volume))
             // Nothing is ever written to a read-only folder, a replay neither.
-            guard let volume, !readOnlyFolders.contains(url.standardizedFileURL.path) else { return }
+            guard let volume, !readOnlyFolders.contains(url.folderKey) else { return }
             // Unsaved changes from an earlier session.
             var current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)] = [:]
             var mainFiles: [String: FileFingerprint] = [:]
@@ -785,7 +787,7 @@ final class WindowModel {
     /// checks the write path makes).
     func savingBlocked(_ shoot: Shoot) -> String? {
         if let scoringUnavailable { return scoringUnavailable }
-        if readOnlyFolders.contains(shoot.folder.standardizedFileURL.path) { return "This folder is read-only." }
+        if readOnlyFolders.contains(shoot.folder.folderKey) { return "This folder is read-only." }
         if shoot.volume == nil { return "This location can’t be written to." }
         return nil
     }
@@ -1208,9 +1210,22 @@ final class WindowModel {
             }
             return "No photos found in \(folderName)."
         case IndexError.cannotList(let e):
+            if let words = serverWords(e.code) { return "Couldn’t open \(folderName): \(words)" }
             return "Couldn’t open \(folderName): \(String(cString: strerror(e.code)))."
         default:
             return "Couldn’t open \(folderName)."
+        }
+    }
+}
+
+extension WindowModel {
+    /// A saved server's own failures, in words (nil for any other).
+    static func serverWords(_ code: Int32) -> String? {
+        switch code {
+        case ENEEDAUTH, EAUTH: "the server needs its password. Open Servers and sign in."
+        case EHOSTDOWN: "the server can’t be reached right now. Try again in a moment."
+        case ENODEV: "this isn’t the same server as before, or it isn’t saved any more. Check it in Servers."
+        default: nil
         }
     }
 }

@@ -1,0 +1,291 @@
+import Foundation
+import PhotoXExport
+import PhotoXFiles
+import PhotoXModel
+import PhotoXSidecar
+import PhotoXSMB
+import Testing
+@testable import PhotoXMobile
+
+/// Server folders' URLs (no server needed).
+struct SMBLocationTests {
+    @Test func urlsNameTheSavedServerNeverItsAddress() throws {
+        let id = UUID()
+        let place = SMBLocation(server: id, share: "Shoots", path: "/2026/12-20 Shoot/")
+        #expect(place.path == "2026/12-20 Shoot")
+        let url = place.url
+        #expect(url.scheme == "photox-smb" && url.host() == id.uuidString.lowercased())
+        #expect(SMBLocation(url) == place)
+        #expect(SMBLocation(url.appending(path: "DSC00001.ARW"))?.path == "2026/12-20 Shoot/DSC00001.ARW")
+        #expect(SMBLocation(SMBLocation(server: id, share: "Shoots").url)?.path == "")
+        // Labs' prototype URLs, other schemes and odd paths aren't server folders.
+        #expect(SMBLocation(URL(string: "photox-smb://direct/Shoots")!) == nil)
+        #expect(SMBLocation(URL(filePath: "/tmp/x")) == nil)
+        #expect(SMBLocation(URL(string: "photox-smb://\(id.uuidString)/Shoots/../x")!) == nil)
+    }
+
+    @Test func folderKeysTellServersApartAndIgnoreCase() {
+        let a = UUID(), b = UUID()
+        let one = SMBLocation(server: a, share: "Shoots", path: "2026").url
+        #expect(one.folderKey == SMBLocation(server: a, share: "shoots", path: "2026").url.folderKey)
+        #expect(one.folderKey != SMBLocation(server: b, share: "Shoots", path: "2026").url.folderKey)
+        #expect(URL(filePath: "/tmp/a/../b").folderKey == "/tmp/b")
+    }
+
+    @Test func theJournalsIdentityIsTheSavedServerAndShare() {
+        let id = UUID()
+        let identity = SMBServers.identity(SMBLocation(server: id, share: "Shoots", path: "2026"))
+        #expect(identity == SMBServers.identity(SMBLocation(server: id, share: "SHOOTS", path: "other")))
+        #expect(identity != SMBServers.identity(SMBLocation(server: UUID(), share: "Shoots")))
+        #expect(!identity.value.contains("127.0.0.1"))
+    }
+}
+
+/// A saved server's folders through the app, against the local test
+/// server: in the same serialized suite as the other server tests.
+extension DirectSMBServerTests {
+    private struct ServerApp {
+        let app: AppModel
+        let server: SavedServer
+        let temp: URL
+        let shoot: URL
+        let name: String
+
+        func url(_ path: String? = nil) -> URL {
+            SMBLocation(server: server.id, share: DirectSMBTestServer.target!.server.share, path: path ?? "scratch/\(name)").url
+        }
+
+        func remove() {
+            try? FileManager.default.removeItem(at: temp)
+            try? FileManager.default.removeItem(at: shoot)
+        }
+    }
+
+    /// An app model with the test server saved (password in memory only),
+    /// and a folder of synthetic photos in the share's `scratch/`.
+    @MainActor private func serverApp(photos: Int = 3, remembers: Bool = true,
+                                      passwords: ServerPasswords? = nil) throws -> ServerApp {
+        let t = DirectSMBTestServer.target!
+        let temp = FileManager.default.temporaryDirectory.appending(path: "photox-servers-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        // Few connections: the test server takes only a few at once.
+        let server = SavedServer(name: "Test server", host: t.server.host, port: t.server.port, user: t.server.user,
+                                 plan: .oneAtATime, indexInFlight: 2, remembersPassword: remembers)
+        let passwords = passwords ?? ServerPasswords(keychain: MemoryPasswords())
+        try passwords.signedIn(server, password: t.password)
+        let app = AppModel(journalURL: temp.appending(path: "journal.log"), labsURL: nil, cardTestURL: nil,
+                           serversURL: temp.appending(path: "servers.json"), passwords: passwords)
+        app.serverStore.save(server)
+        let name = "shoot-\(UUID().uuidString.prefix(8))"
+        let made = try TestLaunch.makeSyntheticFolder(count: photos, folderName: "ServerShoot-\(name)")
+        let shoot = t.root.appending(path: "scratch/\(name)")
+        try FileManager.default.moveItem(at: made, to: shoot)
+        return ServerApp(app: app, server: server, temp: temp, shoot: shoot, name: name)
+    }
+
+    @MainActor private func openShoot(_ window: WindowModel, _ url: URL) async -> WindowModel.Shoot? {
+        await window.open(url)
+        if case .shoot(let shoot) = window.screen { return shoot }
+        return nil
+    }
+
+    @Test @MainActor func aServerFolderOpensAndARatingIsSavedThere() async throws {
+        let s = try serverApp()
+        defer { s.remove() }
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url()))
+        #expect(shoot.index.photos.count == 3 && shoot.volume != nil)
+        #expect(shoot.location.kind == .networkShare)
+        let photo = try #require(shoot.index.photos.first)
+        #expect(await window.score(.setRating(Rating(4)!), photo: photo.id))
+        await s.app.queue.idle()
+        let xmp = try String(contentsOf: s.shoot.appending(path: photo.photo.sidecarName), encoding: .utf8)
+        #expect(xmp.contains("Rating=\"4\"") || xmp.contains("<xmp:Rating>4<"), "\(xmp)")
+        // Only the sidecar was added; no temp file left.
+        let names = try FileManager.default.contentsOfDirectory(atPath: s.shoot.path)
+        #expect(names.filter { $0.hasPrefix(".") }.isEmpty && names.filter { $0.hasSuffix(".xmp") } == [photo.photo.sidecarName])
+        #expect(s.app.serverStore.server(s.server.id)?.last?.outcome == .connected)
+        #expect(s.app.serverStore.server(s.server.id)?.last?.encrypted == false)
+        #expect(s.app.unsettled.isEmpty)
+    }
+
+    /// Another server answering at the saved address (its ID differs from
+    /// the pinned one): nothing is written, and it says why.
+    @Test @MainActor func anotherServerAtTheAddressIsNeverWrittenTo() async throws {
+        let s = try serverApp()
+        defer { s.remove() }
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url()))
+        let photo = try #require(shoot.index.photos.first)
+        s.app.serverStore.update(s.server.id) { $0.serverID = "00112233445566778899aabbccddeeff" }
+        #expect(await window.score(.setRating(Rating(2)!), photo: photo.id))
+        await s.app.queue.idle()
+        #expect(!FileManager.default.fileExists(atPath: s.shoot.appending(path: photo.photo.sidecarName).path))
+        #expect(!s.app.unsettled.isEmpty, "the change waits, visibly")
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(s.app.serverStore.server(s.server.id)?.last?.outcome == .notTheSameServer)
+    }
+
+    /// A rating that couldn't be saved (another server's ID pinned) waits
+    /// in the journal; after a relaunch with the server set right, opening
+    /// the folder saves it.
+    @Test @MainActor func aWaitingRatingIsSavedAfterARelaunch() async throws {
+        let s = try serverApp()
+        defer { s.remove() }
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url()))
+        let photo = try #require(shoot.index.photos.first)
+        s.app.serverStore.update(s.server.id) { $0.serverID = "00112233445566778899aabbccddeeff" }
+        #expect(await window.score(.setRating(Rating(5)!), photo: photo.id))
+        await s.app.queue.idle()
+        let sidecar = s.shoot.appending(path: photo.photo.sidecarName)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        // Relaunch: the same journal and list, the pin cleared, the
+        // password typed again.
+        s.app.serverStore.update(s.server.id) { $0.serverID = nil }
+        let passwords = ServerPasswords(keychain: MemoryPasswords())
+        try passwords.signedIn(s.server, password: DirectSMBTestServer.target!.password)
+        let relaunched = AppModel(journalURL: s.temp.appending(path: "journal.log"), labsURL: nil, cardTestURL: nil,
+                                  serversURL: s.temp.appending(path: "servers.json"), passwords: passwords)
+        let again = WindowModel(app: relaunched)
+        #expect(await openShoot(again, s.url()) != nil)
+        await relaunched.queue.idle()
+        let xmp = try String(contentsOf: sidecar, encoding: .utf8)
+        #expect(xmp.contains("Rating=\"5\"") || xmp.contains("<xmp:Rating>5<"), "\(xmp)")
+        #expect(relaunched.unsettled.isEmpty)
+    }
+
+    /// Remember Password off, after a relaunch: nothing is sent to the
+    /// server; it waits for a sign-in.
+    @Test @MainActor func withoutAPasswordTheServerWaitsForASignIn() async throws {
+        let s = try serverApp(remembers: false)
+        defer { s.remove() }
+        // A relaunch: the password typed before is gone.
+        let relaunched = AppModel(journalURL: s.temp.appending(path: "journal.log"), labsURL: nil, cardTestURL: nil,
+                                  serversURL: s.temp.appending(path: "servers.json"),
+                                  passwords: ServerPasswords(keychain: MemoryPasswords()))
+        let window = WindowModel(app: relaunched)
+        #expect(await openShoot(window, s.url()) == nil)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(relaunched.passwordNeeded.contains(s.server.id))
+        #expect(relaunched.servers.needsSignIn(s.server.id))
+    }
+
+    /// The same server saved twice is one machine: its folder open through
+    /// one entry is refused through the other (two windows would write the
+    /// same sidecars); another folder opens. A second window on the same
+    /// entry's folder is refused too.
+    @Test @MainActor func theSameServerSavedTwiceIsOneFolder() async throws {
+        let s = try serverApp(photos: 2)
+        defer { s.remove() }
+        let t = DirectSMBTestServer.target!
+        let other = SavedServer(name: "Same, again", host: t.server.host, port: t.server.port, user: t.server.user,
+                                plan: .oneAtATime, indexInFlight: 2)
+        try s.app.servers.passwords.signedIn(other, password: t.password)
+        s.app.serverStore.save(other)
+        let first = WindowModel(app: s.app), second = WindowModel(app: s.app)
+        #expect(await openShoot(first, s.url()) != nil)
+        let otherURL = SMBLocation(server: other.id, share: t.server.share, path: "scratch/\(s.name)").url
+        #expect(await openShoot(second, otherURL) == nil)
+        guard case .start(let refused) = second.screen else { Issue.record("not refused"); return }
+        #expect(refused?.isEmpty == false)
+        // Another folder through the other entry opens.
+        let elsewhere = SMBLocation(server: other.id, share: t.server.share, path: "shoot").url
+        #expect(await openShoot(second, elsewhere) != nil)
+        let third = WindowModel(app: s.app)
+        #expect(await openShoot(third, s.url()) == nil)
+        guard case .start(let message) = third.screen else { Issue.record("not refused"); return }
+        #expect(message?.isEmpty == false)
+    }
+}
+
+extension DirectSMBServerTests {
+    /// Export into a folder on a saved server (SR18): every file under its
+    /// temp name then renamed, the originals' times kept (so the next
+    /// export sees the copies as the same), nothing replaced unasked, never
+    /// into the photos' own folder.
+    @Test @MainActor func exportToAServerFolderFollowsExportsRules() async throws {
+        let s = try serverApp(photos: 1)
+        defer { s.remove() }
+        let source = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "ServerExport-\(s.name)")
+        defer { try? FileManager.default.removeItem(at: source) }
+        let outName = "\(s.name)-out"
+        let out = DirectSMBTestServer.target!.root.appending(path: "scratch/\(outName)")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: out) }
+        let target = s.url("scratch/\(outName)")
+        let local = LocalFileSystem()
+        let files = try local.names(in: source).sorted().compactMap { name -> PhotoFile? in
+            guard let role = PhotoFile.Role(fileName: name) else { return nil }
+            return PhotoFile(fingerprint: try local.fingerprint(of: source.appending(path: name)), role: role)
+        }
+        #expect(files.count == 4)
+        let read = s.app.fileSystem, write = s.app.exportFS
+        let first = await BlockingIO.run { Exporter.run(files, from: source, to: target, read: read, write: write) }
+        #expect(first.copied == 4 && first.failure == nil, "\(first)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).sorted() == files.map(\.name).sorted(),
+                "the files under their own names, no temp files")
+        for file in files {
+            #expect(try Data(contentsOf: out.appending(path: file.name)) == Data(contentsOf: source.appending(path: file.name)))
+        }
+        // Listed through the server: the same files, as the next export sees them.
+        let listing = try await BlockingIO.run { Result { () throws(FileSystemError) in try Exporter.list(target, using: read) } }.get()
+        for file in files {
+            let there = try #require(listing.files.first { $0.name == file.name })
+            #expect(TargetCheck.same(there, file.fingerprint), "\(file.name): \(there) vs \(file.fingerprint)")
+        }
+        // A different file under one name: kept unless Replace is chosen.
+        let name = files[0].name
+        try Data("someone else's".utf8).write(to: out.appending(path: name))
+        let kept = await BlockingIO.run { Exporter.run([files[0]], from: source, to: target, read: read, write: write) }
+        #expect(kept.copied == 0 && kept.replaced == 0, "\(kept)")
+        #expect(try Data(contentsOf: out.appending(path: name)) == Data("someone else's".utf8))
+        let replaced = await BlockingIO.run {
+            Exporter.run([files[0]], from: source, to: target, replace: [name.lowercased()], read: read, write: write)
+        }
+        #expect(replaced.replaced == 1, "\(replaced)")
+        #expect(try Data(contentsOf: out.appending(path: name)) == Data(contentsOf: source.appending(path: name)))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).allSatisfy { !$0.hasPrefix(".") })
+        // Never into the photos' own folder, also through another saved
+        // entry for the same server.
+        #expect(write.isSameFolder(target, as: target))
+        #expect(throws: FileSystemError.self) { try write.withExportFolder(target, from: target) { _ in } }
+        let t = DirectSMBTestServer.target!
+        let again = SavedServer(name: "Same server", host: t.server.host, port: t.server.port, user: t.server.user)
+        s.app.serverStore.save(again)
+        let sameViaAgain = SMBLocation(server: again.id, share: t.server.share.uppercased(), path: "scratch/\(outName)").url
+        #expect(write.isSameFolder(sameViaAgain, as: target))
+        #expect(!write.isSameFolder(SMBLocation(server: again.id, share: t.server.share, path: "scratch").url, as: target))
+        // A folder under a photo's name in the target is never replaced.
+        let second = files[1].name
+        try FileManager.default.removeItem(at: out.appending(path: second))
+        try FileManager.default.createDirectory(at: out.appending(path: second), withIntermediateDirectories: false)
+        let folderThere = await BlockingIO.run {
+            Exporter.run([files[1]], from: source, to: target, replace: [second.lowercased()], read: read, write: write)
+        }
+        #expect(folderThere.copied == 0 && folderThere.replaced == 0, "\(folderThere)")
+        var isFolder: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: out.appending(path: second).path, isDirectory: &isFolder) && isFolder.boolValue)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).allSatisfy { !$0.hasPrefix(".") }, "no temp left")
+    }
+}
+
+/// SR10: a share mounted by Files and a saved server's folder.
+struct SameFolderBothRoutesTests {
+    @Test func filesAndDirectAreTheSameFolderOnlyWhenHostShareAndPathMatch() {
+        let place = SMBLocation(server: UUID(), share: "Shoots", path: "2026/12-20 Shoot")
+        let mount = "/private/var/mobile/Library/LiveFiles/com.apple.filesystems.smbclientd/abc123"
+        func same(_ source: String, _ folder: String, host: String = "nas.local") -> Bool {
+            AppFileSystem.sameShare(mountSource: source, mountPoint: mount, folder: folder, host: host, place: place)
+        }
+        #expect(same("smb://editor@nas.local/Shoots", mount + "/2026/12-20 Shoot"))
+        #expect(same("smb://editor@NAS.local/shoots", mount + "/2026/12-20 shoot/"))
+        #expect(!same("smb://editor@nas.local/Shoots", mount + "/2026"))
+        #expect(!same("smb://editor@nas.local/Archive", mount + "/2026/12-20 Shoot"))
+        #expect(!same("smb://editor@192.168.1.20/Shoots", mount + "/2026/12-20 Shoot"), "another spelling of the host isn't matched")
+        #expect(same("smb://editor@192.168.1.20/Shoots", mount + "/2026/12-20 Shoot", host: "192.168.1.20"))
+        // Files mounted a folder inside the share.
+        #expect(same("smb://editor@nas.local/Shoots/2026", mount + "/12-20 Shoot"))
+        #expect(!same("smb://editor@nas.local/Shoots", "/somewhere/else/2026/12-20 Shoot"))
+    }
+}

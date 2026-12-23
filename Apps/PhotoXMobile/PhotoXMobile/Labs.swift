@@ -59,12 +59,12 @@ final class LabsModel {
         (contents.runs.map(Entry.run) + contents.opens.map(Entry.open)).sorted { $0.date > $1.date }
     }
 
-    func wasRead(_ folder: URL) -> Bool { readThisLaunch.contains(folder.standardizedFileURL.path) }
+    func wasRead(_ folder: URL) -> Bool { readThisLaunch.contains(folder.folderKey) }
 
     /// A real folder open finished: its time is the cold number.
     func recordOpen(_ folder: URL, location: FolderLocation, photos: Int, seconds: Double, thermalStart: String) {
         let first = !wasRead(folder)
-        readThisLaunch.insert(folder.standardizedFileURL.path)
+        readThisLaunch.insert(folder.folderKey)
         history.add(OpenRecord(date: Date(), context: Self.context(folder, location), photos: photos, seconds: seconds,
                                firstThisLaunch: first, thermalStart: thermalStart, thermalEnd: Benchmark.thermalState()))
         contents = history.current
@@ -79,7 +79,7 @@ final class LabsModel {
         let location = FolderLocation.of(folder)
         let context = Self.context(folder, location)
         let repeatRun = wasRead(folder)
-        readThisLaunch.insert(folder.standardizedFileURL.path)
+        readThisLaunch.insert(folder.folderKey)
         task = Task {
             let access = scoped && folder.startAccessingSecurityScopedResource()
             let work = Task.detached(priority: .userInitiated) {

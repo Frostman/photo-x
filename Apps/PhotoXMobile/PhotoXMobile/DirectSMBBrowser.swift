@@ -66,6 +66,9 @@ final class SMBBrowser: Identifiable {
     /// Host, port, user and domain; its share isn't used.
     let base: SMBServer
     private let password: String
+    /// A saved server's pinned ID: another server at its address is refused
+    /// (nil: any, as in Labs).
+    let expectedServerGuid: String?
 
     enum SharesState: Equatable {
         case loading
@@ -84,9 +87,10 @@ final class SMBBrowser: Identifiable {
     @ObservationIgnored private var listings: [SMBPlace: SMBFolderListing] = [:]
     @ObservationIgnored private(set) var closed = false
 
-    init(base: SMBServer, password: String) {
+    init(base: SMBServer, password: String, expectedServerGuid: String? = nil) {
         self.base = base
         self.password = password
+        self.expectedServerGuid = expectedServerGuid
     }
 
     /// Shown while browsing: not hidden (".…"), and not the Synology's
@@ -107,11 +111,14 @@ final class SMBBrowser: Identifiable {
         loadingShares = true
         defer { loadingShares = false }
         shares = .loading
-        let base = base, password = password
+        let base = base, password = password, expected = expectedServerGuid
         let outcome = await BlockingIO.run { () -> Result<([SMBShare], SMBSessionInfo, Double), SMBError> in
             let start = ProcessInfo.processInfo.systemUptime
             do throws(SMBError) {
                 let (shares, info) = try SMBConnection.shares(of: base, password: password)
+                if let expected, info.serverGuid != expected {
+                    throw SMBError(operation: "connect", name: "", code: ENODEV, message: SMBConnection.notTheSameServer)
+                }
                 return .success((shares, info, (ProcessInfo.processInfo.systemUptime - start) * 1000))
             } catch {
                 return .failure(error)
@@ -126,6 +133,9 @@ final class SMBBrowser: Identifiable {
 
     /// What went wrong, as the connect row says it, with the call that failed.
     static func explain(_ error: SMBError) -> String {
+        if error.isNotTheSameServer {
+            return "This isn’t the same server as before: another one answers at its address. PhotoX won’t use it."
+        }
         if error.operation == "list shares", !error.disconnected {
             return "The server didn’t list its shared folders"
                 + (error.message.isEmpty ? "." : " (\(error.message)).") + " Type the share name below."
@@ -141,7 +151,7 @@ final class SMBBrowser: Identifiable {
         if let pool = pools[key] { return pool }
         var server = base
         server.share = share
-        let pool = SMBPool(server: server, password: password, size: Self.poolSize)
+        let pool = SMBPool(server: server, password: password, size: Self.poolSize, expectedServerGuid: expectedServerGuid)
         if !closed { pools[key] = pool }
         return pool
     }

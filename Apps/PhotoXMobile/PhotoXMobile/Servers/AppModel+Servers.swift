@@ -1,0 +1,305 @@
+import Foundation
+import PhotoXFiles
+import PhotoXIndexing
+import PhotoXSMB
+
+extension AppModel {
+    /// What a connection to saved server `id` found, for its row (SR12:
+    /// the last result, never probed). Saved only when something changed,
+    /// or the date is a minute old: every save's connection reports.
+    func serverConnected(_ id: UUID, _ report: ConnectionReport) {
+        if report.signInNeeded || report.error?.code == EAUTH {
+            passwordNeeded.insert(id)
+        } else if report.info != nil {
+            passwordNeeded.remove(id)
+        }
+        // The server is paused as unreachable: once the pause is over, the
+        // ratings waiting for it are tried again (the queue's own retries
+        // all fell inside the pause).
+        if let pause = report.paused {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(pause + 1))
+                guard let self, self.unsettled.keys.contains(where: { SMBLocation($0.folder)?.server == id }) else { return }
+                self.retryUnsaved()
+            }
+        }
+        serverStore.update(id) { server in
+            let before = server.last
+            var last = before ?? LastConnection(date: .now, outcome: .unreachable)
+            if let info = report.info {
+                last.outcome = .connected
+                last.dialect = info.dialect
+                last.encrypted = info.encrypted
+            } else if let error = report.error, error.code != ENEEDAUTH {
+                last.outcome = error.isNotTheSameServer ? .notTheSameServer : error.code == EAUTH ? .signInRefused : .unreachable
+            } else {
+                return
+            }
+            last.date = before.map { $0.outcome == last.outcome && $0.dialect == last.dialect && $0.encrypted == last.encrypted
+                && Date.now.timeIntervalSince($0.date) < 60 ? $0.date : .now } ?? .now
+            server.last = last
+        }
+    }
+}
+
+extension AppModel {
+    /// Where a folder is, for its chip and indexing screen: a saved
+    /// server's folder is a network share named by its share; anything
+    /// else is read from its volume.
+    func location(of folder: URL) -> FolderLocation {
+        guard let place = SMBLocation(folder) else { return FolderLocation.of(folder) }
+        return FolderLocation(kind: .networkShare, volumeName: place.share)
+    }
+
+    /// Photos indexing reads at a time: the server's own setting (SR16)
+    /// for its folders, the indexer's default elsewhere.
+    func indexInFlight(for folder: URL) -> Int {
+        guard let place = SMBLocation(folder), let server = serverStore.server(place.server) else { return Indexer.defaultInFlight }
+        return max(1, server.indexInFlight)
+    }
+
+    /// The saved server a folder is on, if it's on one.
+    func savedServer(of folder: URL) -> SavedServer? {
+        SMBLocation(folder).flatMap { serverStore.server($0.server) }
+    }
+}
+
+extension AppModel {
+    /// The app came back from the background: connections to servers are
+    /// stale (iOS closes a suspended app's sockets), so they're made again,
+    /// and ratings waiting for a server folder are tried again.
+    func serversBackInForeground() {
+        servers.invalidateAll()
+        if unsettled.keys.contains(where: { SMBLocation.isServerURL($0.folder) }) {
+            retryUnsaved()
+        }
+    }
+}
+
+/// What Add Server and Edit Server hold while being filled in.
+struct ServerDraft: Equatable {
+    var name = ""
+    var host = ""
+    var port = "445"
+    var user = ""
+    var domain = ""
+    var password = ""
+    var remembersPassword = true
+    var plan = SavedServer.defaultPlan
+    var indexInFlight = SavedServer.defaultIndexInFlight
+
+    init() {}
+
+    init(_ server: SavedServer) {
+        name = server.name
+        host = server.host
+        port = String(server.port)
+        user = server.user
+        domain = server.domain
+        remembersPassword = server.remembersPassword
+        plan = server.plan
+        indexInFlight = server.indexInFlight
+    }
+
+    var trimmedHost: String { host.trimmingCharacters(in: .whitespaces) }
+    var portNumber: Int? { Int(port.trimmingCharacters(in: .whitespaces)).flatMap { (1 ... 65535).contains($0) ? $0 : nil } }
+
+    /// Address, user and a valid port are there (the password is checked
+    /// by Connect).
+    var isComplete: Bool {
+        !trimmedHost.isEmpty && !trimmedHost.contains("/") && !user.trimmingCharacters(in: .whitespaces).isEmpty && portNumber != nil
+    }
+
+    /// The draft as a saved server with `id`.
+    func server(id: UUID) -> SavedServer {
+        SavedServer(id: id, name: name.trimmingCharacters(in: .whitespaces), host: trimmedHost, port: portNumber ?? 445,
+                    user: user.trimmingCharacters(in: .whitespaces), domain: domain.trimmingCharacters(in: .whitespaces),
+                    plan: plan, indexInFlight: indexInFlight, remembersPassword: remembersPassword)
+    }
+}
+
+extension AppModel {
+    /// Signs in to `server` with `password` (its IPC$ share: no share is
+    /// needed), on a connection of its own. What it agreed to, or why not,
+    /// in words.
+    nonisolated static func testSignIn(_ server: SavedServer, password: String) async -> Result<SMBSessionInfo, SMBError> {
+        await BlockingIO.run {
+            let connection = SMBConnection(server: server.server(share: "IPC$"), password: password, timeout: 10,
+                                           expectedServerGuid: server.serverID)
+            defer { connection.disconnect() }
+            do throws(SMBError) {
+                return .success(try connection.connect())
+            } catch {
+                return .failure(error)
+            }
+        }
+    }
+
+    /// What a failed sign-in says to the user.
+    static func explain(_ error: SMBError, server: SavedServer) -> String {
+        if error.isNotTheSameServer {
+            return "This isn’t the same server as before: another one answers at \(server.address). PhotoX won’t save ratings to it."
+        }
+        if error.code == EAUTH || error.status == SMBStatus.logonFailure {
+            return "\(server.title) didn’t accept the user name or password."
+        }
+        if error.disconnected {
+            return "Can’t reach \(server.address). Check that it’s on and on the same network, and that Local Network is on for PhotoX in Settings → Apps → PhotoX."
+        }
+        return DirectSMBModel.explain(error)
+    }
+
+    /// Add Server: connects first (Connect is the test), and only a sign-in
+    /// that worked is saved (a typo never reaches the Keychain). Returns
+    /// the saved server, or why not.
+    func addServer(_ draft: ServerDraft) async -> Result<SavedServer, ServerFailure> {
+        var server = draft.server(id: UUID())
+        switch await Self.testSignIn(server, password: draft.password) {
+        case .failure(let error):
+            return .failure(ServerFailure(message: Self.explain(error, server: server)))
+        case .success(let info):
+            server.serverID = info.serverGuid
+            server.last = LastConnection(date: .now, outcome: .connected, dialect: info.dialect, encrypted: info.encrypted)
+            do {
+                try servers.passwords.signedIn(server, password: draft.password)
+            } catch {
+                return .failure(ServerFailure(message: "The password couldn’t be saved (\(error))."))
+            }
+            serverStore.save(server)
+            servers.signedIn(server.id)
+            passwordNeeded.remove(server.id)
+            return .success(server)
+        }
+    }
+
+    /// Edit Server. A new address, port, user, domain or password connects
+    /// first and is saved only if that works; a new name or speed saves at
+    /// once. Remember Password moves the password in or out of the Keychain.
+    func editServer(_ id: UUID, _ draft: ServerDraft) async -> ServerFailure? {
+        guard let old = serverStore.server(id) else { return ServerFailure(message: "This server isn’t saved any more.") }
+        var server = draft.server(id: id)
+        server.serverID = old.serverID
+        server.last = old.last
+        server.lastFolder = old.lastFolder
+        let password: String?
+        if !draft.password.isEmpty {
+            password = draft.password
+        } else if !server.sameSignIn(as: old) || server.remembersPassword != old.remembersPassword {
+            password = try? servers.passwords.password(for: old)
+            if password == nil, !server.sameSignIn(as: old) {
+                return ServerFailure(message: "Type the password to sign in with the new details.")
+            }
+        } else {
+            password = nil
+        }
+        if let password, !server.sameSignIn(as: old) || !draft.password.isEmpty {
+            switch await Self.testSignIn(server, password: password) {
+            case .failure(let error): return ServerFailure(message: Self.explain(error, server: server))
+            case .success(let info):
+                server.last = LastConnection(date: .now, outcome: .connected, dialect: info.dialect, encrypted: info.encrypted)
+            }
+        }
+        if let password {
+            do { try servers.passwords.signedIn(server, password: password) } catch {
+                return ServerFailure(message: "The password couldn’t be saved (\(error)).")
+            }
+        }
+        serverStore.save(server)
+        if password != nil {
+            servers.signedIn(id)
+            passwordNeeded.remove(id)
+            retryUnsaved()
+        }
+        return nil
+    }
+
+    /// Sign In for a server that needs its password (none this launch, or
+    /// refused): connects, saves it as Remember Password says, and tries
+    /// the ratings waiting for it again.
+    func signIn(_ id: UUID, password: String, remember: Bool) async -> ServerFailure? {
+        guard var server = serverStore.server(id) else { return ServerFailure(message: "This server isn’t saved any more.") }
+        server.remembersPassword = remember
+        switch await Self.testSignIn(server, password: password) {
+        case .failure(let error):
+            return ServerFailure(message: Self.explain(error, server: server))
+        case .success(let info):
+            server.last = LastConnection(date: .now, outcome: .connected, dialect: info.dialect, encrypted: info.encrypted)
+            if server.serverID == nil { server.serverID = info.serverGuid }
+            do { try servers.passwords.signedIn(server, password: password) } catch {
+                return ServerFailure(message: "The password couldn’t be saved (\(error)).")
+            }
+            serverStore.save(server)
+            servers.signedIn(id)
+            passwordNeeded.remove(id)
+            retryUnsaved()
+            return nil
+        }
+    }
+
+    /// Whether PhotoX has `id`'s password now (memory or Keychain).
+    func hasPassword(_ id: UUID) -> Bool {
+        guard let server = serverStore.server(id) else { return false }
+        return (try? servers.passwords.password(for: server)) != nil
+    }
+
+    /// Folders on `id` with ratings not saved yet: this launch's and those
+    /// the journal kept from earlier ones.
+    func foldersWaiting(on id: UUID) async -> [URL] {
+        var folders = Set(unsettled.keys.map(\.folder))
+        for folder in await queue.journaledFolders { folders.insert(folder) }
+        return folders.filter { SMBLocation($0)?.server == id }.sorted { $0.absoluteString < $1.absoluteString }
+    }
+
+    /// Forget Server, after the user confirmed (and chose to discard any
+    /// ratings still waiting for it): those are discarded, then the
+    /// server, its password and its connections go. Nothing on the server
+    /// changes. False if a waiting rating couldn't be discarded (the server
+    /// stays).
+    func forgetServer(_ id: UUID) async -> Bool {
+        guard !shootOpen(on: id) else { return false }
+        for folder in await foldersWaiting(on: id) {
+            guard (try? await queue.discardFolder(folder)) == true else { return false }
+        }
+        // A shoot opened on it meanwhile keeps it.
+        guard !shootOpen(on: id) else { return false }
+        do {
+            try servers.passwords.forget(id)
+        } catch {
+            return false
+        }
+        serverStore.remove(id)
+        servers.close(id)
+        passwordNeeded.remove(id)
+        return true
+    }
+
+    /// Try Again for a server that wasn't the same (back on its network):
+    /// it's looked at afresh, and its waiting ratings tried again.
+    func lookAgain(_ id: UUID) {
+        servers.lookAgain(id)
+        serverStore.update(id) { server in
+            if server.last?.outcome == .notTheSameServer { server.last?.outcome = .unreachable }
+        }
+        retryUnsaved()
+    }
+
+    /// A window has a shoot open on `id` (Forget waits until it's closed).
+    func shootOpen(on id: UUID) -> Bool {
+        sceneWindowsOpenFolders.contains { SMBLocation($0)?.server == id }
+    }
+
+    /// A browser for `id`'s shares and folders (nil: no password now).
+    func browser(for id: UUID) -> SMBBrowser? {
+        guard let server = serverStore.server(id), let password = try? servers.passwords.password(for: server) else { return nil }
+        return SMBBrowser(base: server.server(share: ""), password: password, expectedServerGuid: server.serverID)
+    }
+
+    /// The folder opened on `id`: a saved server reopens there.
+    func rememberFolder(_ place: SMBLocation) {
+        serverStore.update(place.server) { $0.lastFolder = ServerPlace(share: place.share, path: place.path) }
+    }
+}
+
+struct ServerFailure: Error, Equatable {
+    var message: String
+}

@@ -27,11 +27,14 @@ struct PhotoXMobileApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate {
     lazy var app: AppModel = {
         #if DEBUG
-        AppModel(fileSystem: TestLaunch.fileSystem, photosLibrary: TestLaunch.photosLibrary,
-                 photosAlbums: TestLaunch.photosAlbums, photosRecordURL: TestLaunch.photosRecordURL,
-                 journalURL: TestLaunch.journalURL, labsURL: TestLaunch.labsURL,
-                 cardTestURL: TestLaunch.cardTestURL, defaults: TestLaunch.defaults,
-                 today: TestLaunch.today, switchesIcon: TestLaunch.switchesIcon)
+        let app = AppModel(fileSystem: TestLaunch.fileSystem, photosLibrary: TestLaunch.photosLibrary,
+                           photosAlbums: TestLaunch.photosAlbums, photosRecordURL: TestLaunch.photosRecordURL,
+                           journalURL: TestLaunch.journalURL, labsURL: TestLaunch.labsURL,
+                           cardTestURL: TestLaunch.cardTestURL, serversURL: TestLaunch.serversURL,
+                           passwords: TestLaunch.passwords, defaults: TestLaunch.defaults,
+                           today: TestLaunch.today, switchesIcon: TestLaunch.switchesIcon)
+        TestLaunch.addServer(to: app)
+        return app
         #else
         AppModel()
         #endif
