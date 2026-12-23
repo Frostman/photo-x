@@ -371,20 +371,25 @@ just release
 ### Build the iPhone and iPad app
 
 ```sh
-just bootstrap      # once: also fetches libsmb2 at its pinned commit
-just mobile-gen     # applies PhotoX's libsmb2 patches, makes the Xcode project
+just bootstrap      # once
+just mobile-gen     # makes the Xcode project
 open Apps/PhotoXMobile/PhotoXMobile.xcodeproj
 ```
 
 In Xcode, set your own team and bundle ID under Signing & Capabilities,
 then build and run on your device.
 
-To use a modified libsmb2 (the app ships it under the LGPL 2.1, see
-Settings → Open-Source Licences): edit the library in
-`Packages/PhotoXSMB/Sources/CSMB2/vendor` (fetched, not committed), or add
-a patch to `Packages/PhotoXSMB/patches` and run `just mobile-gen` again;
-then rebuild. A tagged build's exact source is this repository at the
-commit its version names (`v0.<count>.0-<commit>`).
+libsmb2 (LGPL 2.1, see Settings → Open-Source Licences) is in its own
+folder, `Packages/PhotoXSMB/Sources/CSMB2/libsmb2`: the pinned upstream
+commit with PhotoX's changes from `Packages/PhotoXSMB/patches` applied. To
+use a modified libsmb2, edit the files there and rebuild. A build's exact
+source, the library included, is this repository at the commit its version
+names (`v0.<count>.0-<commit>`).
+
+PhotoX's own changes to the library go in as patches: add or change one in
+`Packages/PhotoXSMB/patches`, run `./scripts/fetch-libsmb2.sh` to rebuild
+the folder, and commit both; `just smb-check` confirms the folder is
+exactly upstream plus the patches.
 
 ## Cutting a release
 

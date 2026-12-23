@@ -2,15 +2,16 @@ import CSMB2
 
 /// libsmb2 as built into this framework.
 public enum SMBLibrary {
-    /// The libsmb2 commit this build uses (scripts/fetch-libsmb2.sh), with
-    /// PhotoX's patches on top (`patches`).
+    /// The libsmb2 commit this build uses (Sources/CSMB2/libsmb2, made by
+    /// scripts/fetch-libsmb2.sh), with PhotoX's patches on top (`patches`).
     public static let commit = "e6b47fe4bea553aa4297810f67989d9158555b88"
     /// PhotoX's changes to it, in Packages/PhotoXSMB/patches (one per
     /// patch file, in order).
     public static let patches = ["a rename that can replace an existing file", "setting an open file's times",
                                  "reading what a connection negotiated"]
     /// The patches as built: the first 16 hex digits of the SHA-256 of the
-    /// patch files in order (the fetch script's stamp after the commit).
+    /// patch files in order (after the commit on the `Build:` line of
+    /// Sources/CSMB2/libsmb2/README.PhotoX.md).
     public static let patchDigest = "c55e9529674e119e"
     public static let upstream = "https://github.com/sahlberg/libsmb2"
 

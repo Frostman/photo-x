@@ -18,8 +18,8 @@ packages:
   PhotoXKit:
     path: ../../Packages/PhotoXKit
   # Direct SMB (saved servers): libsmb2 with PhotoX's patches + PhotoX's
-  # Swift layer, one dynamic framework. Its library sources come from
-  # scripts/fetch-libsmb2.sh.
+  # Swift layer, one dynamic framework. The library's sources are in
+  # Packages/PhotoXSMB/Sources/CSMB2/libsmb2 (made by scripts/fetch-libsmb2.sh).
   PhotoXSMB:
     path: ../../Packages/PhotoXSMB
 

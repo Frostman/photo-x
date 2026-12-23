@@ -1,8 +1,9 @@
 libsmb2 — https://github.com/sahlberg/libsmb2
 Used by PhotoX's mobile app (direct SMB), built from the upstream commit pinned
 in scripts/fetch-libsmb2.sh, with PhotoX's changes (Packages/PhotoXSMB/patches,
-under the same licence; each changed file says so at its top). Upstream's
-COPYING, then the LGPL 2.1 text.
+under the same licence; each changed file says so at its top). The library as
+built is in PhotoX's repository, in Packages/PhotoXSMB/Sources/CSMB2/libsmb2.
+Upstream's COPYING, then the LGPL 2.1 text.
 
 ================================================================
 Libsmb2 components fall under separate licences

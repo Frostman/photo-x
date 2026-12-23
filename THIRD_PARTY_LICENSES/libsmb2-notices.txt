@@ -56,7 +56,7 @@ HMAC-MD5 (lib/hmac-md5.c)
 From RFC 2104, "HMAC: Keyed-Hashing for Message Authentication".
 
 ----------------------------------------------------------------
-include/smb2/smb2-ioctl.h (MIT; constants only, fetched with the library)
+include/smb2/smb2-ioctl.h (MIT; constants only, part of the library's folder)
 ----------------------------------------------------------------
 Copyright 2025 Ronnie Sahlberg
 

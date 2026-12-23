@@ -34,9 +34,6 @@ sample*/
 # Bootstrap-materialised vendored deps (regenerate via scripts/bootstrap.sh)
 /ThirdParty/
 /Resources/exiftool/
-# libsmb2's sources and headers (scripts/fetch-libsmb2.sh)
-/Packages/PhotoXSMB/Sources/CSMB2/vendor/
-/Packages/PhotoXSMB/Sources/CSMB2/include/smb2/
 
 # Release artefacts
 *.xcarchive

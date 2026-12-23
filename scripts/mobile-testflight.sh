@@ -75,9 +75,10 @@ DESCRIBE="v${MARKETING}-${SHA9}"
 OUT=build/mobile/testflight
 ARCHIVE="${OUT}/PhotoXMobile.xcarchive"
 rm -rf "${OUT}"; mkdir -p "${OUT}"
-# Fresh from the pinned commit, so what ships is exactly upstream's code
-# (the copy is gitignored: a local edit would pass the clean-tree checks).
-./scripts/fetch-libsmb2.sh --force
+# The committed libsmb2 must be exactly the pinned upstream commit plus
+# PhotoX's patches (it's what the repo offers as the library's source). The
+# clean-tree checks then make the archive match the commit it names.
+./scripts/fetch-libsmb2.sh --check || die "libsmb2 check failed (see above); nothing uploaded"
 (cd "${PROJECT_DIR}" && xcodegen generate --quiet)
 
 log "archive ${DESCRIBE} (build ${BUILD}) → ${OUT}/archive.log"

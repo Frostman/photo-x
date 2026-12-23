@@ -10,13 +10,14 @@ struct SMBLibraryTests {
 
 struct SMBLibraryPinTests {
     /// `SMBLibrary.commit` names the commit actually built in, and the
-    /// fetched sources have PhotoX's patches applied (the stamp is
-    /// `<commit>+<patches' digest>`) exactly when it lists some.
-    @Test func theCommitMatchesTheFetchedSources() throws {
+    /// library's folder has PhotoX's patches applied (its README's last line
+    /// is `Build: <commit>+<patches' digest>`) exactly when it lists some.
+    @Test func theCommitMatchesTheLibrarysFolder() throws {
         let package = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let stamp = package.appending(path: "Sources/CSMB2/vendor/.commit")
-        let fetched = try String(contentsOf: stamp, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = fetched.split(separator: "+").map(String.init)
+        let readme = package.appending(path: "Sources/CSMB2/libsmb2/README.PhotoX.md")
+        let text = try String(contentsOf: readme, encoding: .utf8)
+        let built = try #require(text.split(separator: "\n").last { $0.hasPrefix("Build: ") }).dropFirst("Build: ".count)
+        let parts = built.split(separator: "+").map(String.init)
         #expect(parts.first == SMBLibrary.commit)
         #expect((parts.count == 2) == !SMBLibrary.patches.isEmpty)
         // One description per patch file.
@@ -27,14 +28,14 @@ struct SMBLibraryPinTests {
     }
 
     /// Every holder and year in a copyright line of the library's files
-    /// (sources and the headers fetched with them) is in the notice the app
+    /// (sources and headers) is in the notice the app
     /// shows, and NOTICE says the same. A copyright line the test can't read
     /// fails it, so a new form isn't skipped quietly.
     @Test func theNoticeNamesEveryCopyrightHolderAndYear() throws {
         let package = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fm = FileManager.default
         var files: [URL] = []
-        for folder in ["Sources/CSMB2/vendor/lib", "Sources/CSMB2/vendor/internal", "Sources/CSMB2/include/smb2"] {
+        for folder in ["lib", "include", "include/smb2", "include/apple"].map({ "Sources/CSMB2/libsmb2/" + $0 }) {
             let url = package.appending(path: folder)
             files += try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
                 .filter { ["c", "h"].contains($0.pathExtension) }

@@ -58,10 +58,12 @@ libsmb2 (mobile app only)
             pinned in scripts/fetch-libsmb2.sh with PhotoX's changes
             (Packages/PhotoXSMB/patches, LGPL like the library; each
             changed file says so at its top), compiled into the app's
-            PhotoXSMB.framework. Anyone may modify libsmb2 and rebuild
-            the app from this repository's public source and scripts
-            (LGPL 2.1 § 6). Includes the "RSA Data Security, Inc. MD4
-            Message-Digest Algorithm" and code from RFC 4634 (SHA and
+            PhotoXSMB.framework. The library as built is in its own
+            folder, Packages/PhotoXSMB/Sources/CSMB2/libsmb2. Anyone
+            may modify libsmb2 and rebuild the app from this
+            repository's public source and scripts (LGPL 2.1 § 6).
+            Includes the "RSA Data Security, Inc. MD4 Message-Digest
+            Algorithm" and code from RFC 4634 (SHA and
             HMAC-SHA) and RFC 2104 (HMAC). The app shows all of this
             under Settings → Open-Source Licences. See
             THIRD_PARTY_LICENSES/libsmb2-LGPL-2.1.txt and

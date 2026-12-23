@@ -1,6 +1,6 @@
 // PhotoX's own (Apache-2.0): libsmb2's public API for Swift, and nothing
-// else of libsmb2's (no private header). The headers themselves are fetched
-// with the library (scripts/fetch-libsmb2.sh) into include/smb2.
+// else of libsmb2's (no private header). The headers themselves are the
+// library's, in ../libsmb2/include/smb2 (include/smb2 links there).
 #ifndef CSMB2_H
 #define CSMB2_H
 

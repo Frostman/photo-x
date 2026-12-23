@@ -1,6 +1,7 @@
 #!/bin/bash
-# Idempotent: materialises ThirdParty/libraw/ + Resources/exiftool/ + libsmb2's
-# sources (Packages/PhotoXSMB, for the mobile app), then regenerates the Xcode project.
+# Idempotent: materialises ThirdParty/libraw/ + Resources/exiftool/, then
+# regenerates the Xcode project. (libsmb2, for the mobile app, is committed in
+# Packages/PhotoXSMB/Sources/CSMB2/libsmb2; see scripts/fetch-libsmb2.sh.)
 # Hermetic to this repo — never writes outside $(git rev-parse --show-toplevel), never runs sudo.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -113,9 +114,6 @@ if [[ $FORCE -eq 1 || ! -x Resources/exiftool/exiftool ]]; then
 else
   echo "[bootstrap] ExifTool cached (use --force to refetch)"
 fi
-
-# ── libsmb2 (mobile app: direct SMB) ────────────────────────────────────────
-if [[ $FORCE -eq 1 ]]; then ./scripts/fetch-libsmb2.sh --force; else ./scripts/fetch-libsmb2.sh; fi
 
 # ── Project regen ───────────────────────────────────────────────────────────
 echo "[bootstrap] xcodegen"

@@ -620,11 +620,8 @@ vm-status:
 # which is for the Mac app). Only the dedicated "PhotoX …" simulators are
 # used; see scripts/mobile-sim.sh. Everything builds into build/mobile/.
 
-# Regenerate Apps/PhotoXMobile/PhotoXMobile.xcodeproj from its project.yml,
-# after fetching libsmb2's sources at their pinned commit if they're missing
-# or older (scripts/fetch-libsmb2.sh; a no-op once they're there).
+# Regenerate Apps/PhotoXMobile/PhotoXMobile.xcodeproj from its project.yml.
 mobile-gen:
-    ./scripts/fetch-libsmb2.sh
     cd Apps/PhotoXMobile && xcodegen generate --quiet
 
 # Log: build/mobile/build.log; prints any compiler warnings.
@@ -688,11 +685,20 @@ kit-test:
 # no server. Log: build/smb/test.log.
 # PhotoXSMB (direct SMB: libsmb2 + its Swift layer) unit tests on macOS.
 smb-test:
-    ./scripts/fetch-libsmb2.sh
     mkdir -p build/smb
     swift test --package-path Packages/PhotoXSMB --scratch-path build/smb/.build > build/smb/test.log 2>&1 \
         || { grep -E "error:|✘" build/smb/test.log | head -40; exit 1; }
     grep -E "Test run with|skipped|warning:" build/smb/test.log || true
+
+# libsmb2 is committed, with PhotoX's patches applied, in
+# Packages/PhotoXSMB/Sources/CSMB2/libsmb2. This fetches the pinned commit
+# into build/, applies Packages/PhotoXSMB/patches and compares the result
+# with that folder byte for byte; it writes nothing in the repo. After
+# changing a patch or the pin, ./scripts/fetch-libsmb2.sh rebuilds the
+# folder: review the diff and commit it. mobile-testflight runs this too.
+# Check the committed libsmb2 is exactly upstream plus PhotoX's patches.
+smb-check:
+    ./scripts/fetch-libsmb2.sh --check
 
 # Signs with the App Store Connect API key (cloud signing; Xcode caches a
 # development cert in the login keychain and profiles under ~/Library).
