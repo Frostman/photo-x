@@ -67,6 +67,7 @@ final class DirectSMBModel {
     private(set) var lastFullRun: BenchmarkResult?
     private(set) var lastReadSweep: ReadSweep?
     private(set) var lastWriteSweep: WriteSweep.Result?
+    private(set) var lastSidecarTest: SidecarSaveTest.Result?
     /// Why the write comparison didn't run (shown under its button).
     private(set) var writeProblem: String?
     /// How whole files are read over direct SMB (the benchmarks and the
@@ -618,6 +619,77 @@ final class DirectSMBModel {
             leftover = store.load()
             running = nil
             phase = ""
+        }
+    }
+
+    // MARK: Sidecar saves
+
+    /// Saves ratings into synthetic sidecars the way the app saves them
+    /// (its real write queue and writer) through Files and direct SMB, side
+    /// by side, in the scratch folder both ways (Dangerous, the same checks
+    /// as the export). `minutes`: keep saving that long instead (lock the
+    /// phone, switch apps, leave Wi-Fi meanwhile).
+    func runSidecarTest(minutes: Double? = nil) {
+        guard running == nil, let server = pool?.server, exportProblem == nil, let nativeScratch,
+              let scratchPath = Self.cleanPath(scratch), !scratchPath.isEmpty else { return }
+        // A pool of its own (made again after the background, as the main one).
+        let pool = SMBPool(server: server, password: connectedPassword, size: 2)
+        guard let direct = SMBSidecarFileSystem(pool: pool, scratch: scratchPath) else { return }
+        running = "saves"
+        phase = "Starting…"
+        writeProblem = nil
+        sweepPool = pool
+        let photoPath = Self.cleanPath(folder) ?? folder
+        let host = AppQueueHost()
+        let ways = [
+            SidecarSaveTest.Way(label: "Files", route: LocalTransferRoute(photoFolder: nativeScratch, scratch: nativeScratch),
+                                fs: LocalFileSystem(), url: { nativeScratch.appending(path: $0) }, host: host),
+            SidecarSaveTest.Way(label: "Direct", route: SMBTransferRoute(pool: pool, photoPath: photoPath, scratch: scratchPath),
+                                fs: direct, url: { SMBFileSystem.url(scratchPath + "/" + $0) }, host: host),
+        ]
+        let check = isNetworkShare
+        let store = store
+        let scratchNames = places
+        let stop = Stop()
+        task = Task {
+            let started = nativeScratch.startAccessingSecurityScopedResource()
+            // The same refusals as the export.
+            let refusal = await BlockingIO.run { () -> String? in
+                guard check(nativeScratch) else { return "the scratch folder in Files isn’t on a network share" }
+                guard let local = try? LocalFileSystem().names(in: nativeScratch),
+                      let remote = try? pool.use({ try $0.list(scratchPath) }).map(\.name) else {
+                    return "couldn’t list the scratch folder both ways"
+                }
+                if (local + remote).contains(where: Self.isPhoto) { return "the scratch folder has photos in it: pick an empty one" }
+                return nil
+            }
+            if let refusal {
+                writeProblem = refusal
+            } else {
+                let result = await withTaskCancellationHandler {
+                    await SidecarSaveTest.run(ways, minutes: minutes, store: store, scratchNames: scratchNames,
+                                              cancelled: { stop.requested },
+                                              progress: { phase in Task { @MainActor in self.showSaves(phase) } })
+                } onCancel: { stop.request() }
+                lastSidecarTest = result
+                writeProblem = result.refused
+            }
+            if started { nativeScratch.stopAccessingSecurityScopedResource() }
+            sweepPool = nil
+            Task.detached { pool.disconnect() }
+            leftover = store.load()
+            running = nil
+            phase = ""
+        }
+    }
+
+    private func showSaves(_ phase: SidecarSaveTest.Phase) {
+        guard running == "saves" else { return }
+        self.phase = switch phase {
+        case .preparing: "Making its folder and photos…"
+        case .saving(let n, let of, let way): "Save \(n) of \(of) · \(way)"
+        case .checking: "Checking…"
+        case .cleaning: "Cleaning up…"
         }
     }
 

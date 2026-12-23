@@ -76,7 +76,7 @@ struct DirectSMBView: View {
             Section {
                 Link("libsmb2 (LGPL 2.1)", destination: URL(string: "https://github.com/sahlberg/libsmb2")!)
             } footer: {
-                Text("Direct SMB uses libsmb2 by Ronnie Sahlberg, under the GNU Lesser General Public License 2.1, built unmodified from commit \(String(SMBLibrary.commit.prefix(9))) into its own framework. Includes the RSA Data Security, Inc. MD4 Message-Digest Algorithm.")
+                Text("Direct SMB uses libsmb2 by Ronnie Sahlberg, under the GNU Lesser General Public License 2.1, built from commit \(String(SMBLibrary.commit.prefix(9))) into its own framework, with PhotoX’s change (\(SMBLibrary.patches.joined(separator: "; ")); its source is in PhotoX’s repository, Packages/PhotoXSMB/patches). Includes the RSA Data Security, Inc. MD4 Message-Digest Algorithm.")
             }
         }
         .navigationTitle("Direct SMB")
@@ -154,7 +154,7 @@ struct DirectSMBView: View {
 
     private var benchmarkSection: some View {
         Section {
-            if ["transfer", "full", "reads", "writes"].contains(model.running) {
+            if ["transfer", "full", "reads", "writes", "saves"].contains(model.running) {
                 HStack {
                     ProgressView()
                     Text(model.phase).monospacedDigit().accessibilityIdentifier("smb.progress")
@@ -172,8 +172,16 @@ struct DirectSMBView: View {
                     Button("Compare write settings", systemImage: "square.and.pencil") { model.runWriteSweep() }
                         .disabled(!model.connected || model.running != nil || exportProblem != nil)
                         .accessibilityIdentifier("smb.compareWriteSettings")
+                    Button("Test sidecar saves", systemImage: "star.square.on.square") { model.runSidecarTest() }
+                        .disabled(!model.connected || model.running != nil || exportProblem != nil)
+                        .accessibilityIdentifier("smb.testSaves")
+                    Button("Keep saving for \(soakMinutes) minutes", systemImage: "clock.arrow.circlepath") {
+                        model.runSidecarTest(minutes: Double(soakMinutes))
+                    }
+                    .disabled(!model.connected || model.running != nil || exportProblem != nil)
+                    .accessibilityIdentifier("smb.keepSaving")
                     if let problem = model.writeProblem {
-                        Text("Write settings not run: \(problem).").font(.caption).foregroundStyle(.orange)
+                        Text("Not run: \(problem).").font(.caption).foregroundStyle(.orange)
                     }
                     if let exportProblem, model.connected {
                         Text(exportProblem).font(.caption).foregroundStyle(.secondary)
@@ -194,6 +202,12 @@ struct DirectSMBView: View {
             }
             .disabled(model.running != nil)
             .accessibilityIdentifier("smb.readPlan")
+            if let saves = model.lastSidecarTest {
+                NavigationLink("Last sidecar save test") {
+                    SidecarSaveTestView(result: saves, header: model.sweepHeader)
+                }
+                .accessibilityIdentifier("smb.savesResult")
+            }
             if let writes = model.lastWriteSweep {
                 NavigationLink("Last write settings comparison") {
                     WriteSweepView(result: writes, header: model.sweepHeader)
@@ -222,7 +236,10 @@ struct DirectSMBView: View {
                 the same folder through Files to compare. Read settings: each photo read whole through Files and with every \
                 direct setting (one request at a time, or in pieces on several connections at once), back to back, \
                 before the next photo, so the Wi-Fi affects them alike. Write settings (TestFlight): synthetic files of your photos' sizes written through Files and with \
-                each direct setting, side by side, into the scratch folder both ways, read back and removed. Whole files: how Compare reads, the export and \
+                each direct setting, side by side, into the scratch folder both ways, read back and removed. Sidecar saves (TestFlight): ratings saved \
+                as the app saves them (its real write queue and writer) into synthetic sidecars in the scratch folder, Files and direct taking turns; \
+                an interrupted save and a change made elsewhere are checked too; Keep saving runs one save every 2 seconds (as long as Reliability’s Length) to lock the \
+                phone or leave Wi-Fi meanwhile. Whole files: how Compare reads, the export and \
                 the whole-app run read and write whole files (not the reliability test); the whole-app run indexes \
                 \(DirectSMBModel.directIndexInFlight) photos at a time.
                 """)
@@ -307,6 +324,27 @@ struct DirectSMBView: View {
         let bounds = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds }.first
             ?? CGRect(x: 0, y: 0, width: 1000, height: 1000)
         return Int(max(bounds.width, bounds.height) * displayScale)
+    }
+}
+
+/// A sidecar save test, as text to read and share.
+struct SidecarSaveTestView: View {
+    let result: SidecarSaveTest.Result
+    let header: [(String, String)]
+
+    var body: some View {
+        let text = SidecarSaveTest.text(result, header: header)
+        ScrollView([.vertical, .horizontal]) {
+            Text(text)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .padding()
+                .accessibilityIdentifier("smb.savesText")
+        }
+        .navigationTitle("Sidecar saves")
+        .toolbar {
+            ShareLink(item: text)
+        }
     }
 }
 

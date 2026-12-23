@@ -2,6 +2,7 @@ import Foundation
 import PhotoXFiles
 import PhotoXLabs
 import PhotoXSMB
+import PhotoXSidecar
 import Testing
 @testable import PhotoXMobile
 
@@ -394,6 +395,79 @@ struct DirectSMBServerTests {
         }
         #expect(!message.isEmpty)
         await browser.close()
+    }
+
+    /// Ratings saved the way the app saves them, by its real write queue
+    /// and writer, over direct SMB (and locally, standing in for Files):
+    /// every save lands, an interrupted save and a change made elsewhere
+    /// are handled, nothing is left in scratch/.
+    @Test func sidecarSavesLandOverDirectSMB() async throws {
+        let pool = SMBPool(server: t.server, password: t.password, size: 2, timeout: 5)
+        defer { pool.disconnect() }
+        let direct = try #require(SMBSidecarFileSystem(pool: pool, scratch: "scratch"))
+        let localScratch = t.root.appending(path: "scratch")
+        final class Host: SidecarQueueHost {
+            func beginAccess(to folder: URL) {}
+            func endAccess(to folder: URL) {}
+            func beginBackgroundWork() {}
+            func endBackgroundWork() {}
+        }
+        let ways = [
+            SidecarSaveTest.Way(label: "Local", route: LocalTransferRoute(photoFolder: localScratch, scratch: localScratch),
+                                fs: LocalFileSystem(), url: { localScratch.appending(path: $0) }, host: Host()),
+            SidecarSaveTest.Way(label: "Direct", route: SMBTransferRoute(pool: pool, photoPath: "shoot", scratch: "scratch"),
+                                fs: direct, url: { SMBFileSystem.url("scratch/" + $0) }, host: Host()),
+        ]
+        let store = TransferRecordStore(url: nil)
+        let result = await SidecarSaveTest.run(ways, photos: 3, rounds: 2, store: store, cancelled: { false })
+        for row in result.rows {
+            #expect(row.saved == 6 && row.asked == 6 && row.wrongOnDisk == 0, "\(row.label): \(row.errors)")
+            #expect(row.leftoverHandled == true && row.conflictHandled == true, "\(row.label): \(row.errors)")
+        }
+        #expect(result.passed && result.leftBehind.isEmpty && result.foreign.isEmpty, "\(result)")
+        #expect(store.load() == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: localScratch.path).isEmpty)
+    }
+
+    /// The SMB sidecar side opens only the benchmark's own run folders,
+    /// and touches only sidecar names (removes only temp files).
+    @Test func directSidecarWritesStayInTheBenchmarksFolders() throws {
+        let pool = SMBPool(server: t.server, password: t.password, size: 1, timeout: 5)
+        defer { pool.disconnect() }
+        let fs = try #require(SMBSidecarFileSystem(pool: pool, scratch: "scratch"))
+        #expect(SMBSidecarFileSystem(pool: pool, scratch: "") == nil, "never the share's top level")
+        let volume = fs.identity
+        for path in ["shoot", "scratch", "scratch/other", "scratch/photox-bench-abcd1234-files", "scratch/photox-bench-ABCD1234-direct",
+                     "scratch/photox-bench-abcd1234-direct/../../shoot"] {
+            #expect(throws: FileSystemError.self, "\(path)") {
+                try fs.withFolder(SMBFileSystem.url(path), on: volume) { _ in }
+            }
+            #expect(try fs.volumeIdentity(of: SMBFileSystem.url(path)) == nil, "\(path)")
+        }
+        let run = "scratch/photox-bench-abcd1234-direct"
+        try pool.use { try $0.makeFolder(run) }
+        defer { try? pool.use { try $0.removeFolder(run) } }
+        let other = VolumeIdentity(kind: .shareSource, value: "photox-smb://elsewhere:445/share")
+        #expect(throws: FileSystemError.self) { try fs.withFolder(SMBFileSystem.url(run), on: other) { _ in } }
+        try fs.withFolder(SMBFileSystem.url(run), on: volume) { folder in
+            #expect(throws: FileSystemError.self) { _ = try folder.createNew("bench-1.HIF", contents: Data([1])) }
+            #expect(throws: FileSystemError.self) { _ = try folder.createNew("../bench-1.xmp", contents: Data([1])) }
+            #expect(try folder.read("bench-1.xmp") == nil)
+            #expect(try folder.exists("bench-1.xmp") == false)
+            _ = try folder.createNew("bench-1.xmp", contents: Data("a".utf8))
+            #expect(throws: FileSystemError.self) { try folder.remove("bench-1.xmp") }
+            do {
+                _ = try folder.createNew("bench-1.xmp", contents: Data("b".utf8))
+                Issue.record("created over an existing sidecar")
+            } catch let error as FileSystemError {
+                #expect(error.operation == .create && error.code == EEXIST)
+            }
+            _ = try folder.createNew(".bench-1.xmp.photox-next", contents: Data("b".utf8))
+            try folder.rename(".bench-1.xmp.photox-next", to: "bench-1.xmp", replacing: true)
+            #expect(try folder.read("bench-1.xmp") == Data("b".utf8))
+            #expect(try folder.exists(".bench-1.xmp.photox-next") == false)
+        }
+        try pool.use { try $0.removeFile(run + "/bench-1.xmp") }
     }
 
     /// A route refuses anything outside its run folder, whatever it's given.
