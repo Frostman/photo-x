@@ -4,7 +4,10 @@
 # Only the client library is copied (lib/ and its headers; LGPL-2.1-or-later,
 # see THIRD_PARTY_LICENSES/libsmb2-LGPL-2.1.txt), never DCE/RPC, examples or
 # tests. The copied files are gitignored: this script is how a clone gets them
-# (run by scripts/bootstrap.sh and before every mobile build).
+# (run by scripts/bootstrap.sh and before every mobile build). PhotoX's own
+# patches to the library (Packages/PhotoXSMB/patches/*.patch, LGPL like the
+# library; each changed file says so at its top) are applied on top, in name
+# order; a changed patch fetches again.
 # Hermetic to this repo: writes only inside Packages/PhotoXSMB and a temp
 # folder under build/ that it removes; never runs sudo.
 set -euo pipefail
@@ -18,6 +21,14 @@ LIBSMB2_REPO="https://github.com/sahlberg/libsmb2.git"
 
 DEST=Packages/PhotoXSMB/Sources/CSMB2
 STAMP="$DEST/vendor/.commit"
+PATCHES=(Packages/PhotoXSMB/patches/*.patch)
+[[ -e "${PATCHES[0]}" ]] || PATCHES=()
+# What's built: the commit, and a digest of the patches applied to it.
+if [[ ${#PATCHES[@]} -gt 0 ]]; then
+  BUILT="$LIBSMB2_COMMIT+$(cat "${PATCHES[@]}" | shasum -a 256 | cut -c1-16)"
+else
+  BUILT="$LIBSMB2_COMMIT"
+fi
 
 FORCE=0
 for a in "$@"; do
@@ -27,7 +38,7 @@ for a in "$@"; do
   esac
 done
 
-if [[ $FORCE -eq 0 && -f "$STAMP" && "$(cat "$STAMP")" == "$LIBSMB2_COMMIT" \
+if [[ $FORCE -eq 0 && -f "$STAMP" && "$(cat "$STAMP")" == "$BUILT" \
       && -f "$DEST/include/smb2/libsmb2.h" ]]; then
   exit 0
 fi
@@ -47,6 +58,11 @@ if [[ "$ACTUAL" != "$LIBSMB2_COMMIT" ]]; then
   exit 1
 fi
 SRC="$WORK/src"
+# (Bash 3.2 with set -u: an empty array can't be expanded plainly.)
+for patch in ${PATCHES[@]+"${PATCHES[@]}"}; do
+  echo "[libsmb2]   applying $(basename "$patch")"
+  git -C "$SRC" apply --whitespace=nowarn "$PWD/$patch"
+done
 
 # Staged next to the source first, then moved in: a failed copy never
 # leaves a half-filled folder behind a valid stamp.
@@ -60,7 +76,7 @@ cp "$SRC/include/apple/config.h" "$STAGE/vendor/internal/config.h"
 # The public headers, under include/ so Swift sees them as <smb2/…>.
 cp "$SRC"/include/smb2/*.h "$STAGE/smb2/"
 cp "$SRC/COPYING" "$SRC/LICENCE-LGPL-2.1.txt" "$STAGE/vendor/"
-echo "$LIBSMB2_COMMIT" > "$STAGE/vendor/.commit"
+echo "$BUILT" > "$STAGE/vendor/.commit"
 # Fresh copy: nothing left from an older pin.
 rm -rf "$DEST/vendor" "$DEST/include/smb2"
 mv "$STAGE/vendor" "$DEST/vendor"

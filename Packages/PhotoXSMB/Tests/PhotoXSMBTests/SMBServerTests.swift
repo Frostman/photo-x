@@ -182,6 +182,42 @@ struct SMBServerTests {
         #expect(try connection.list("scratch").isEmpty)
     }
 
+    /// A sidecar's save: the temp file renamed over the existing file only
+    /// when asked; without, an existing name is EEXIST (not a lost
+    /// connection: still the first connect) and nothing changes. A missing
+    /// source is refused. (This test server drops the connection when the
+    /// first request of a compound fails, where real servers answer "not
+    /// found"; either is accepted there.)
+    @Test func renameReplacesOnlyWhenAsked() throws {
+        let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let run = "scratch/photox-bench-\(UUID().uuidString.prefix(8).lowercased())"
+        try connection.makeFolder(run)
+        let old = Data("old sidecar".utf8), new = Data("new sidecar, longer than the old one".utf8)
+        try connection.create("\(run)/DSC00001.xmp", data: old)
+        try connection.create("\(run)/.DSC00001.xmp.photox-next", data: new)
+        do {
+            try connection.rename("\(run)/.DSC00001.xmp.photox-next", to: "\(run)/DSC00001.xmp")
+            Issue.record("renamed over an existing file without replacing")
+        } catch {
+            #expect(error.code == EEXIST && !error.disconnected, "\(error)")
+        }
+        #expect(try connection.read("\(run)/DSC00001.xmp") == old)
+        #expect(connection.counts.connects == 1)
+        try connection.rename("\(run)/.DSC00001.xmp.photox-next", to: "\(run)/DSC00001.xmp", replacing: true)
+        #expect(try connection.read("\(run)/DSC00001.xmp") == new)
+        #expect(try connection.list(run).map(\.name) == ["DSC00001.xmp"], "the temp file is gone")
+        do {
+            try connection.rename("\(run)/.missing.xmp.photox-next", to: "\(run)/DSC00001.xmp", replacing: true)
+            Issue.record("renamed a missing file")
+        } catch {
+            #expect(error.code == ENOENT || error.disconnected, "\(error)")
+        }
+        #expect(try connection.read("\(run)/DSC00001.xmp") == new)
+        try connection.removeFile("\(run)/DSC00001.xmp")
+        try connection.removeFolder(run)
+        #expect(try connection.list("scratch").isEmpty)
+    }
+
     /// Refused; when the server says why (LOGON_FAILURE), not as a lost
     /// connection, since retrying wouldn't help. (The impacket test server
     /// answers a wrong password with a reply libsmb2 can't parse, so there

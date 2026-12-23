@@ -1,0 +1,139 @@
+PhotoX patch to libsmb2 (LGPL-2.1-or-later, like the library it changes).
+Adds smb2_rename_ex / smb2_rename_ex_async: a rename that can replace an
+existing file (FileRenameInformation ReplaceIfExists), which saving a
+sidecar over SMB needs. smb2_rename and smb2_rename_async are unchanged.
+Applied by scripts/fetch-libsmb2.sh to the pinned commit.
+
+diff --git a/include/smb2/libsmb2.h b/include/smb2/libsmb2.h
+index ebfd716..b10f66f 100644
+--- a/include/smb2/libsmb2.h
++++ b/include/smb2/libsmb2.h
+@@ -1,3 +1,5 @@
++/* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
++ * a rename that can replace an existing file (ReplaceIfExists). */
+ /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
+ /*
+    Copyright (C) 2016 by Ronnie Sahlberg <ronniesahlberg@gmail.com>
+@@ -1311,6 +1313,17 @@ int smb2_rename_async(struct smb2_context *smb2, const char *oldpath,
+ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
+                 const char *newpath);
+ 
++/*
++ * Like rename, but when replace is non-zero an existing newpath is
++ * replaced (FileRenameInformation's ReplaceIfExists). smb2_rename and
++ * smb2_rename_async never replace.
++ */
++int smb2_rename_ex_async(struct smb2_context *smb2, const char *oldpath,
++                         const char *newpath, int replace,
++                         smb2_command_cb cb, void *cb_data);
++int smb2_rename_ex(struct smb2_context *smb2, const char *oldpath,
++                   const char *newpath, int replace);
++
+ /*
+  * Async link()
+  *
+diff --git a/lib/libsmb2.c b/lib/libsmb2.c
+index 7daa0a4..0c528bc 100644
+--- a/lib/libsmb2.c
++++ b/lib/libsmb2.c
+@@ -1,3 +1,5 @@
++/* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
++ * a rename that can replace an existing file (ReplaceIfExists). */
+ /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
+ /*
+    Copyright (C) 2016 by Ronnie Sahlberg <ronniesahlberg@gmail.com>
+@@ -3352,7 +3354,7 @@ new_name_cb_1(struct smb2_context *smb2, int status,
+ static int
+ smb2_new_name_async(struct smb2_context *smb2, const char *oldpath,
+                     const char *newpath, uint8_t file_info_class,
+-                    uint32_t desired_access,
++                    uint32_t desired_access, uint8_t replace_if_exist,
+                     smb2_command_cb cb, void *cb_data)
+ {
+         struct new_name_cb_data *new_name_data;
+@@ -3413,11 +3415,11 @@ smb2_new_name_async(struct smb2_context *smb2, const char *oldpath,
+         si_req.additional_information = 0;
+         memcpy(si_req.file_id, compound_file_id, SMB2_FD_SIZE);
+         if (file_info_class == SMB2_FILE_LINK_INFORMATION) {
+-                ln_info.replace_if_exist = 0;
++                ln_info.replace_if_exist = replace_if_exist;
+                 ln_info.file_name = new_name_data->newpath;
+                 si_req.input_data = &ln_info;
+         } else {
+-                rn_info.replace_if_exist = 0;
++                rn_info.replace_if_exist = replace_if_exist;
+                 rn_info.file_name = new_name_data->newpath;
+                 si_req.input_data = &rn_info;
+         }
+@@ -3458,17 +3460,26 @@ smb2_new_name_async(struct smb2_context *smb2, const char *oldpath,
+ }
+ 
+ int
+-smb2_rename_async(struct smb2_context *smb2, const char *oldpath,
+-                  const char *newpath, smb2_command_cb cb, void *cb_data)
++smb2_rename_ex_async(struct smb2_context *smb2, const char *oldpath,
++                     const char *newpath, int replace,
++                     smb2_command_cb cb, void *cb_data)
+ {
+         return smb2_new_name_async(smb2, oldpath, newpath,
+                                    SMB2_FILE_RENAME_INFORMATION,
+                                    SMB2_GENERIC_READ |
+                                    SMB2_FILE_READ_ATTRIBUTES |
+                                    SMB2_DELETE,
++                                   replace ? 1 : 0,
+                                    cb, cb_data);
+ }
+ 
++int
++smb2_rename_async(struct smb2_context *smb2, const char *oldpath,
++                  const char *newpath, smb2_command_cb cb, void *cb_data)
++{
++        return smb2_rename_ex_async(smb2, oldpath, newpath, 0, cb, cb_data);
++}
++
+ int
+ smb2_link_async(struct smb2_context *smb2, const char *oldpath,
+                 const char *newpath, smb2_command_cb cb, void *cb_data)
+@@ -3477,7 +3488,7 @@ smb2_link_async(struct smb2_context *smb2, const char *oldpath,
+          * access to the source file. */
+         return smb2_new_name_async(smb2, oldpath, newpath,
+                                    SMB2_FILE_LINK_INFORMATION,
+-                                   SMB2_FILE_READ_ATTRIBUTES,
++                                   SMB2_FILE_READ_ATTRIBUTES, 0,
+                                    cb, cb_data);
+ }
+ 
+diff --git a/lib/sync.c b/lib/sync.c
+index fa20566..3fc51b4 100644
+--- a/lib/sync.c
++++ b/lib/sync.c
+@@ -1,3 +1,5 @@
++/* Modified for PhotoX, 2026-12-22: smb2_rename_ex / smb2_rename_ex_async,
++ * a rename that can replace an existing file (ReplaceIfExists). */
+ /* -*-  mode:c; tab-width:8; c-basic-offset:8; indent-tabs-mode:nil;  -*- */
+ /*
+    Copyright (C) 2016 by Ronnie Sahlberg <ronniesahlberg@gmail.com>
+@@ -895,6 +897,12 @@ int smb2_stat(struct smb2_context *smb2, const char *path,
+ 
+ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
+                 const char *newpath)
++{
++        return smb2_rename_ex(smb2, oldpath, newpath, 0);
++}
++
++int smb2_rename_ex(struct smb2_context *smb2, const char *oldpath,
++                   const char *newpath, int replace)
+ {
+         struct sync_cb_data *cb_data;
+         int rc = 0;
+@@ -905,8 +913,8 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
+                 return -ENOMEM;
+         }
+ 
+-	rc = smb2_rename_async(smb2, oldpath, newpath,
+-                               sync_generic_status_cb, cb_data);
++	rc = smb2_rename_ex_async(smb2, oldpath, newpath, replace,
++                                  sync_generic_status_cb, cb_data);
+         if (rc < 0) {
+                 goto out;
+ 	}

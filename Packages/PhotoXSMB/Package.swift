@@ -5,7 +5,8 @@
 // - CSMB2: libsmb2, the SMB client library (LGPL-2.1-or-later), compiled from
 //   its own sources. They aren't in the repo: scripts/fetch-libsmb2.sh puts
 //   them in Sources/CSMB2/vendor and Sources/CSMB2/include/smb2 at a pinned
-//   commit (gitignored). Only include/shim.h, include/module.modulemap and
+//   commit (gitignored), with PhotoX's patches (patches/, LGPL like the
+//   library) applied. Only include/shim.h, include/module.modulemap and
 //   photox/ are PhotoX's own.
 // - PhotoXSMB: PhotoX's Swift layer over it (Apache-2.0, like the rest).
 //

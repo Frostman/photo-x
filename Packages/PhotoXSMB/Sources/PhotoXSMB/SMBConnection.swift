@@ -363,6 +363,25 @@ public final class SMBConnection: @unchecked Sendable {
         }
     }
 
+    /// Whether a file is there, by opening it for reading and closing it
+    /// (a folder throws): one request when it isn't there
+    /// (where `stat`'s compound is one either way, but some servers drop
+    /// the connection when a compound's first request fails). A missing
+    /// folder on the way is an error (`objectPathNotFound`), not false.
+    public func exists(_ path: String) throws(SMBError) -> Bool {
+        try run("stat", path) { context throws(SMBError) in
+            guard let file = smb2_open(context, path, O_RDONLY) else {
+                let error = capture("stat", path, context)
+                if !error.disconnected, error.status == SMBStatus.objectNameNotFound || error.status == SMBStatus.noSuchFile {
+                    return false
+                }
+                throw error
+            }
+            smb2_close(context, file)
+            return true
+        }
+    }
+
     public func stat(_ path: String) throws(SMBError) -> SMBEntry {
         try run("stat", path) { context throws(SMBError) in
             try statEntry(path, context)
@@ -579,11 +598,15 @@ public final class SMBConnection: @unchecked Sendable {
         }
     }
 
-    /// Renames within the share; never over an existing name.
-    public func rename(_ from: String, to: String) throws(SMBError) {
+    /// Renames a file or folder within the share. `replacing`: over an
+    /// existing `to` in one step (a sidecar's finished temp file over the
+    /// sidecar; libsmb2's smb2_rename_ex, PhotoX's patch); otherwise an
+    /// existing `to` fails with EEXIST. A refusal (exists, in use, access
+    /// denied) isn't a lost connection.
+    public func rename(_ from: String, to: String, replacing: Bool = false) throws(SMBError) {
         try run("rename", from) { context throws(SMBError) in
             try Self.check(to, "rename")
-            guard smb2_rename(context, from, to) == 0 else { throw capture("rename", from, context) }
+            guard smb2_rename_ex(context, from, to, replacing ? 1 : 0) == 0 else { throw capture("rename", from, context) }
         }
     }
 
