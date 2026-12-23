@@ -94,7 +94,8 @@ struct ServerSharesView: View {
 
 /// A folder on a saved server, like Files: its subfolders with what's in
 /// them, and when it holds photos, **Open “…”** (or, choosing an export
-/// target, **Export Here** in any folder).
+/// target, **Export Here** in any folder). **New Folder** makes an empty
+/// folder here, named by the user (never replacing one).
 struct ServerFolderView: View {
     let app: AppModel
     let id: UUID
@@ -105,6 +106,11 @@ struct ServerFolderView: View {
     @State private var attempt = 0
     /// Try Again was tapped (attempt) since the last listing.
     @State private var listedFor = -1
+    @State private var naming = false
+    @State private var newName = ""
+    @State private var making = false
+    /// Why New Folder didn't make it.
+    @State private var failure: String?
 
     var body: some View {
         let place = listing.place
@@ -122,15 +128,8 @@ struct ServerFolderView: View {
                     }
                 case .loaded:
                     if listing.here.photos > 0 {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(SMBFolderSummary(photos: listing.here.photos).text)
-                                    .accessibilityIdentifier("servers.browse.photos")
-                                protection
-                            }
-                        } icon: {
-                            Image(systemName: "photo.on.rectangle")
-                        }
+                        Label(SMBFolderSummary(photos: listing.here.photos).text, systemImage: "photo.on.rectangle")
+                            .accessibilityIdentifier("servers.browse.photos")
                     } else if listing.folders.isEmpty {
                         ContentUnavailableView("Empty Folder", systemImage: "folder",
                                                description: Text(listing.here.otherFiles > 0
@@ -141,8 +140,9 @@ struct ServerFolderView: View {
             } header: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(app.serverStore.server(id)?.title ?? browser.base.host) › \(place.trail)")
+                    // The share's protection, once (with the cipher when encrypted).
                     if let info = listing.info {
-                        ServerLock(encrypted: info.encrypted).accessibilityIdentifier("servers.browse.headerLock")
+                        ServerLock(encrypted: info.encrypted, cipher: info.cipher).accessibilityIdentifier("servers.browse.lock")
                     }
                 }
                 .textCase(nil)
@@ -175,10 +175,42 @@ struct ServerFolderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { bottomBar }
         .toolbar {
+            if listing.state == .loaded, usable {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        newName = ""
+                        naming = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                    }
+                    // Not while the server waits for a sign-in: a refused
+                    // password is never sent again without the user.
+                    .disabled(making || app.servers.needsSignIn(id))
+                    .accessibilityLabel("New Folder")
+                    .accessibilityIdentifier("servers.newFolder")
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink(value: ServersRoute.info(id)) { Image(systemName: "info.circle") }
                     .accessibilityLabel("Server Info")
             }
+        }
+        .alert("New Folder", isPresented: $naming) {
+            TextField("Name", text: $newName)
+                .autocorrectionDisabled()
+            Button("Cancel", role: .cancel) {}
+            // A name already listed here can't be created (so no second
+            // alert while this one goes). An alert's message is fixed once
+            // shown, so it says so up front.
+            Button("Create") { makeFolder() }
+                .disabled(SMBBrowser.newFolderName(newName).map(listing.lists) ?? true)
+        } message: {
+            Text("An empty folder in “\(place.name)”, with a name not already used there.")
+        }
+        .alert("Couldn’t Make the Folder", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
         }
         .task(id: attempt) {
             // A failed listing is listed again only by Try Again (a refused
@@ -199,12 +231,28 @@ struct ServerFolderView: View {
         return AppModel.explain(error, server: server)
     }
 
-    @ViewBuilder private var protection: some View {
-        if let info = listing.info {
-            ServerLock(encrypted: info.encrypted)
-                .font(.caption)
-                .accessibilityIdentifier("servers.browse.lock")
-            if info.encrypted { Text(info.cipher ?? "").font(.caption2).foregroundStyle(.secondary) }
+    private func makeFolder() {
+        guard let name = SMBBrowser.newFolderName(newName) else { return }
+        making = true
+        Task {
+            let outcome = await browser.makeFolder(named: name, in: listing)
+            making = false
+            guard case .failure(let error) = outcome else { return }
+            app.browsingFailed(id, error)
+            failure = Self.newFolderWords(error, name: name) ?? words(error) ?? SMBBrowser.explain(error)
+        }
+    }
+
+    /// New Folder's own refusals, before the general ones.
+    static func newFolderWords(_ error: SMBError, name: String) -> String? {
+        if error.code == EEXIST || error.status == SMBStatus.objectNameCollision {
+            return "Something named “\(name)” is already there."
+        }
+        switch error.status {
+        case SMBStatus.accessDenied: return "The server doesn’t let this user make folders here."
+        case SMBStatus.diskFull: return "The server is full."
+        case 0xC000_0033: return "The server doesn’t accept that name."  // OBJECT_NAME_INVALID
+        default: return nil
         }
     }
 

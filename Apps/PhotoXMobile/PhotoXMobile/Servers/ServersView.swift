@@ -329,15 +329,18 @@ struct ServerRow: View {
 /// connection, open for one that isn't; nothing when it isn't known.
 struct ServerLock: View {
     let encrypted: Bool?
+    /// The cipher, after "Encrypted" ("Encrypted · AES-128-CCM").
+    var cipher: String? = nil
 
     var body: some View {
         if let encrypted {
-            Label(encrypted ? "Encrypted" : "Not encrypted", systemImage: encrypted ? "lock.fill" : "lock.open")
+            let words = encrypted ? (cipher.map { "Encrypted · \($0)" } ?? "Encrypted") : "Not encrypted"
+            Label(words, systemImage: encrypted ? "lock.fill" : "lock.open")
                 .foregroundStyle(encrypted ? Color.secondary : Color.orange)
                 .labelStyle(.titleAndIcon)
                 // The words, not the icon's own name ("Unlock").
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(encrypted ? "Encrypted" : "Not encrypted")
+                .accessibilityLabel(words)
         }
     }
 }

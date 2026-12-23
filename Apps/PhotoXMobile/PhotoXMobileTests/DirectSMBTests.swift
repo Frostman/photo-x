@@ -135,6 +135,12 @@ struct DirectSMBTests {
         #expect(SMBFolderSummary(photos: 1906, folders: 2).text == "2 folders · \(1906.formatted()) photos")
         #expect(SMBBrowser.openable("2026-12-14 Shoot"))
         for name in ["", ".", "..", "a:b", "a\\b", " lead", "trail ", "a/b"] { #expect(!SMBBrowser.openable(name), "\(name)") }
+        // New Folder: trimmed; nothing PhotoX couldn't open or wouldn't list.
+        #expect(SMBBrowser.newFolderName("  Selects ") == "Selects")
+        for name in ["", "  ", ".hidden", "@eaDir", "a/b", "a:b", "..", "a*", "a?", "a\"b", "a<b", "a>b", "a|b", "a\u{7}b", "Selects.",
+                     String(repeating: "x", count: 256)] {
+            #expect(SMBBrowser.newFolderName(name) == nil, "\(name)")
+        }
         let place = SMBPlace(share: "Shoots", path: "")
         #expect(place.name == "Shoots" && place.child("2026").child("A").path == "2026/A")
         #expect(place.child("2026").child("A").trail == "Shoots › 2026 › A")
@@ -387,6 +393,65 @@ struct DirectSMBServerTests {
         #expect(await listing.here == SMBFolderSummary(photos: 1, folders: folders.count))
         #expect(await listing.countMs != nil)
         #expect(await browser.listing(for: place) === listing, "kept for Back")
+        await browser.close()
+    }
+
+    /// New Folder makes one empty folder where the user is, listed at once
+    /// (sorted, empty); a name that's there is refused, never replaced, and
+    /// what was there is untouched.
+    @Test func newFolderMakesAnEmptyFolderAndNeverReplacesOne() async throws {
+        let local = t.root.appending(path: "scratch/new-\(UUID().uuidString.prefix(8))")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: local) }
+        try fm.createDirectory(at: local.appending(path: "Kept"), withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 10).write(to: local.appending(path: "Kept/inside.txt"))
+        try Data(repeating: 7, count: 10).write(to: local.appending(path: "a-file"))
+
+        let browser = await SMBBrowser(base: SMBServer(host: t.server.host, port: t.server.port, share: "", user: t.server.user),
+                                       password: t.password)
+        let place = SMBPlace(share: t.server.share, path: "scratch/\(local.lastPathComponent)")
+        let listing = await browser.listing(for: place)
+        let pool = await browser.pool(for: place.share)
+        await listing.load(pool)
+        #expect(await listing.folders.map(\.name) == ["Kept"])
+
+        let made = await browser.makeFolder(named: "Selects", in: listing)
+        #expect((try? made.get()) == place.child("Selects"))
+        var isFolder: ObjCBool = false
+        #expect(fm.fileExists(atPath: local.appending(path: "Selects").path, isDirectory: &isFolder) && isFolder.boolValue)
+        #expect(try fm.contentsOfDirectory(atPath: local.appending(path: "Selects").path).isEmpty)
+        #expect(await listing.folders.map(\.name) == ["Kept", "Selects"])
+        #expect(await listing.folders.last?.summary?.text == "Empty")
+
+        // Listed already (any case), and only on the server: both refused.
+        for name in ["kept", "a-file"] {
+            guard case .failure(let error) = await listing.makeFolder(named: name, pool) else {
+                Issue.record("made \(name) over what was there")
+                continue
+            }
+            // A real server says it's there; the test server (impacket)
+            // drops the connection on a refused create instead.
+            #expect(error.code == EEXIST || (name == "a-file" && error.disconnected), "\(error)")
+        }
+        #expect(try fm.contentsOfDirectory(atPath: local.appending(path: "Kept").path) == ["inside.txt"])
+        #expect(try Data(contentsOf: local.appending(path: "a-file")) == Data(repeating: 7, count: 10))
+
+        // Made elsewhere since the listing: refused, and listed again.
+        try fm.createDirectory(at: local.appending(path: "Elsewhere"), withIntermediateDirectories: false)
+        #expect(await !listing.lists("Elsewhere"))
+        guard case .failure(let error) = await listing.makeFolder(named: "Elsewhere", pool) else {
+            Issue.record("made Elsewhere over what was there")
+            return
+        }
+        #expect(error.code == EEXIST || error.disconnected, "\(error)")
+        #expect(await listing.lists("Elsewhere"))
+        #expect(await listing.folders.first { $0.name == "Kept" }?.summary?.text == "1 file", "counts kept")
+
+        // Inside Kept: Back shows Kept with one folder more.
+        let kept = await browser.listing(for: place.child("Kept"))
+        await kept.load(pool)
+        #expect(await (try? browser.makeFolder(named: "Inner", in: kept).get()) == place.child("Kept").child("Inner"))
+        #expect(await listing.folders.first { $0.name == "Kept" }?.summary?.text == "1 folder")
         await browser.close()
     }
 

@@ -55,8 +55,10 @@ struct SMBFolderSummary: Equatable, Sendable {
 
 /// Labs → Direct SMB → Browse (a prototype of the full feature's "browse a
 /// server like Files", mockups SV4–SV5, SR17): the server's shares, then
-/// folder by folder. Reads only: it lists folders and never writes, renames
-/// or removes anything. Each share gets a small pool of its own (the folder's
+/// folder by folder. It lists folders and never writes, renames or removes
+/// anything; the one exception is **New Folder** in a saved server's browser
+/// (`SMBFolderListing.makeFolder`), which makes one empty folder the user
+/// named and never replaces one. Each share gets a small pool of its own (the folder's
 /// listing on one connection, its subfolders counted on the others), made
 /// when the share is first opened and closed with the browser. The blocking
 /// SMB calls run on `BlockingIO`'s threads, never Swift's shared pool.
@@ -100,6 +102,29 @@ final class SMBBrowser: Identifiable {
     /// per-folder thumbnail store.
     nonisolated static func listed(_ name: String) -> Bool {
         !name.hasPrefix(".") && name != "@eaDir"
+    }
+
+    /// New Folder's name as typed, trimmed; nil if PhotoX couldn't open it,
+    /// browsing wouldn't show it (".…", "@eaDir"), or a server would refuse
+    /// or change it (`* ? " < > |`, control characters, a trailing dot).
+    nonisolated static func newFolderName(_ typed: String) -> String? {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard openable(name), listed(name), name.utf16.count <= 255, !name.hasSuffix("."),
+              !name.unicodeScalars.contains(where: { "*?\"<>|".unicodeScalars.contains($0) || CharacterSet.controlCharacters.contains($0) })
+        else { return nil }
+        return name
+    }
+
+    /// New Folder in `listing`'s folder; the row for that folder one level
+    /// up (if listed) counts the new one, so Back shows it.
+    func makeFolder(named name: String, in listing: SMBFolderListing) async -> Result<SMBPlace, SMBError> {
+        let place = listing.place
+        let outcome = await listing.makeFolder(named: name, pool(for: place.share))
+        if case .success = outcome, !place.path.isEmpty {
+            let parentPath = place.path.split(separator: "/").dropLast().joined(separator: "/")
+            listings[SMBPlace(share: place.share, path: parentPath)]?.folderGained(place.name)
+        }
+        return outcome
     }
 
     /// A name PhotoX can open as part of a path: `cleanPath` keeps it as it
@@ -247,14 +272,16 @@ final class SMBFolderListing {
     /// back to a folder retries them). Cancelled with the task (leaving the
     /// folder): counting stops after the listings in flight.
     /// `retryFailed`: false leaves a failed listing as it is (a refused
-    /// password is never tried again by itself).
+    /// password is never tried again by itself). `relist`: lists a loaded
+    /// folder again (what's shown stays until the new listing; counts
+    /// already made are kept).
     @discardableResult
-    func load(_ pool: SMBPool, retryFailed: Bool = true) async -> SMBBrowser.LoadOutcome {
+    func load(_ pool: SMBPool, retryFailed: Bool = true, relist: Bool = false) async -> SMBBrowser.LoadOutcome {
         guard !stopped else { return .unchanged }
         if case .failed = state, !retryFailed { return .unchanged }
         var outcomeNow = SMBBrowser.LoadOutcome.unchanged
-        if state != .loaded {
-            state = .loading
+        if state != .loaded || relist {
+            if state != .loaded { state = .loading }
             let path = place.path
             let outcome = await BlockingIO.run { () -> Result<([SMBEntry], SMBSessionInfo, Double), SMBError> in
                 let start = ProcessInfo.processInfo.systemUptime
@@ -277,11 +304,14 @@ final class SMBFolderListing {
                 entries = list.count
                 listMs = ms
                 here = SMBFolderSummary.of(list)
+                let counted = Dictionary(folders.map { ($0.name, $0.summary) }, uniquingKeysWith: { a, _ in a })
                 folders = list.filter { $0.isDirectory && SMBBrowser.listed($0.name) }
-                    .map { Folder(name: $0.name, openable: SMBBrowser.openable($0.name)) }
+                    .map { Folder(name: $0.name, openable: SMBBrowser.openable($0.name), summary: counted[$0.name] ?? nil) }
                     .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 state = .loaded
             case .failure(let error):
+                // A listing again that fails keeps what's shown.
+                if relist, state == .loaded { return .failed(error) }
                 lastError = error
                 state = .failed(SMBBrowser.explain(error))
                 return .failed(error)
@@ -290,6 +320,50 @@ final class SMBFolderListing {
         for i in folders.indices where folders[i].failed { folders[i].failed = false }
         await countFolders(pool)
         return outcomeNow
+    }
+
+    /// A folder of this name is listed here (any case).
+    func lists(_ name: String) -> Bool {
+        folders.contains { $0.name.lowercased() == name.lowercased() }
+    }
+
+    /// New Folder: makes one empty folder named `name` here, never replacing
+    /// anything (a name already listed is refused first, and the server
+    /// refuses one that's there), then lists it with the others, empty.
+    /// When the outcome isn't clear (the server says it's there, or the
+    /// connection went), the folder is listed again.
+    func makeFolder(named name: String, _ pool: SMBPool) async -> Result<SMBPlace, SMBError> {
+        let child = place.child(name)
+        if lists(name) { return .failure(SMBError(operation: "mkdir", name: name, code: EEXIST)) }
+        let path = child.path
+        let outcome = await BlockingIO.run { () -> Result<Void, SMBError> in
+            do {
+                try pool.use { try $0.makeFolder(path) }
+                return .success(())
+            } catch {
+                return .failure(DirectSMBModel.smb(error))
+            }
+        }
+        if case .failure(let error) = outcome {
+            if error.code == EEXIST || error.status == SMBStatus.objectNameCollision || error.disconnected {
+                await load(pool, relist: true)
+            }
+            return .failure(error)
+        }
+        if !lists(name) {
+            folders.append(Folder(name: name, openable: true, summary: SMBFolderSummary()))
+            folders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            here.folders += 1
+            entries += 1
+        }
+        return .success(child)
+    }
+
+    /// A folder was made inside the listed folder `name`: its count goes up.
+    func folderGained(_ name: String) {
+        guard let i = folders.firstIndex(where: { $0.name == name }), var summary = folders[i].summary else { return }
+        summary.folders += 1
+        folders[i].summary = summary
     }
 
     private func countFolders(_ pool: SMBPool) async {

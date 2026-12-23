@@ -2,7 +2,8 @@ import XCTest
 
 /// Start → Servers against a throwaway test server on this Mac
 /// (TEST_RUNNER_PHOTOX_SMB_TEST, `127.0.0.1:port:share:user:password`, with
-/// a `shoot` folder of 6 photos). Reads only: nothing is rated.
+/// a `shoot` folder of 6 photos and a `scratch` one). Nothing is rated;
+/// New Folder makes uniquely named empty folders in `scratch`.
 final class ServersTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -163,6 +164,58 @@ final class ServersTests: XCTestCase {
         let row = element(app, "servers.row.0")
         XCTAssertTrue(row.waitForExistence(timeout: 5), "the saved server")
         XCTAssertTrue(row.label.contains("Not encrypted"), "the row's lock: \(row.label)")
+    }
+
+    /// New Folder (the folder.badge.plus button) while browsing: an empty
+    /// folder named as typed shows in the list at once, as "Empty".
+    @MainActor
+    func testNewFolderWhileBrowsing() throws {
+        let t = try target()
+        let app = launch(server: t)
+        element(app, "start.servers").tap()
+        let row = element(app, "servers.row.0")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the saved server")
+        row.tap()
+        let share = element(app, "servers.share.0")
+        XCTAssertTrue(share.waitForExistence(timeout: 20), "the server's shares")
+        share.tap()
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'servers.folder.'"))
+        let scratch = rows.matching(NSPredicate(format: "label CONTAINS 'scratch'")).firstMatch
+        XCTAssertTrue(scratch.waitForExistence(timeout: 20), "the share's folders")
+        scratch.tap()
+
+        let newFolder = element(app, "servers.newFolder")
+        XCTAssertTrue(newFolder.waitForExistence(timeout: 20), "New Folder once the folder is listed")
+        XCTAssertEqual(newFolder.label, "New Folder")
+        newFolder.tap()
+        let name = "ui-\(UUID().uuidString.prefix(8))"
+        // (An alert's controls don't carry their ids: found in the alert.)
+        let alert = app.alerts["New Folder"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "the New Folder alert")
+        let field = alert.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "the name field")
+        XCTAssertFalse(alert.buttons["Create"].isEnabled, "Create waits for a name")
+        field.typeText(name)
+        alert.buttons["Create"].tap()
+        // Removed after (the unit tests want scratch empty), on this Mac.
+        if let root = ProcessInfo.processInfo.environment["PHOTOX_SMB_TEST_ROOT"] {
+            addTeardownBlock { try? FileManager.default.removeItem(atPath: "\(root)/scratch/\(name)") }
+        }
+        let made = rows.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        XCTAssertTrue(made.waitForExistence(timeout: 20), "the new folder listed")
+        XCTAssertTrue(made.label.contains("Empty"), made.label)
+
+        // The same name again: Create stays off.
+        newFolder.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "the New Folder alert again")
+        alert.textFields.firstMatch.typeText(name)
+        XCTAssertFalse(alert.buttons["Create"].isEnabled, "a name that's there can't be made")
+        alert.buttons["Cancel"].tap()
+        XCTAssertEqual(rows.matching(NSPredicate(format: "label CONTAINS %@", name)).count, 1, "listed once")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "servers-new-folder"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     @MainActor
