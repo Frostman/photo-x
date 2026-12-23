@@ -130,6 +130,13 @@ struct TestSnapshot: Codable, Equatable {
     var smbShare: String
     var smbFolder: String
     var smbBrowsing: Bool
+    /// Servers: how many are saved, and the first one's last connection
+    /// ("connected", …) and whether it was encrypted.
+    var servers: Int
+    var serverOutcome: String?
+    var serverEncrypted: Bool?
+    /// The open shoot is on a saved server.
+    var shootOnServer: Bool
 
     @MainActor init(_ model: WindowModel) {
         cardTestState = switch model.cardTest.state {
@@ -196,6 +203,10 @@ struct TestSnapshot: Codable, Equatable {
         smbShare = model.app.directSMB.share
         smbFolder = model.app.directSMB.folder
         smbBrowsing = model.app.directSMB.browser != nil
+        servers = model.app.serverStore.servers.count
+        serverOutcome = model.app.serverStore.servers.first?.last?.outcome.rawValue
+        serverEncrypted = model.app.serverStore.servers.first?.last?.encrypted
+        shootOnServer = model.openFolder.map(SMBLocation.isServerURL) ?? false
         switch model.app.directSMB.status {
         case .idle: smbStatus = "idle"
         case .connecting: smbStatus = "connecting"

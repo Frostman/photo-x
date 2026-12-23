@@ -1,0 +1,166 @@
+import XCTest
+
+/// Start → Servers against a throwaway test server on this Mac
+/// (TEST_RUNNER_PHOTOX_SMB_TEST, `127.0.0.1:port:share:user:password`, with
+/// a `shoot` folder of 6 photos). Reads only: nothing is rated.
+final class ServersTests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    private struct Snapshot: Decodable {
+        var screen: String
+        var photoCount: Int?
+        var servers: Int
+        var serverOutcome: String?
+        var serverEncrypted: Bool?
+        var shootOnServer: Bool
+    }
+
+    private struct Target {
+        var host: String
+        var port: String
+        var share: String
+        var user: String
+        var password: String
+    }
+
+    private func target() throws -> Target {
+        guard let spec = ProcessInfo.processInfo.environment["PHOTOX_SMB_TEST"] else { throw XCTSkip("no test server named") }
+        let parts = spec.split(separator: ":", maxSplits: 4).map(String.init)
+        guard parts.count == 5, parts[0] == "127.0.0.1" else { throw XCTSkip("PHOTOX_SMB_TEST must name 127.0.0.1") }
+        return Target(host: parts[0], port: parts[1], share: parts[2], user: parts[3], password: parts[4])
+    }
+
+    @MainActor
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    @MainActor
+    private func snapshot(_ app: XCUIApplication) throws -> Snapshot {
+        let element = element(app, "test.snapshot")
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "test snapshot missing")
+        let json = try XCTUnwrap(element.value as? String)
+        return try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+    }
+
+    @MainActor
+    private func waitFor(_ app: XCUIApplication, seconds: Double = 30, _ done: (Snapshot) -> Bool) throws -> Snapshot {
+        let deadline = Date().addingTimeInterval(seconds)
+        var s = try snapshot(app)
+        while !done(s), Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.3)
+            s = try snapshot(app)
+        }
+        return s
+    }
+
+    @MainActor
+    private func launch(server t: Target?) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES"]
+        if let t { app.launchArguments += ["-PhotoXServer", "\(t.host):\(t.port):\(t.user):\(t.password)"] }
+        app.launch()
+        XCTAssertTrue(element(app, "start.servers").waitForExistence(timeout: 10), "Servers on the start screen")
+        return app
+    }
+
+    /// Goes from the server's shares to the test share's `shoot` folder.
+    @MainActor
+    private func browseToShoot(_ app: XCUIApplication, _ t: Target) {
+        let share = element(app, "servers.share.0")
+        XCTAssertTrue(share.waitForExistence(timeout: 20), "the server's shares")
+        XCTAssertTrue(share.label.lowercased().contains(t.share.lowercased()), "the test share: \(share.label)")
+        share.tap()
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'servers.folder.'"))
+        let shoot = rows.matching(NSPredicate(format: "label CONTAINS 'shoot'")).firstMatch
+        XCTAssertTrue(shoot.waitForExistence(timeout: 20), "the share's folders")
+        expectation(for: NSPredicate(format: "label CONTAINS '6 photos'"), evaluatedWith: shoot)
+        waitForExpectations(timeout: 20)
+        shoot.tap()
+    }
+
+    /// A saved server: tap it, browse to a folder with photos, see its
+    /// lock, Open it: the shoot is on the server, and the server's row
+    /// then shows its last connection with the lock ("Not encrypted": the
+    /// test server has no encryption).
+    @MainActor
+    func testASavedServerOpensAFolderAndShowsItsLock() throws {
+        let t = try target()
+        let app = launch(server: t)
+        var s = try snapshot(app)
+        XCTAssertEqual(s.servers, 1)
+        XCTAssertNil(s.serverEncrypted, "nothing known before the first connection")
+        element(app, "start.servers").tap()
+        let row = element(app, "servers.row.0")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the saved server")
+        XCTAssertTrue(row.label.contains("Test server"), row.label)
+        XCTAssertFalse(element(app, "servers.lock.0").exists, "no lock before the first connection")
+        row.tap()
+        browseToShoot(app, t)
+        let photos = element(app, "servers.browse.photos")
+        XCTAssertTrue(photos.waitForExistence(timeout: 20), "the folder's photos row")
+        XCTAssertEqual(photos.label, "6 photos")
+        let lock = element(app, "servers.browse.lock")
+        XCTAssertTrue(lock.waitForExistence(timeout: 15), "the share's lock")
+        XCTAssertTrue(lock.label.contains("Not encrypted"), "the share's lock: \(lock.label)")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "servers-folder"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let open = element(app, "servers.open")
+        XCTAssertTrue(open.waitForExistence(timeout: 5), "Open “shoot”")
+        open.tap()
+
+        s = try waitFor(app) { $0.screen == "shoot" }
+        XCTAssertEqual(s.screen, "shoot")
+        XCTAssertTrue(s.shootOnServer)
+        XCTAssertEqual(s.photoCount, 6)
+        XCTAssertEqual(s.serverOutcome, "connected")
+        XCTAssertEqual(s.serverEncrypted, false)
+    }
+
+    /// Add Server: Connect is the test. A wrong password is refused with a
+    /// message and nothing saved; the right one saves it and lands inside
+    /// the server, and its row shows the lock.
+    @MainActor
+    func testAddServerConnectsFirstAndSavesOnlyWhatWorks() throws {
+        let t = try target()
+        let app = launch(server: nil)
+        element(app, "start.servers").tap()
+        let add = element(app, "servers.addEmpty")
+        XCTAssertTrue(add.waitForExistence(timeout: 5), "Add Server… on an empty list")
+        add.tap()
+        fill(app, "servers.form.address", t.host)
+        fill(app, "servers.form.user", t.user)
+        fill(app, "servers.form.password", "not-the-password")
+        let port = element(app, "servers.form.port")
+        for _ in 0 ..< 4 where !(port.exists && port.isHittable) { app.swipeUp() }
+        fill(app, "servers.form.port", t.port, clear: 5)
+        let connect = element(app, "servers.form.connect")
+        XCTAssertTrue(connect.isEnabled, "Connect is on once it's filled in")
+        connect.tap()
+        let failure = element(app, "servers.form.failure")
+        XCTAssertTrue(failure.waitForExistence(timeout: 45), "the refusal is shown")
+        XCTAssertEqual(try snapshot(app).servers, 0, "nothing saved")
+
+        let password = element(app, "servers.form.password")
+        for _ in 0 ..< 4 where !(password.exists && password.isHittable) { app.swipeDown() }
+        fill(app, "servers.form.password", t.password, clear: 20)
+        connect.tap()
+        browseToShoot(app, t)
+        XCTAssertTrue(element(app, "servers.browse.photos").waitForExistence(timeout: 20))
+        let s = try snapshot(app)
+        XCTAssertEqual(s.servers, 1)
+        XCTAssertEqual(s.serverOutcome, "connected")
+        XCTAssertEqual(s.serverEncrypted, false)
+    }
+
+    @MainActor
+    private func fill(_ app: XCUIApplication, _ id: String, _ text: String, clear: Int = 0) {
+        let field = element(app, id)
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "\(id) missing")
+        field.tap()
+        if clear > 0 { field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: clear)) }
+        field.typeText(text)
+    }
+}

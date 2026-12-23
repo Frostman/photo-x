@@ -17,6 +17,9 @@ struct ExportView: View {
     /// the page keeps its own ✕).
     @Environment(\.barColumn) private var column
     @State private var picking = false
+    /// Export → Saved Server: the Servers sheet, choosing a folder (SR18).
+    @State private var choosingServer = false
+    @Environment(WindowModel.self) private var window
     @State private var choosingAlbum = false
     @State private var confirming = false
     /// A view in this page's window (to see its alerts).
@@ -49,6 +52,13 @@ struct ExportView: View {
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { model.choose(url) }
+        }
+        .sheet(isPresented: $choosingServer) {
+            ServersSheet(app: window.app, purpose: .exportTarget, choose: { url, _ in
+                choosingServer = false
+                model.choose(url)
+            }, close: { choosingServer = false })
+            .appTextSize()
         }
         .sheet(isPresented: $choosingAlbum) {
             AlbumPicker(photos: model.photosAlbums, current: model.album?.id) { model.chooseAlbum($0) }
@@ -84,6 +94,7 @@ struct ExportView: View {
             // open anyway, the choice is dropped.
             if picking { model.cancelWaiting() }
         }
+        .onChange(of: choosingServer) { if choosingServer { model.cancelWaiting() } }
         .interactiveDismissDisabled(model.isRunning)
         .toolbar {
             // Close in the Duo's column, where it shows one.
@@ -311,6 +322,12 @@ struct ExportView: View {
             .buttonStyle(.bordered)
             .controlSize(.large)
             .accessibilityIdentifier("export.choose")
+            Button { choosingServer = true } label: {
+                Label("Saved Server…", systemImage: "server.rack").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .accessibilityIdentifier("export.chooseServer")
             Text("An SSD, a NAS share, iCloud Drive or a folder on this \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone").")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -399,8 +416,13 @@ struct ExportView: View {
             if model.scanning {
                 ProgressView()
             } else {
-                Button("Change") { picking = true }
-                    .accessibilityIdentifier("export.change")
+                Menu("Change") {
+                    Button("Folder in Files…", systemImage: "folder") { picking = true }
+                        .accessibilityIdentifier("export.change.files")
+                    Button("Saved Server…", systemImage: "server.rack") { choosingServer = true }
+                        .accessibilityIdentifier("export.change.server")
+                }
+                .accessibilityIdentifier("export.change")
             }
         }
         .overlay { if model.sameFolder { RoundedRectangle(cornerRadius: 14).stroke(.red, lineWidth: 1.5) } }
@@ -626,7 +648,7 @@ struct ExportView: View {
         do { try await Task.sleep(for: .milliseconds(settle)) } catch { return }
         // Only while this window's page is open and in front now.
         guard model.stillAsks(ask), app.export === model, anchor.view?.window?.windowScene?.activationState == .foregroundActive,
-              !picking, !choosingAlbum else { return }
+              !picking, !choosingServer, !choosingAlbum else { return }
         model.askToConfirm()
         confirming = true
     }

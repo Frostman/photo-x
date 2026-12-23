@@ -72,6 +72,7 @@ struct StartView: View {
     var message: String?
     @State private var picking = false
     @State private var showingAbout = false
+    @State private var showingServers = false
     @State private var showingSettings = false
     /// The side of the iPhone Duo's column (nil: none).
     @Environment(\.barColumn) private var column
@@ -129,7 +130,7 @@ struct StartView: View {
     }
 
     /// A sheet or the folder picker is over the start screen.
-    private var covered: Bool { picking || showingAbout || showingSettings }
+    private var covered: Bool { picking || showingAbout || showingSettings || showingServers }
 
     private var settingsButton: some View {
         Button("Settings", systemImage: "gearshape") { showingSettings = true }
@@ -148,7 +149,11 @@ struct StartView: View {
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .accessibilityIdentifier("start.openFolder")
-            Text("Cards, NAS shares and folders on this device all open from here.")
+            Button("Servers", systemImage: "server.rack") { showingServers = true }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .accessibilityIdentifier("start.servers")
+            Text("Open folder reaches cards, drives, this device and shares added in Files. Servers connects to a NAS or Mac directly.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -193,6 +198,13 @@ struct StartView: View {
         }
         .padding()
         .frame(maxWidth: 520)
+        .sheet(isPresented: $showingServers) {
+            ServersSheet(app: model.app, choose: { url, name in
+                showingServers = false
+                Task { await model.open(url, displayName: name) }
+            }, close: { showingServers = false })
+            .appTextSize()
+        }
         .sheet(isPresented: $showingAbout) {
             AboutSheet(close: { showingAbout = false })
                 .appTextSize()
