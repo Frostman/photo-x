@@ -55,6 +55,8 @@ import UniformTypeIdentifiers
 ///   server", the password in memory, never the Keychain).
 /// - `-PhotoXIconDelay <seconds>`: the start screen waits this long (not
 ///   1 s) before it changes the app icon (time to open a sheet first).
+/// - `-PhotoXSmallSpeedTest YES`: a server's speed test writes small files
+///   (the test server is slow), every setting and round as usual.
 enum TestLaunch {
     enum Fixture: Equatable {
         case synthetic(count: Int)
@@ -95,6 +97,7 @@ enum TestLaunch {
         var today: Date?
         /// `-PhotoXIconDelay`, in seconds (0 ... 60).
         var iconDelay: Int?
+        var smallSpeedTest = false
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -147,6 +150,8 @@ enum TestLaunch {
                 options.filterDays = (value ?? "").split(separator: ",").map(String.init)
             case "-PhotoXToday":
                 options.today = value.flatMap(day)
+            case "-PhotoXSmallSpeedTest":
+                options.smallSpeedTest = value == "YES" || value == "1" || value == "true"
             case "-PhotoXIconDelay":
                 options.iconDelay = value.flatMap { Int($0) }.flatMap { (0 ... 60).contains($0) ? $0 : nil }
             default:

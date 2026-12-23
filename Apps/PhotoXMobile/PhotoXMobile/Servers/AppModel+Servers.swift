@@ -204,6 +204,8 @@ extension AppModel {
         server.serverID = old.serverID
         server.last = old.last
         server.lastFolder = old.lastFolder
+        // The last speed test stays, unless it was another address.
+        if server.host == old.host, server.port == old.port { server.speedTest = old.speedTest }
         let password: String?
         if !draft.password.isEmpty {
             password = draft.password
@@ -293,7 +295,12 @@ extension AppModel {
     /// Why Forget can't go ahead now, before asking (nil: it can).
     func forgetBlocked(_ id: UUID) -> String? {
         guard let server = serverStore.server(id) else { return nil }
-        return shootOpen(on: id) ? "A shoot from \(server.title) is open. Close it first, then forget the server." : nil
+        if shootOpen(on: id) { return "A shoot from \(server.title) is open. Close it first, then forget the server." }
+        if speedTestsRunning.contains(id) { return "A speed test is running on \(server.title). Let it finish first." }
+        if speedTestStore(id).load() != nil {
+            return "A speed test’s files are still on \(server.title). Remove them first (Test Speed…), or forget that test there."
+        }
+        return nil
     }
 
     /// Forget Server, after the user confirmed. `confirmed`: the folders
@@ -324,6 +331,8 @@ extension AppModel {
         serverStore.remove(id)
         servers.close(id)
         passwordNeeded.remove(id)
+        speedTestStore(id).clear()
+        speedTestStores[id] = nil
         return .forgotten
     }
 
@@ -367,6 +376,44 @@ extension AppModel {
         guard !servers.needsSignIn(id),
               let server = serverStore.server(id), let password = try? servers.passwords.password(for: server) else { return nil }
         return SMBBrowser(base: server.server(share: ""), password: password, expectedServerGuid: server.serverID)
+    }
+
+    // MARK: Speed test (SR16, SV12)
+
+    /// Where a server's speed-test record is kept (beside the saved
+    /// servers; in memory when they are).
+    func speedTestStore(_ id: UUID) -> SpeedTestRecordStore {
+        if let known = speedTestStores[id] { return known }
+        let url = serverStore.url?.deletingLastPathComponent()
+            .appending(path: "speed-tests/\(id.uuidString.lowercased()).json")
+        let store = SpeedTestRecordStore(url: url)
+        speedTestStores[id] = store
+        return store
+    }
+
+    /// A pool on `share` for the speed test, pinned like every other;
+    /// refused while the server waits for a sign-in or isn't the same.
+    func speedTestPool(_ id: UUID, share: String) -> Result<SMBPool, ServerFailure> {
+        guard let server = serverStore.server(id) else { return .failure(ServerFailure(message: "The server isn’t saved any more.")) }
+        if servers.needsSignIn(id) { return .failure(ServerFailure(message: "Sign in to \(server.title) first.")) }
+        if servers.isNotTheSame(id) {
+            return .failure(ServerFailure(message: "Another server answers at \(server.address). PhotoX won’t write to it."))
+        }
+        guard let password = try? servers.passwords.password(for: server) else {
+            return .failure(ServerFailure(message: "Sign in to \(server.title) first."))
+        }
+        return .success(SMBPool(server: server.server(share: share), password: password, size: ServerSpeedTest.poolSize(),
+                                expectedServerGuid: server.serverID))
+    }
+
+    /// A finished test is remembered at once (whatever the user picks).
+    func speedTested(_ id: UUID, _ result: SpeedTestResult) {
+        serverStore.update(id) { $0.speedTest = result }
+    }
+
+    /// Use the setting the test found fastest.
+    func useSpeedPlan(_ id: UUID, _ plan: SMBReadPlan) {
+        serverStore.update(id) { $0.plan = plan }
     }
 
     /// The folder opened on `id`: a saved server reopens there.

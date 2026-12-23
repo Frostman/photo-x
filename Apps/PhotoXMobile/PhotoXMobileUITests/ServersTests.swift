@@ -14,6 +14,8 @@ final class ServersTests: XCTestCase {
         var serverOutcome: String?
         var serverEncrypted: Bool?
         var shootOnServer: Bool
+        var serverSpeedSamples: Int?
+        var serverPlan: String?
     }
 
     private struct Target {
@@ -56,9 +58,9 @@ final class ServersTests: XCTestCase {
     }
 
     @MainActor
-    private func launch(server t: Target?) -> XCUIApplication {
+    private func launch(server t: Target?, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-PhotoXUITest", "YES"]
+        app.launchArguments = ["-PhotoXUITest", "YES"] + extra
         if let t { app.launchArguments += ["-PhotoXServer", "\(t.host):\(t.port):\(t.user):\(t.password)"] }
         app.launch()
         XCTAssertTrue(element(app, "start.servers").waitForExistence(timeout: 10), "Servers on the start screen")
@@ -216,6 +218,80 @@ final class ServersTests: XCTestCase {
         shot.name = "servers-new-folder"
         shot.lifetime = .keepAlways
         add(shot)
+    }
+
+    /// Server ⓘ → Test Speed…: a share's top level can't be picked; a new
+    /// empty folder can. The test runs every setting (small files here),
+    /// shows its table, and once decided the server remembers the result;
+    /// the folder is left empty.
+    @MainActor
+    func testSpeedTestInANewEmptyFolder() throws {
+        let t = try target()
+        let app = launch(server: t, extra: ["-PhotoXSmallSpeedTest", "YES"])
+        element(app, "start.servers").tap()
+        let row = element(app, "servers.row.0")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the saved server")
+        row.tap()
+        let info = element(app, "servers.info")
+        XCTAssertTrue(info.waitForExistence(timeout: 20), "ⓘ on the server's shares")
+        info.tap()
+        let testSpeed = element(app, "servers.info.testSpeed")
+        for _ in 0 ..< 4 where !(testSpeed.exists && testSpeed.isHittable) { app.swipeUp() }
+        XCTAssertTrue(testSpeed.waitForExistence(timeout: 5), "Test Speed… on the server's page")
+        testSpeed.tap()
+        let choose = element(app, "servers.speed.choose")
+        XCTAssertTrue(choose.waitForExistence(timeout: 5), "Choose an Empty Folder…")
+        choose.tap()
+
+        let share = element(app, "servers.share.0")
+        XCTAssertTrue(share.waitForExistence(timeout: 20), "the server's shares")
+        share.tap()
+        let here = element(app, "servers.speed.here")
+        XCTAssertTrue(here.waitForExistence(timeout: 20), "Test in … at the share's top level")
+        XCTAssertFalse(here.isEnabled, "never a share's top level")
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'servers.folder.'"))
+        let scratch = rows.matching(NSPredicate(format: "label CONTAINS 'scratch'")).firstMatch
+        XCTAssertTrue(scratch.waitForExistence(timeout: 20), "the share's folders")
+        scratch.tap()
+
+        // A new empty folder for it.
+        let newFolder = element(app, "servers.newFolder")
+        XCTAssertTrue(newFolder.waitForExistence(timeout: 20), "New Folder")
+        newFolder.tap()
+        let alert = app.alerts["New Folder"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        let name = "speed-\(UUID().uuidString.prefix(8))"
+        alert.textFields.firstMatch.typeText(name)
+        alert.buttons["Create"].tap()
+        if let root = ProcessInfo.processInfo.environment["PHOTOX_SMB_TEST_ROOT"] {
+            addTeardownBlock { try? FileManager.default.removeItem(atPath: "\(root)/scratch/\(name)") }
+        }
+        let made = rows.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        XCTAssertTrue(made.waitForExistence(timeout: 20), "the new folder listed")
+        made.tap()
+        XCTAssertTrue(here.waitForExistence(timeout: 20), "Test in “\(name)”")
+        expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: here)
+        waitForExpectations(timeout: 20)
+        here.tap()
+
+        let firstRow = element(app, "servers.speed.row.0")
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 240), "the results table")
+        XCTAssertTrue(element(app, "servers.speed.row.7").exists, "every setting")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "servers-speed-results"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let keep = element(app, "servers.speed.keep"), done = element(app, "servers.speed.done")
+        let before = try snapshot(app).serverPlan
+        if keep.exists { keep.tap() } else { done.tap() }
+        let s = try waitFor(app, seconds: 10) { $0.serverSpeedSamples != nil }
+        XCTAssertEqual(s.serverSpeedSamples, 8, "the result remembered")
+        XCTAssertEqual(s.serverPlan, before, "Keep changes nothing else")
+        XCTAssertTrue(element(app, "servers.info.testSpeed").waitForExistence(timeout: 5), "back on the server's page")
+        if let root = ProcessInfo.processInfo.environment["PHOTOX_SMB_TEST_ROOT"] {
+            let left = try FileManager.default.contentsOfDirectory(atPath: "\(root)/scratch/\(name)")
+            XCTAssertEqual(left, [], "the folder is as it was")
+        }
     }
 
     @MainActor

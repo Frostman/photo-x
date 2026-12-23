@@ -7,6 +7,8 @@ enum ServersPurpose: Equatable {
     case open
     /// Export → Saved Server: any folder is the export target.
     case exportTarget
+    /// A server's speed test: an empty folder, not a share's top level.
+    case speedTestFolder
 }
 
 /// Pages pushed inside the Servers sheet (one sheet, its own navigation:
@@ -19,6 +21,12 @@ enum ServersRoute: Hashable {
     case info(UUID)
     case edit(UUID)
     case signIn(UUID)
+    /// Speed test (SV12): its page, then its own browsing for an empty
+    /// folder, then the run in the folder picked.
+    case speedTest(UUID)
+    case speedShares(UUID)
+    case speedFolder(UUID, SMBPlace)
+    case speedRun(UUID, SMBPlace)
 }
 
 /// Start → Servers (and Export → Saved Server): the saved servers, Add
@@ -103,6 +111,25 @@ struct ServersSheet: View {
             } else {
                 ServerSignInView(app: app, id: id) { renew(id) }
             }
+        case .speedTest(let id):
+            ServerSpeedTestView(app: app, id: id, path: $path)
+        case .speedShares(let id):
+            if let browser = browser(id) {
+                ServerSharesView(app: app, id: id, browser: browser) { .speedFolder(id, $0) }
+            } else {
+                ServerSignInView(app: app, id: id) { renew(id) }
+            }
+        case .speedFolder(let id, let place):
+            if let browser = browser(id) {
+                ServerFolderView(app: app, id: id, browser: browser, listing: browser.listing(for: place), purpose: .speedTestFolder,
+                                 folderRoute: { .speedFolder(id, $0) }) { _, _ in
+                    path.append(.speedRun(id, place))
+                }
+            } else {
+                ServerSignInView(app: app, id: id) { renew(id) }
+            }
+        case .speedRun(let id, let place):
+            ServerSpeedRunView(app: app, id: id, place: place, path: $path)
         }
     }
 
@@ -432,7 +459,11 @@ struct ServerFormView: View {
                             .autocorrectionDisabled()
                     }
                     Picker("Read and write", selection: $draft.plan) {
-                        ForEach(SavedServer.plans, id: \.self) { Text($0.label).tag($0) }
+                        ForEach(SavedServer.plans, id: \.self) { plan in
+                            // With the last speed test's read speed, if any.
+                            let read = editing.flatMap { app.serverStore.server($0)?.speedTest?.sample(plan)?.read }
+                            Text(plan.label + (read.map { " · \(SpeedFormat.mbps($0))" } ?? "")).tag(plan)
+                        }
                     }
                     .accessibilityIdentifier("servers.form.plan")
                     VStack(alignment: .leading) {
@@ -599,9 +630,17 @@ struct ServerInfoView: View {
                 } header: {
                     Text(server.last.map { "Last connection · \($0.date.formatted(date: .abbreviated, time: .shortened))" } ?? "Connection")
                 }
-                Section("Speed") {
+                Section {
                     LabeledContent("Read and write", value: server.plan.label)
                     LabeledContent("Index photos at a time", value: "\(server.indexInFlight)")
+                    Button("Test Speed…") { path.append(.speedTest(id)) }
+                        .accessibilityIdentifier("servers.info.testSpeed")
+                } header: {
+                    Text("Speed")
+                } footer: {
+                    if let test = server.speedTest, let read = test.sample(server.plan)?.read {
+                        Text("Last test \(test.date.formatted(date: .abbreviated, time: .omitted)): \(server.plan.label) read \(SpeedFormat.mbps(read)).")
+                    }
                 }
                 Section {
                     Button("Edit Server…") { path.append(.edit(id)) }.accessibilityIdentifier("servers.info.edit")

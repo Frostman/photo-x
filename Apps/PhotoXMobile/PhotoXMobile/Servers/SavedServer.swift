@@ -34,6 +34,9 @@ struct SavedServer: Codable, Identifiable, Hashable, Sendable {
     /// the same server, and nothing is saved to it (SR11). Never shown
     /// outside Labs or logged.
     var serverID: String?
+    /// The last speed test's numbers (Advanced shows each setting's read
+    /// speed from it).
+    var speedTest: SpeedTestResult?
 
     init(id: UUID = UUID(), name: String = "", host: String, port: Int = 445, user: String, domain: String = "",
          plan: SMBReadPlan = SavedServer.defaultPlan, indexInFlight: Int = SavedServer.defaultIndexInFlight,
@@ -61,7 +64,7 @@ struct SavedServer: Codable, Identifiable, Hashable, Sendable {
     static let indexChoices = [4, 8, 16]
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, host, port, user, domain, plan, indexInFlight, remembersPassword, lastFolder, last, serverID
+        case id, name, host, port, user, domain, plan, indexInFlight, remembersPassword, lastFolder, last, serverID, speedTest
     }
 
     /// Fields a later version adds have defaults, so an older list still
@@ -80,6 +83,7 @@ struct SavedServer: Codable, Identifiable, Hashable, Sendable {
         lastFolder = try c.decodeIfPresent(ServerPlace.self, forKey: .lastFolder)
         last = try? c.decodeIfPresent(LastConnection.self, forKey: .last)
         serverID = try c.decodeIfPresent(String.self, forKey: .serverID)
+        speedTest = try? c.decodeIfPresent(SpeedTestResult.self, forKey: .speedTest)
     }
 
     /// What the list shows: the name, else the address.

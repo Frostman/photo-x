@@ -44,6 +44,11 @@ final class AppModel {
     /// Saved servers that wait for the user to sign in (no password this
     /// launch, or it was refused): their rows say "Password needed".
     var passwordNeeded: Set<UUID> = []
+    /// Each saved server's speed-test record (see `speedTestStore`).
+    @ObservationIgnored var speedTestStores: [UUID: SpeedTestRecordStore] = [:]
+    /// Servers with a speed test or its cleanup under way (one at a time
+    /// per server, whichever window started it).
+    var speedTestsRunning: Set<UUID> = []
     /// What Photos export adds to Photos, and what it noted it added.
     let photosLibrary: any PhotosLibrary
     let photosAlbums: any PhotosAlbums

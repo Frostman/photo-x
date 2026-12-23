@@ -51,7 +51,7 @@ If a design needs to break one of these, raise it with the user before building 
      may create one `photox-bench-<run>-<route>` folder per route (Files, direct SMB) with
      nested folders and its own synthetic files, then delete exactly what it created, by
      recorded name, non-recursively. Anything else found there is left and reported.
-   - One more: a saved server's **speed test** (Edit Server → Advanced). Inside an empty folder
+   - One more: a saved server's **speed test** (the server's page → Test Speed…). Inside an empty folder
      the user picks on that server, never a share's top level, it may create one
      `photox-speed-<run>` folder with its own synthetic files, then delete exactly what it
      created, by recorded name, non-recursively. Anything else found there is left and reported.

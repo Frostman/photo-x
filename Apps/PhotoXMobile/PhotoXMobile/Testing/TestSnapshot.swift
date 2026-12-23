@@ -135,6 +135,9 @@ struct TestSnapshot: Codable, Equatable {
     var servers: Int
     var serverOutcome: String?
     var serverEncrypted: Bool?
+    /// The first server's last speed test: settings measured, and its plan.
+    var serverSpeedSamples: Int?
+    var serverPlan: String?
     /// The open shoot is on a saved server.
     var shootOnServer: Bool
 
@@ -206,6 +209,8 @@ struct TestSnapshot: Codable, Equatable {
         servers = model.app.serverStore.servers.count
         serverOutcome = model.app.serverStore.servers.first?.last?.outcome.rawValue
         serverEncrypted = model.app.serverStore.servers.first?.last?.encrypted
+        serverSpeedSamples = model.app.serverStore.servers.first?.speedTest?.samples.count
+        serverPlan = model.app.serverStore.servers.first?.plan.label
         shootOnServer = model.openFolder.map(SMBLocation.isServerURL) ?? false
         switch model.app.directSMB.status {
         case .idle: smbStatus = "idle"

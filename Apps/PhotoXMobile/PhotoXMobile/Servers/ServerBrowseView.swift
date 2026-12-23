@@ -8,6 +8,8 @@ struct ServerSharesView: View {
     let app: AppModel
     let id: UUID
     let browser: SMBBrowser
+    /// Where a share leads (the speed test browses with routes of its own).
+    var folderRoute: ((SMBPlace) -> ServersRoute)? = nil
     @State private var typed = ""
 
     var body: some View {
@@ -28,7 +30,7 @@ struct ServerSharesView: View {
                 let visible = shares.filter { !$0.hidden }
                 Section {
                     ForEach(Array(visible.enumerated()), id: \.element.name) { index, share in
-                        NavigationLink(value: ServersRoute.folder(id, SMBPlace(share: share.name, path: ""))) {
+                        NavigationLink(value: route(SMBPlace(share: share.name, path: ""))) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Label(share.name, systemImage: "folder")
                                 if !SMBBrowser.openable(share.name) {
@@ -57,7 +59,7 @@ struct ServerSharesView: View {
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("servers.browse.typedShare")
                 let name = typed.trimmingCharacters(in: .whitespaces)
-                NavigationLink("Open Share", value: ServersRoute.folder(id, SMBPlace(share: name, path: "")))
+                NavigationLink("Open Share", value: route(SMBPlace(share: name, path: "")))
                     .disabled(!SMBBrowser.openable(name))
                     .accessibilityIdentifier("servers.browse.openTyped")
             } header: {
@@ -77,6 +79,8 @@ struct ServerSharesView: View {
         // failure only Try Again lists again.
         .task { if case .loading = browser.shares { await load() } }
     }
+
+    private func route(_ place: SMBPlace) -> ServersRoute { folderRoute?(place) ?? .folder(id, place) }
 
     private func load() async {
         // Only what happened just now is reported.
@@ -102,6 +106,8 @@ struct ServerFolderView: View {
     let browser: SMBBrowser
     let listing: SMBFolderListing
     let purpose: ServersPurpose
+    /// Where a subfolder leads (the speed test browses with routes of its own).
+    var folderRoute: ((SMBPlace) -> ServersRoute)? = nil
     let choose: (URL, String) -> Void
     @State private var attempt = 0
     /// Try Again was tapped (attempt) since the last listing.
@@ -150,7 +156,7 @@ struct ServerFolderView: View {
             if !listing.folders.isEmpty {
                 Section {
                     ForEach(Array(listing.folders.enumerated()), id: \.element.id) { index, folder in
-                        NavigationLink(value: ServersRoute.folder(id, place.child(folder.name))) {
+                        NavigationLink(value: folderRoute?(place.child(folder.name)) ?? .folder(id, place.child(folder.name))) {
                             LabeledContent {
                                 if !folder.openable {
                                     Text("Name PhotoX can’t open")
@@ -284,6 +290,28 @@ struct ServerFolderView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .accessibilityIdentifier("servers.exportHere")
+                .padding()
+                .background(.bar)
+            case .speedTestFolder:
+                // Only an empty folder, never a share's top level (CLAUDE.md
+                // invariant 5): the test writes only inside a folder of its
+                // own there.
+                let fits = !place.path.isEmpty && listing.entries == 0
+                VStack(spacing: 6) {
+                    if !fits {
+                        Text(place.path.isEmpty ? "Pick a folder inside the shared folder." : "Pick an empty folder; New Folder makes one.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("servers.speed.notEmpty")
+                    }
+                    Button { choose(url, place.name) } label: {
+                        Text("Test in “\(place.name)”").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!fits)
+                    .accessibilityIdentifier("servers.speed.here")
+                }
                 .padding()
                 .background(.bar)
             default:
