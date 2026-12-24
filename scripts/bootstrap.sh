@@ -115,6 +115,10 @@ else
   echo "[bootstrap] ExifTool cached (use --force to refetch)"
 fi
 
+# ── Test SMB server (impacket, for the direct-SMB tests) ────────────────────
+echo "[bootstrap] test SMB server venv"
+./scripts/smb-test-server.sh setup
+
 # ── Project regen ───────────────────────────────────────────────────────────
 echo "[bootstrap] xcodegen"
 xcodegen >/dev/null

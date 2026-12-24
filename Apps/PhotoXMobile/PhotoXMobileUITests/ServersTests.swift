@@ -26,10 +26,17 @@ final class ServersTests: XCTestCase {
         var password: String
     }
 
+    /// The test server, or a skip; a failure instead when the run started
+    /// one (`just mobile-ui`: PHOTOX_SMB_TEST_REQUIRED).
     private func target() throws -> Target {
-        guard let spec = ProcessInfo.processInfo.environment["PHOTOX_SMB_TEST"] else { throw XCTSkip("no test server named") }
+        let env = ProcessInfo.processInfo.environment
+        struct Missing: Error, CustomStringConvertible { let description: String }
+        func missing(_ why: String) -> Error {
+            env["PHOTOX_SMB_TEST_REQUIRED"] == "1" ? Missing(description: why) : XCTSkip(why)
+        }
+        guard let spec = env["PHOTOX_SMB_TEST"] else { throw missing("no test server named") }
         let parts = spec.split(separator: ":", maxSplits: 4).map(String.init)
-        guard parts.count == 5, parts[0] == "127.0.0.1" else { throw XCTSkip("PHOTOX_SMB_TEST must name 127.0.0.1") }
+        guard parts.count == 5, parts[0] == "127.0.0.1" else { throw missing("PHOTOX_SMB_TEST must name 127.0.0.1") }
         return Target(host: parts[0], port: parts[1], share: parts[2], user: parts[3], password: parts[4])
     }
 

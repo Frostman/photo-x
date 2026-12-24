@@ -21,6 +21,14 @@ enum SMBTestServer {
     }
 }
 
+/// `just smb-test` starts a test server and says so (PHOTOX_SMB_TEST_REQUIRED):
+/// then the server's tests have to run, not skip.
+@Test func theTestServerIsNamedWhenRequired() {
+    if ProcessInfo.processInfo.environment["PHOTOX_SMB_TEST_REQUIRED"] == "1" {
+        #expect(SMBTestServer.target != nil, "PHOTOX_SMB_TEST(_ROOT) missing or not 127.0.0.1")
+    }
+}
+
 /// One test at a time: they share `scratch/`, and the test server takes
 /// only a few connects at once.
 @Suite(.serialized, .enabled(if: SMBTestServer.target != nil))

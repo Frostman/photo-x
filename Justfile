@@ -643,26 +643,29 @@ mobile-sims:
 
 # PhotoXKit tests on the iPhone 17 Pro Max simulator, app unit tests on
 # the same, then UI tests on all four (see mobile-ui). Logs and
-# screenshots: build/mobile/.
+# screenshots: build/mobile/. The app's tests run against a throwaway SMB
+# server on this Mac (scripts/smb-test-server.sh).
 # All mobile tests on the PhotoX simulators.
 mobile-test: mobile-gen
     ./scripts/mobile-sim.sh kit
-    ./scripts/mobile-sim.sh unit
-    ./scripts/mobile-sim.sh ui
+    ./scripts/smb-test-server.sh run ./scripts/mobile-sim.sh unit
+    ./scripts/smb-test-server.sh run ./scripts/mobile-sim.sh ui
 
 # filter: a test class or Class/testMethod in PhotoXMobileTests.
+# Runs against a throwaway SMB server on this Mac (scripts/smb-test-server.sh).
 # App unit tests on the iPhone 17 Pro Max simulator.
 mobile-unit filter="": mobile-gen
-    ./scripts/mobile-sim.sh unit {{quote(filter)}}
+    ./scripts/smb-test-server.sh run ./scripts/mobile-sim.sh unit {{quote(filter)}}
 
 # filter: a test class or Class/testMethod in PhotoXMobileUITests.
 # The iPhone Duo runs unfolded (inner screen, landscape); LayoutTests then
 # run there three more times: turned to portrait, half open (tabletop) and
 # closed. Needs `axe` (brew install cameroncooke/axe/axe) to fold, unfold
-# and turn the Duo.
+# and turn the Duo. Runs against a throwaway SMB server on this Mac
+# (scripts/smb-test-server.sh).
 # App UI tests on the four PhotoX simulators.
 mobile-ui filter="": mobile-gen
-    ./scripts/mobile-sim.sh ui {{quote(filter)}}
+    ./scripts/smb-test-server.sh run ./scripts/mobile-sim.sh ui {{quote(filter)}}
 
 # Runs the bundled exiftool read-only over `sample/` (photos and
 # sidecars) and writes build/kit/golden/metadata.json. The metadata and
@@ -681,13 +684,14 @@ kit-test:
         || { grep -E "error:|✘" build/kit/test.log | head -40; exit 1; }
     grep -E "Test run with|skipped|warning:" build/kit/test.log || true
 
-# Runs on the host Mac with `swift test`; launches nothing and connects to
-# no server. Log: build/smb/test.log.
+# Runs on the host Mac with `swift test`, against a throwaway SMB server on
+# this Mac (scripts/smb-test-server.sh); launches no app or simulator. Log:
+# build/smb/test.log.
 # PhotoXSMB (direct SMB: libsmb2 + its Swift layer) unit tests on macOS.
 smb-test:
     mkdir -p build/smb
-    swift test --package-path Packages/PhotoXSMB --scratch-path build/smb/.build > build/smb/test.log 2>&1 \
-        || { grep -E "error:|✘" build/smb/test.log | head -40; exit 1; }
+    ./scripts/smb-test-server.sh run swift test --package-path Packages/PhotoXSMB --scratch-path build/smb/.build > build/smb/test.log 2>&1 \
+        || { grep -E "error:|✘|^\[smb-test-server\]" build/smb/test.log | head -40; exit 1; }
     grep -E "Test run with|skipped|warning:" build/smb/test.log || true
 
 # libsmb2 is committed, with PhotoX's patches applied, in
