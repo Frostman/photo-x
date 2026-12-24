@@ -347,7 +347,7 @@ final class ServersTests: XCTestCase {
         XCTAssertEqual(s.serverPlan, before, "Keep changes nothing else")
         // (Lower on the iPads' page: scrolled to.)
         let again = element(app, "servers.info.testSpeed")
-        _ = app.staticTexts["Address"].waitForExistence(timeout: 5)
+        _ = element(app, "servers.info.page").waitForExistence(timeout: 5)
         // (Swiped on the list itself: elsewhere a swipe can resize the sheet.)
         for _ in 0 ..< 6 where !(again.exists && again.isHittable) { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(again.waitForExistence(timeout: 5), "back on the server's page")

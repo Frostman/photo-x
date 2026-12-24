@@ -52,7 +52,16 @@ import UniformTypeIdentifiers
 ///   only then may the app icon change. Without it UI tests run on a day
 ///   outside the season (15 June) and never change the icon.
 /// - `-PhotoXServer host:port:user:password`: a saved server ("Test
-///   server", the password in memory, never the Keychain).
+///   server"), signed in this launch; with no password
+///   (`host:port:user:`) it waits for Sign In ("Password needed").
+///   Passwords never go in the Keychain in UI tests: remembered ones go in
+///   a file in the app's temp directory instead.
+/// - `-PhotoXServerID <32 hex digits>`: that server's pinned ID (another
+///   one than the test server's: "Not the same server").
+/// - `-PhotoXKeepServers YES`: the saved servers and remembered passwords
+///   from the last launch stay (a relaunch test), and `-PhotoXServer` adds
+///   nothing; without it UI tests start with none. (Remembered passwords
+///   go in a file on simulators only; a device keeps them in memory.)
 /// - `-PhotoXIconDelay <seconds>`: the start screen waits this long (not
 ///   1 s) before it changes the app icon (time to open a sheet first).
 /// - `-PhotoXSmallSpeedTest YES`: a server's speed test writes small files
@@ -83,6 +92,8 @@ enum TestLaunch {
         var exportReaskDelayMs = 0
         var photosFake = false
         var server: String?
+        var serverID: String?
+        var keepServers = false
         /// The synthetic fixture's photos come in bursts (`burstPlan`).
         var bursts = false
         /// `-PhotoXDemoTour YES`: the demo fixture starts with the guided tour.
@@ -130,6 +141,10 @@ enum TestLaunch {
                 options.unsavedList = value == "YES" || value == "1" || value == "true"
             case "-PhotoXServer":
                 options.server = value
+            case "-PhotoXServerID":
+                options.serverID = value
+            case "-PhotoXKeepServers":
+                options.keepServers = value == "YES" || value == "1" || value == "true"
             case "-PhotoXPhotosFake":
                 options.photosFake = value == "YES" || value == "1" || value == "true"
             case "-PhotoXExportTarget":
@@ -289,30 +304,42 @@ enum TestLaunch {
         return SlowFileSystem(delay: .milliseconds(ms))
     }
 
-    /// Saved servers: a fresh list in UI tests, with the `-PhotoXServer`
-    /// one in it.
+    /// Saved servers: a fresh list in UI tests (unless kept), with the
+    /// `-PhotoXServer` one in it.
     @MainActor static let serversURL: URL? = {
         guard current.uiTest else { return ServerStore.defaultURL }
         let url = FileManager.default.temporaryDirectory.appending(path: "PhotoXUITest-servers.json")
-        try? FileManager.default.removeItem(at: url)
+        if !current.keepServers { try? FileManager.default.removeItem(at: url) }
         return url
     }()
 
-    /// Passwords: never the Keychain in UI tests.
+    /// Passwords: never the Keychain in UI tests; remembered ones go in a
+    /// file in the temp directory (fresh unless kept), so a relaunch test
+    /// sees what a real relaunch would.
     static let passwords: ServerPasswords = {
-        current.uiTest ? ServerPasswords(keychain: MemoryPasswords()) : ServerPasswords()
+        guard current.uiTest else { return ServerPasswords() }
+        #if !targetEnvironment(simulator)
+        // A real device's typed password never goes in a file.
+        return ServerPasswords(keychain: MemoryPasswords())
+        #else
+        let url = FileManager.default.temporaryDirectory.appending(path: "PhotoXUITest-passwords.json")
+        if !current.keepServers { try? FileManager.default.removeItem(at: url) }
+        return ServerPasswords(keychain: FilePasswords(url: url))
+        #endif
     }()
 
     /// `-PhotoXServer host:port:user:password`: a saved server ("Test
-    /// server", password in memory) for UI tests, added at launch.
+    /// server") for UI tests, added at launch (not when kept from the last
+    /// launch); signed in unless the password is empty.
     @MainActor static func addServer(to app: AppModel) {
-        guard current.uiTest, let spec = current.server else { return }
-        let parts = spec.split(separator: ":", maxSplits: 3).map(String.init)
+        guard current.uiTest, let spec = current.server, !current.keepServers else { return }
+        let parts = spec.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 4, let port = Int(parts[1]) else { return }
         // Few connections: the local test server takes only a few at once.
-        let server = SavedServer(name: "Test server", host: parts[0], port: port, user: parts[2],
+        var server = SavedServer(name: "Test server", host: parts[0], port: port, user: parts[2],
                                  plan: .oneAtATime, indexInFlight: 2)
-        try? app.servers.passwords.signedIn(server, password: parts[3])
+        server.serverID = current.serverID
+        if !parts[3].isEmpty { try? app.servers.passwords.signedIn(server, password: parts[3]) }
         app.serverStore.save(server)
     }
 

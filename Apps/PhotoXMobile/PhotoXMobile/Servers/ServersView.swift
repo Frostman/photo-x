@@ -690,6 +690,7 @@ struct ServerInfoView: View {
                     }
                 }
             }
+            .accessibilityIdentifier("servers.info.page")
             .navigationTitle(server.title)
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Forget \(server.title)?", isPresented: $forgetting, titleVisibility: .visible) {
