@@ -46,11 +46,6 @@ If a design needs to break one of these, raise it with the user before building 
      which may be on another card. It never writes into the folder it exports from. It only
      creates new files there, each under a temporary name and renamed once complete, and it
      replaces an existing file only when the user chooses Replace.
-   - One more: the **Labs transfer benchmark** (Dangerous, TestFlight only). Inside a scratch
-     folder the user picks for it, never a card and never the folder it reads photos from, it
-     may create one `photox-bench-<run>-<route>` folder per route (Files, direct SMB) with
-     nested folders and its own synthetic files, then delete exactly what it created, by
-     recorded name, non-recursively. Anything else found there is left and reported.
    - One more: a saved server's **speed test** (the server's page → Test Speed…). Inside an empty folder
      the user picks on that server, never a share's top level, it may create one
      `photox-speed-<run>` folder with its own synthetic files, then delete exactly what it
@@ -150,7 +145,8 @@ call sites stay clean. No `print(…)` in production code.
     `just mobile-sims`); the package's unit tests also run on macOS with `swift test`
     (`just kit-test`), which launches nothing. Only those dedicated simulators are ever
     booted or erased. These tests may create scratch folders in the system temp directory (or the
-    simulator app's own), never anywhere else.
+    simulator app's own), or on the throwaway local SMB server the recipes start
+    (`scripts/smb-test-server.sh`, serving `build/smb/share-<pid>`), never anywhere else.
   - **E2E tests check both the model and the visible UI.** Read model state through a
     test-only snapshot hook (the Mac's Darwin hook; on mobile a Debug-only hook) *and* read
     the on-screen controls through stable, index-based accessibility ids. Change state
