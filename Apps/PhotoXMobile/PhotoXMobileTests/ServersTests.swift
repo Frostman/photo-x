@@ -189,4 +189,26 @@ struct SMBServersTests {
         #expect(second.isClosed)
         #expect(code { _ = try servers.share(place, .read) } == ENODEV)
     }
+
+    /// An ID pinned for the first time closes the share too: its
+    /// connections were made without it, and the new ones refuse another
+    /// server. So does any later change of the pin.
+    @Test func aFirstPinRemakesTheConnectionsPinned() throws {
+        let passwords = ServerPasswords(keychain: MemoryPasswords())
+        let servers = SMBServers(passwords: passwords)
+        var server = SavedServer(host: "127.0.0.1", port: 9, user: "editor")
+        servers.update([server])
+        try passwords.signedIn(server, password: "secret")
+        let place = SMBLocation(server: server.id, share: "Shoots")
+        let unpinned = try servers.share(place, .read)
+        #expect((unpinned.reads.connections + unpinned.writes.connections).allSatisfy { $0.expectedServerGuid == nil })
+        server.serverID = String(repeating: "41", count: 16)
+        servers.update([server])
+        #expect(unpinned.isClosed)
+        let pinned = try servers.share(place, .read)
+        #expect((pinned.reads.connections + pinned.writes.connections).allSatisfy { $0.expectedServerGuid == server.serverID })
+        server.serverID = "00112233445566778899aabbccddeeff"
+        servers.update([server])
+        #expect(pinned.isClosed)
+    }
 }

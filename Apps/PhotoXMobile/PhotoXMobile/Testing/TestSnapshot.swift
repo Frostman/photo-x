@@ -129,6 +129,12 @@ struct TestSnapshot: Codable, Equatable {
     /// The first server's last speed test: settings measured, and its plan.
     var serverSpeedSamples: Int?
     var serverPlan: String?
+    /// The first saved server's name, whether it remembers its password,
+    /// its pinned ID, and whether it waits for Sign In.
+    var serverName: String?
+    var serverRemembers: Bool?
+    var serverID: String?
+    var serverSignInNeeded: Bool?
     /// The open shoot is on a saved server.
     var shootOnServer: Bool
 
@@ -199,6 +205,12 @@ struct TestSnapshot: Codable, Equatable {
         serverEncrypted = model.app.serverStore.servers.first?.last?.encrypted
         serverSpeedSamples = model.app.serverStore.servers.first?.speedTest?.samples.count
         serverPlan = model.app.serverStore.servers.first?.plan.label
+        if let first = model.app.serverStore.servers.first {
+            serverName = first.name
+            serverRemembers = first.remembersPassword
+            serverID = first.serverID
+            serverSignInNeeded = model.app.needsSignIn(first.id)
+        }
         shootOnServer = model.openFolder.map(SMBLocation.isServerURL) ?? false
         demoStep = model.tour?.stateID
         tvAvailable = model.tv.available

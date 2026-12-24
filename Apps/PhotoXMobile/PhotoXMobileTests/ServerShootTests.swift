@@ -110,6 +110,12 @@ extension SMBServerTests {
         #expect(s.app.serverStore.server(s.server.id)?.last?.outcome == .connected)
         #expect(s.app.serverStore.server(s.server.id)?.last?.encrypted == false)
         #expect(s.app.unsettled.isEmpty)
+        // Saved with no ID: pinned at its first connection (the test
+        // server's is "AAAA…"; the report reaches the list on the main actor).
+        for _ in 0 ..< 20 where s.app.serverStore.server(s.server.id)?.serverID == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(s.app.serverStore.server(s.server.id)?.serverID == String(repeating: "41", count: 16))
     }
 
     /// Over a server, a save cut short (its temp file left) waits as a

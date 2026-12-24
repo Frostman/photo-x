@@ -92,6 +92,8 @@ final class SMBServers: @unchecked Sendable {
 
     /// The saved servers as they are now. A server whose sign-in, address,
     /// speed or pinned ID changed, or that's gone, has its connections closed.
+    /// An ID pinned for the first time is a change too: the connections
+    /// made before it are remade pinned.
     func update(_ servers: [SavedServer]) {
         let closed: [Share] = state.withLock { s in
             let byID = Dictionary(servers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -255,7 +257,7 @@ final class SMBServers: @unchecked Sendable {
     /// The first call that worked on a share tells the saved list what the
     /// connection agreed to (encrypted or not).
     private func reportOnce(_ id: UUID, _ share: Share) {
-        guard share.claimReport(),
+        guard !share.isClosed, share.claimReport(),
               let info = (share.reads.connections + share.writes.connections).lazy.compactMap(\.info).first else { return }
         onConnection?(id, ConnectionReport(info: info))
     }
@@ -315,7 +317,8 @@ final class SMBServers: @unchecked Sendable {
         guard !share.isClosed else { throw FileSystemError(operation, name: location.name, code: EAGAIN) }
         do {
             let info = try share.writes.use { try $0.connect() }
-            onConnection?(location.server, ConnectionReport(info: info))
+            // Connections closed meanwhile (new details) say nothing now.
+            if !share.isClosed { onConnection?(location.server, ConnectionReport(info: info)) }
             return Self.identity(location)
         } catch {
             let smb = SMBSupport.smb(error)

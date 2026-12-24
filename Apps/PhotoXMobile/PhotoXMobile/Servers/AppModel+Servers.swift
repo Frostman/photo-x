@@ -30,6 +30,9 @@ extension AppModel {
                 last.outcome = .connected
                 last.dialect = info.dialect
                 last.encrypted = info.encrypted
+                // Pinned at the first connection that gave an ID (a server
+                // saved before PhotoX pinned them has none yet).
+                if server.serverID == nil { server.serverID = info.serverGuid }
             } else if let error = report.error, error.code != ENEEDAUTH {
                 last.outcome = error.isNotTheSameServer ? .notTheSameServer : error.code == EAUTH ? .signInRefused : .unreachable
             } else {
@@ -229,6 +232,12 @@ extension AppModel {
                 guard !Task.isCancelled else { return ServerFailure(message: "Cancelled.") }
                 server.last = LastConnection(date: .now, outcome: .connected, dialect: info.dialect,
                                              encrypted: Self.encrypted(info, before: old.last?.encrypted))
+                // Pinned meanwhile (same server details): kept. Still none:
+                // this connection's, the server at the details now saved.
+                if server.sameSignIn(as: old) {
+                    server.serverID = server.serverID ?? serverStore.server(id)?.serverID
+                }
+                if server.serverID == nil { server.serverID = info.serverGuid }
             }
         }
         if let password {
@@ -258,7 +267,8 @@ extension AppModel {
             guard !Task.isCancelled else { return ServerFailure(message: "Cancelled.") }
             server.last = LastConnection(date: .now, outcome: .connected, dialect: info.dialect,
                                          encrypted: Self.encrypted(info, before: server.last?.encrypted))
-            if server.serverID == nil { server.serverID = info.serverGuid }
+            // One pinned meanwhile is kept; else this connection's.
+            if server.serverID == nil { server.serverID = serverStore.server(id)?.serverID ?? info.serverGuid }
             do { try servers.passwords.signedIn(server, password: password) } catch {
                 return ServerFailure(message: "The password couldn’t be saved (\(error)).")
             }
@@ -342,6 +352,15 @@ extension AppModel {
     /// another server at the address; unreachable) goes to its row.
     func browsingFailed(_ id: UUID, _ error: SMBError) {
         servers.note(id, code: error.code, error: error)
+    }
+
+    /// A saved server's shares were listed: a server saved without an ID
+    /// (before PhotoX pinned them) gets the one it gave. Its row's lock
+    /// stays the last share connection's (the list's own connection says
+    /// nothing about a share's encryption).
+    func browsingConnected(_ id: UUID, _ info: SMBSessionInfo) {
+        guard let guid = info.serverGuid, serverStore.server(id)?.serverID == nil else { return }
+        serverStore.update(id) { if $0.serverID == nil { $0.serverID = guid } }
     }
 
     /// The server can't be browsed now without the user: it waits for a

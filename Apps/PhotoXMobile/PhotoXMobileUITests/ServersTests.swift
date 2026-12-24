@@ -16,6 +16,10 @@ final class ServersTests: XCTestCase {
         var shootOnServer: Bool
         var serverSpeedSamples: Int?
         var serverPlan: String?
+        var serverName: String?
+        var serverRemembers: Bool?
+        var serverID: String?
+        var serverSignInNeeded: Bool?
     }
 
     private struct Target {
@@ -127,6 +131,53 @@ final class ServersTests: XCTestCase {
         XCTAssertEqual(s.photoCount, 6)
         XCTAssertEqual(s.serverOutcome, "connected")
         XCTAssertEqual(s.serverEncrypted, false)
+    }
+
+    /// The server's page after its first connection: the protocol, its
+    /// lock in words, and the server ID it gave, pinned (the test server's
+    /// is "AAAA…" in bytes, so its page also says what it reads as).
+    @MainActor
+    func testTheServersPageShowsItsConnectionAndID() throws {
+        let t = try target()
+        let app = launch(server: t)
+        XCTAssertNil(try snapshot(app).serverID, "no ID before the first connection")
+        element(app, "start.servers").tap()
+        let row = element(app, "servers.row.0")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the saved server")
+        row.tap()
+        let share = element(app, "servers.share.0")
+        XCTAssertTrue(share.waitForExistence(timeout: 20), "the server's shares")
+        var s = try waitFor(app) { $0.serverID != nil }
+        XCTAssertEqual(s.serverID, String(repeating: "41", count: 16), "the ID pinned once the shares are listed")
+        XCTAssertNil(s.serverOutcome, "listing shares isn't a share's connection")
+        // Into the share (its connection is the last one), and back.
+        share.tap()
+        let folder = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'servers.folder.'")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 20), "the share's folders")
+        s = try waitFor(app) { $0.serverOutcome != nil }
+        XCTAssertEqual(s.serverOutcome, "connected")
+        app.navigationBars.firstMatch.buttons.firstMatch.tap()
+        // Back: the shares are listed again (the page's browser is pinned now).
+        XCTAssertTrue(element(app, "servers.share.0").waitForExistence(timeout: 20), "the shares again")
+        let info = element(app, "servers.info")
+        XCTAssertTrue(info.waitForExistence(timeout: 5), "ⓘ on the server's shares")
+        info.tap()
+        let lock = element(app, "servers.info.lock")
+        XCTAssertTrue(lock.waitForExistence(timeout: 5), "the last connection's lock")
+        XCTAssertTrue(lock.label.hasSuffix("Not encrypted"), lock.label)
+        let proto = element(app, "servers.info.protocol")
+        XCTAssertTrue(proto.exists && proto.label.contains("SMB 2"), "the protocol: \(proto.label)")
+        let id = element(app, "servers.info.serverID")
+        XCTAssertTrue(id.waitForExistence(timeout: 5), "the server ID")
+        // (The row reads as one: "Server ID, …".)
+        XCTAssertTrue(id.label.contains("41414141 41414141 41414141 41414141"), id.label)
+        let text = element(app, "servers.info.serverIDText")
+        XCTAssertTrue(id.label.contains("Reads as “AAAAAAAAAAAAAAAA”") || text.label.contains("Reads as “AAAAAAAAAAAAAAAA”"),
+                      "\(id.label) / \(text.exists ? text.label : "no serverIDText")")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "servers-info"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     /// Add Server: Connect is the test. A wrong password is refused with a
@@ -294,7 +345,12 @@ final class ServersTests: XCTestCase {
         let s = try waitFor(app, seconds: 10) { $0.serverSpeedSamples != nil }
         XCTAssertEqual(s.serverSpeedSamples, 8, "the result remembered")
         XCTAssertEqual(s.serverPlan, before, "Keep changes nothing else")
-        XCTAssertTrue(element(app, "servers.info.testSpeed").waitForExistence(timeout: 5), "back on the server's page")
+        // (Lower on the iPads' page: scrolled to.)
+        let again = element(app, "servers.info.testSpeed")
+        _ = app.staticTexts["Address"].waitForExistence(timeout: 5)
+        // (Swiped on the list itself: elsewhere a swipe can resize the sheet.)
+        for _ in 0 ..< 6 where !(again.exists && again.isHittable) { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(again.waitForExistence(timeout: 5), "back on the server's page")
         if let root = ProcessInfo.processInfo.environment["PHOTOX_SMB_TEST_ROOT"] {
             let left = try FileManager.default.contentsOfDirectory(atPath: "\(root)/scratch/\(name)")
             XCTAssertEqual(left, [], "the folder is as it was")

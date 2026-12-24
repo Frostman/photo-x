@@ -141,8 +141,15 @@ struct ServersSheet: View {
 final class BrowserCache {
     private var browsers: [UUID: SMBBrowser] = [:]
 
+    /// Browsers replaced by one pinned to the server's ID (pinned since
+    /// they were made): closed with the sheet, as pages may still show them.
+    private var replaced: [SMBBrowser] = []
+
     func browser(_ id: UUID, app: AppModel) -> SMBBrowser? {
-        if let browser = browsers[id], !browser.closed { return browser }
+        if let browser = browsers[id], !browser.closed {
+            if browser.expectedServerGuid == app.serverStore.server(id)?.serverID { return browser }
+            replaced.append(browser)
+        }
         guard let browser = app.browser(for: id) else { return nil }
         browsers[id] = browser
         return browser
@@ -155,7 +162,9 @@ final class BrowserCache {
 
     func closeAll() {
         browsers.values.forEach { $0.close() }
+        replaced.forEach { $0.close() }
         browsers = [:]
+        replaced = []
     }
 
     func invalidateAll() {
@@ -613,7 +622,9 @@ struct ServerInfoView: View {
                 }
                 Section {
                     if let last = server.last, last.outcome == .connected || last.dialect != nil {
-                        if let dialect = last.dialect { LabeledContent("Protocol", value: "SMB \(dialect)") }
+                        if let dialect = last.dialect {
+                            LabeledContent("Protocol", value: "SMB \(dialect)").accessibilityIdentifier("servers.info.protocol")
+                        }
                         LabeledContent("Encryption") {
                             ServerLock(encrypted: last.encrypted).accessibilityIdentifier("servers.info.lock")
                         }

@@ -77,14 +77,19 @@ struct ServerSharesView: View {
         }
         // Listed once (Back to this page shows what it has); after a
         // failure only Try Again lists again.
-        .task { if case .loading = browser.shares { await load() } }
+        // (By browser: a new one, pinned since the last, lists afresh.)
+        .task(id: browser.id) { if case .loading = browser.shares { await load() } }
     }
 
     private func route(_ place: SMBPlace) -> ServersRoute { folderRoute?(place) ?? .folder(id, place) }
 
     private func load() async {
         // Only what happened just now is reported.
-        if case .failed(let error) = await browser.loadShares() { app.browsingFailed(id, error) }
+        switch await browser.loadShares() {
+        case .failed(let error): app.browsingFailed(id, error)
+        case .listed(let info): app.browsingConnected(id, info)
+        case .unchanged: break
+        }
     }
 
     private func words(_ error: SMBError?) -> String? {
