@@ -53,7 +53,7 @@ final class SMBServers: @unchecked Sendable {
         let writes: SMBPool
         let fileSystem: SMBFileSystem
         private let closedFlag = Mutex(false)
-        /// Closed (settings changed, Forget): calls through `SMBServers.call`
+        /// Closed (settings changed, Remove Server): calls through `SMBServers.call`
         /// refuse it.
         var isClosed: Bool { closedFlag.withLock { $0 } }
         init(server: SMBServer, password: String, saved: SavedServer) {
@@ -160,7 +160,7 @@ final class SMBServers: @unchecked Sendable {
     /// The server waits for the user to sign in.
     func needsSignIn(_ id: UUID) -> Bool { state.withLock { $0.signInNeeded.contains(id) } }
 
-    /// Closes every connection of `id` (Forget, Edit), or of every server.
+    /// Closes every connection of `id` (Remove Server, Edit), or of every server.
     func close(_ id: UUID? = nil) {
         let closed: [Share] = state.withLock { s in
             let keys = s.shares.keys.filter { id == nil || $0.server == id }

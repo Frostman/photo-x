@@ -104,8 +104,8 @@ final class ServerPasswords: Sendable {
         }
     }
 
-    /// Forget Server: both copies.
-    func forget(_ id: UUID) throws {
+    /// Remove Server: both copies.
+    func remove(_ id: UUID) throws {
         try memory.remove(for: id)
         try keychain.remove(for: id)
     }

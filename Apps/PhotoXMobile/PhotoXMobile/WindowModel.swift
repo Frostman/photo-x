@@ -760,8 +760,13 @@ final class WindowModel {
 
     /// Brings the window holding the folder to the front.
     func showOpenElsewhere() {
-        guard let id = openElsewhere,
-              let session = UIApplication.shared.openSessions.first(where: { $0.persistentIdentifier == id }) else { return }
+        guard let id = openElsewhere else { return }
+        Self.showWindow(sceneID: id)
+    }
+
+    /// Brings the window of scene session `id` to the front (if it's open).
+    static func showWindow(sceneID id: String) {
+        guard let session = UIApplication.shared.openSessions.first(where: { $0.persistentIdentifier == id }) else { return }
         UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: session))
     }
 

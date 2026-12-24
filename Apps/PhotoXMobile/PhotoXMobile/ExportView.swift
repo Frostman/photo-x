@@ -54,7 +54,7 @@ struct ExportView: View {
             if case .success(let url) = result { model.choose(url) }
         }
         .sheet(isPresented: $choosingServer) {
-            ServersSheet(app: window.app, purpose: .exportTarget, choose: { url, _ in
+            ServersSheet(app: window.app, window: window, purpose: .exportTarget, choose: { url, _ in
                 choosingServer = false
                 model.choose(url)
             }, close: { choosingServer = false })

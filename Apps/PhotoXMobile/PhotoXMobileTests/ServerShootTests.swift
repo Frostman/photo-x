@@ -92,6 +92,33 @@ extension SMBServerTests {
         return nil
     }
 
+    /// A photo named with a leading "_" (Sony's Adobe RGB naming, `_DSC…`):
+    /// its sidecar's temp name starts "._", which some Samba setups refuse
+    /// (AppleDouble). Here (the test server has no such veto) it's saved like
+    /// any other, under `_DSC….xmp`, and no temp file is left.
+    @Test @MainActor func aPhotoNamedWithAnUnderscoreIsRatedOnTheServer() async throws {
+        let s = try serverApp(photos: 2)
+        defer { s.remove() }
+        let fm = FileManager.default
+        let names = try fm.contentsOfDirectory(atPath: s.shoot.path).filter { !$0.hasPrefix(".") }.sorted()
+        let stem = try #require(names.first.map { ($0 as NSString).deletingPathExtension })
+        for name in names where (name as NSString).deletingPathExtension == stem {
+            try fm.moveItem(at: s.shoot.appending(path: name), to: s.shoot.appending(path: "_" + name))
+        }
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url()))
+        let photo = try #require(shoot.index.photos.first { $0.photo.sidecarName.hasPrefix("_") })
+        #expect(photo.photo.sidecarName == "_\(stem).xmp")
+        #expect(await window.score(.setRating(Rating(5)!), photo: photo.id))
+        await s.app.queue.idle()
+        #expect(s.app.unsettled.isEmpty, "saved, not waiting: \(s.app.unsettled)")
+        let xmp = try String(contentsOf: s.shoot.appending(path: "_\(stem).xmp"), encoding: .utf8)
+        #expect(xmp.contains("Rating=\"5\"") || xmp.contains("<xmp:Rating>5<"), "\(xmp)")
+        let after = try fm.contentsOfDirectory(atPath: s.shoot.path)
+        #expect(after.filter { $0.hasPrefix(".") }.isEmpty, "no temp file left: \(after)")
+        #expect(after.filter { $0.hasSuffix(".xmp") } == ["_\(stem).xmp"])
+    }
+
     @Test @MainActor func aServerFolderOpensAndARatingIsSavedThere() async throws {
         let s = try serverApp()
         defer { s.remove() }
@@ -360,14 +387,18 @@ struct SameFolderBothRoutesTests {
 }
 
 extension SMBServerTests {
-    /// Forget never throws away a rating the user wasn't asked about: with
+    /// Remove never throws away a rating the user wasn't asked about: with
     /// ratings waiting it asks (and asks again if more wait by then); it's
-    /// refused while a shoot from the server is open; then the server, its
-    /// password and its waiting ratings go, and nothing on the server.
-    @Test @MainActor func forgetAsksBeforeDiscardingWaitingRatings() async throws {
+    /// refused while a window holds a folder from the server (its shoot, or
+    /// Export's target), saying which window; then the server, its password
+    /// and its waiting ratings go, and nothing on the server.
+    @Test @MainActor func removeAsksBeforeDiscardingWaitingRatings() async throws {
         let s = try serverApp()
         defer { s.remove() }
         let window = WindowModel(app: s.app)
+        window.sceneID = "scene-a"
+        let other = WindowModel(app: s.app)
+        other.sceneID = "scene-b"
         let shoot = try #require(await openShoot(window, s.url()))
         let photo = try #require(shoot.index.photos.first)
         // A rating that can't be saved (another server's ID pinned) waits.
@@ -376,19 +407,58 @@ extension SMBServerTests {
         await s.app.queue.idle()
         let waiting = await s.app.foldersWaiting(on: s.server.id)
         #expect(waiting.count == 1)
-        #expect(s.app.forgetBlocked(s.server.id) != nil, "a shoot from it is open")
-        guard case .refused = await s.app.forgetServer(s.server.id, confirmed: Set(waiting)) else {
-            Issue.record("forgot with its shoot open")
+        // Asked from the shoot's own window: "this window", nothing to show.
+        let here = try #require(s.app.removeBlocked(s.server.id, from: window), "a shoot from it is open")
+        #expect(here.title == "Can’t Remove “\(s.server.title)”")
+        #expect(here.message.contains("“\(s.url().lastPathComponent)”") && here.message.contains("is open in this window"))
+        #expect(here.sceneID == nil)
+        // The shoot's window exporting to another folder on it: still one
+        // use there (the shoot), nothing more counted.
+        let elsewhereOnIt = s.url().appending(path: "exports")
+        #expect(s.app.claim(elsewhereOnIt, .exportTarget, for: window) == nil)
+        #expect(s.app.removeBlocked(s.server.id, from: window) == here)
+        // From another window: "another window", and that window to show.
+        let elsewhere = try #require(s.app.removeBlocked(s.server.id, from: other))
+        #expect(elsewhere.message.contains("is open in another window. Close it there first"))
+        #expect(!elsewhere.message.contains("also in use"), "\(elsewhere.message)")
+        #expect(elsewhere.sceneID == "scene-a")
+        // A third window exporting there: each window counts once.
+        let third = WindowModel(app: s.app)
+        third.sceneID = "scene-c"
+        #expect(s.app.claim(s.url().appending(path: "more"), .exportTarget, for: third) == nil)
+        let fromOther = try #require(s.app.removeBlocked(s.server.id, from: other))
+        #expect(fromOther.message.hasSuffix("It’s also in use in 1 more window."), "\(fromOther.message)")
+        #expect(fromOther.sceneID == "scene-a")
+        let fromShoot = try #require(s.app.removeBlocked(s.server.id, from: window))
+        #expect(fromShoot.message.contains("is open in this window") && fromShoot.message.hasSuffix("It’s also in use in another window."), "\(fromShoot.message)")
+        #expect(fromShoot.sceneID == "scene-c", "Show That Window: the other one")
+        s.app.release(.exportTarget, for: third)
+        s.app.release(.exportTarget, for: window)
+        guard case .refused(let refused) = await s.app.removeServer(s.server.id, confirmed: Set(waiting), from: other) else {
+            Issue.record("removed with its shoot open")
             return
         }
+        #expect(refused == elsewhere)
         window.close()
-        #expect(s.app.forgetBlocked(s.server.id) == nil)
+        #expect(s.app.removeBlocked(s.server.id, from: other) == nil)
+        // A folder on it as another window's export target keeps it too.
+        #expect(s.app.claim(s.url(), .exportTarget, for: other) == nil)
+        let export = try #require(s.app.removeBlocked(s.server.id, from: window))
+        #expect(export.message.contains("Export in another window") && export.sceneID == "scene-b")
+        s.app.release(.exportTarget, for: other)
         // Confirmed without that folder: asked again, nothing discarded.
-        #expect(await s.app.forgetServer(s.server.id, confirmed: []) == .askAgain(waiting))
+        #expect(await s.app.removeServer(s.server.id, confirmed: [], from: window) == .askAgain(waiting))
         #expect(await s.app.foldersWaiting(on: s.server.id) == waiting)
-        #expect(await s.app.forgetServer(s.server.id, confirmed: Set(waiting)) == .forgotten)
+        #expect(await s.app.removeServer(s.server.id, confirmed: Set(waiting), from: window) == .removed)
         #expect(s.app.serverStore.server(s.server.id) == nil)
-        #expect(await s.app.foldersWaiting(on: s.server.id).isEmpty)
+        // The discard reaches the app's waiting list through the queue's
+        // event stream: soon, not necessarily by now.
+        var cleared = false
+        for _ in 0 ..< 200 where !cleared {
+            cleared = await s.app.foldersWaiting(on: s.server.id).isEmpty
+            if !cleared { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        #expect(cleared, "the discarded ratings no longer wait")
         #expect(try s.app.servers.passwords.password(for: s.server) == nil)
         #expect(!FileManager.default.fileExists(atPath: s.shoot.appending(path: photo.photo.sidecarName).path))
     }

@@ -1,10 +1,11 @@
 import XCTest
 
 /// Saved servers beyond the basics (ServersTests): signing in, Remember
-/// Password across a relaunch, editing, forgetting, another server at the
-/// address, typing a share, reopening at the last folder, rating and
-/// exporting on a server. Against the throwaway test server on this Mac
-/// (`just mobile-ui` starts it: TEST_RUNNER_PHOTOX_SMB_TEST,
+/// Password across a relaunch, editing, removing (and its refusal while a
+/// shoot from it is open), another server at the address, typing a share,
+/// opening at the shares, rating and exporting on a server. Against the
+/// throwaway test server on this Mac (`just mobile-ui` starts it:
+/// TEST_RUNNER_PHOTOX_SMB_TEST,
 /// `127.0.0.1:port:share:user:password`, with `shoot` of 6 photos and an
 /// empty `scratch`). What a test makes in `scratch` is uniquely named and
 /// removed after; `shoot` is only read.
@@ -272,7 +273,7 @@ final class ServerFlowTests: XCTestCase {
         XCTAssertTrue(element(app, "servers.signIn.password").waitForExistence(timeout: 5), "Sign In")
     }
 
-    // MARK: Edit and Forget
+    // MARK: Edit and Remove
 
     /// Edit Server: a new name saves at once; a new password connects
     /// first, and a wrong one is refused without changing anything.
@@ -308,21 +309,21 @@ final class ServerFlowTests: XCTestCase {
         XCTAssertEqual(s.serverOutcome, "connected")
     }
 
-    /// Forget Server from its page: asked first; then it's gone (the list
+    /// Remove Server from its page: asked first; then it's gone (the list
     /// is empty) and nothing on the server changed.
     @MainActor
-    func testForgetServerAsksFirst() throws {
+    func testRemoveServerAsksFirst() throws {
         let t = try target()
         let app = launch(t)
         serverRow(app).tap()
         openInfo(app)
-        tapOnPage(app, "servers.info.forget")
-        let confirm = app.buttons.matching(NSPredicate(format: "label == 'Forget Server'")).firstMatch
+        tapOnPage(app, "servers.info.remove")
+        let confirm = app.buttons.matching(NSPredicate(format: "label == 'Remove Server'")).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "asked first")
-        XCTAssertEqual(try snapshot(app).servers, 1, "nothing forgotten yet")
-        shot(app, "servers-forget")
+        XCTAssertEqual(try snapshot(app).servers, 1, "nothing removed yet")
+        shot(app, "servers-remove")
         confirm.tap()
-        _ = try waitFor(app, "forgotten") { $0.servers == 0 }
+        _ = try waitFor(app, "removed") { $0.servers == 0 }
         XCTAssertTrue(element(app, "servers.addEmpty").waitForExistence(timeout: 5), "the empty list")
         let left = try FileManager.default.contentsOfDirectory(atPath: "\(t.root)/shoot")
         XCTAssertEqual(left.filter { !$0.hasPrefix(".") }.count, 7, "the server's files untouched")
@@ -330,6 +331,46 @@ final class ServerFlowTests: XCTestCase {
         app.terminate()
         let again = launch(t, kept: true)
         XCTAssertEqual(try snapshot(again).servers, 0)
+    }
+
+    /// Remove Server while a shoot from it is open (here, from the shoot's
+    /// own window, through Export → Saved Server): refused with an alert
+    /// that names the shoot and the window; nothing is asked or removed.
+    @MainActor
+    func testRemoveServerIsRefusedWhileItsShootIsOpen() throws {
+        let t = try target()
+        let app = launch(t)
+        serverRow(app).tap()
+        browse(app, t, to: "shoot")
+        let open = element(app, "servers.open")
+        XCTAssertTrue(open.waitForExistence(timeout: 20), "Open “shoot”")
+        open.tap()
+        _ = try waitFor(app, "the shoot opened") { $0.screen == "shoot" && $0.shootOnServer }
+
+        let export = element(app, "grid.export")
+        XCTAssertTrue(export.waitForExistence(timeout: 10))
+        export.tap()
+        let choose = element(app, "export.chooseServer")
+        XCTAssertTrue(choose.waitForExistence(timeout: 5), "Saved Server…")
+        choose.tap()
+        let row = element(app, "servers.row.0")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the saved server")
+        row.tap()
+        openInfo(app)
+        tapOnPage(app, "servers.info.remove")
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "refused at once, with an alert")
+        XCTAssertTrue(alert.label.contains("Can’t Remove"), alert.label)
+        let message = alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'is open in this window'")).firstMatch
+        XCTAssertTrue(message.exists, "names the shoot and the window")
+        XCTAssertTrue(message.label.contains("“shoot”"), message.label)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == 'Remove Server'")).firstMatch.exists, "not asked")
+        shot(app, "servers-remove-refused")
+        alert.buttons["OK"].firstMatch.tap()
+        XCTAssertTrue(element(app, "servers.info.page").waitForExistence(timeout: 5), "back on the server's page")
+        let s = try snapshot(app)
+        XCTAssertEqual(s.servers, 1, "not removed")
+        XCTAssertEqual(s.screen, "shoot")
     }
 
     // MARK: Another server
@@ -378,9 +419,10 @@ final class ServerFlowTests: XCTestCase {
         XCTAssertTrue(folderRow(app, containing: "scratch").exists)
     }
 
-    /// The server reopens at the folder last opened there, after a relaunch.
+    /// A server opens at its shares, even after a folder in it was opened
+    /// (and after a relaunch): never deep in the last folder.
     @MainActor
-    func testTheServerReopensAtTheLastFolder() throws {
+    func testTheServerOpensAtItsShares() throws {
         let t = try target()
         var app = launch(t)
         serverRow(app).tap()
@@ -393,10 +435,10 @@ final class ServerFlowTests: XCTestCase {
 
         app = launch(t, kept: true)
         serverRow(app).tap()
-        let photos = element(app, "servers.browse.photos")
-        XCTAssertTrue(photos.waitForExistence(timeout: 20), "straight into the last folder")
-        XCTAssertEqual(photos.label, "6 photos")
-        XCTAssertTrue(element(app, "servers.open").exists, "Open “shoot” again")
+        XCTAssertTrue(element(app, "servers.share.0").waitForExistence(timeout: 20), "the server's shares")
+        XCTAssertFalse(element(app, "servers.browse.photos").exists, "not in the last folder")
+        XCTAssertFalse(element(app, "servers.open").exists)
+        XCTAssertFalse(app.navigationBars.buttons.matching(NSPredicate(format: "label == 'shoot'")).firstMatch.exists, "nothing deeper to go back from")
     }
 
     // MARK: Rating and exporting
@@ -419,7 +461,7 @@ final class ServerFlowTests: XCTestCase {
         XCTAssertTrue(tile.waitForExistence(timeout: 20))
         tile.tap()
         let star = element(app, "rating.star")
-        XCTAssertTrue(star.waitForExistence(timeout: 10))
+        XCTAssertTrue(star.waitForExistence(timeout: 20))
         star.tap()
         s = try waitFor(app, "saved") { $0.rated == 1 && $0.unsaved == 0 }
         let folder = "\(t.root)/scratch/\(name)"

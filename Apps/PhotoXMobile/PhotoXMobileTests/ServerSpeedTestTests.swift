@@ -86,22 +86,22 @@ struct ServerSpeedTestTests {
         #expect(app.serverStore.server(server.id)?.plan == c)
     }
 
-    /// A test's files still on the server (or a test running) keep Forget
-    /// Server waiting; once gone, Forget removes the record too.
-    @Test @MainActor func forgetWaitsForASpeedTestsFiles() async throws {
+    /// A test's files still on the server (or a test running) keep Remove
+    /// Server waiting; once gone, Remove removes the record too.
+    @Test @MainActor func removeWaitsForASpeedTestsFiles() async throws {
         let (app, server, temp) = try app()
         defer { try? FileManager.default.removeItem(at: temp) }
         let store = app.speedTestStore(server.id)
         try store.save(SpeedTestRecord(server: server.id, share: "s", folder: "f", run: "ab12cd34", made: ["f/photox-speed-ab12cd34"]))
-        #expect(app.forgetBlocked(server.id) != nil)
+        #expect(app.removeBlocked(server.id, from: nil) != nil)
         store.clear()
         app.speedTestsRunning.insert(server.id)
-        #expect(app.forgetBlocked(server.id) != nil)
+        #expect(app.removeBlocked(server.id, from: nil) != nil)
         app.speedTestsRunning.remove(server.id)
-        #expect(app.forgetBlocked(server.id) == nil)
+        #expect(app.removeBlocked(server.id, from: nil) == nil)
         try store.save(SpeedTestRecord(server: server.id, share: "s", folder: "f", run: "ab12cd34", made: []))
         store.clear()
-        #expect(await app.forgetServer(server.id, confirmed: []) == .forgotten)
+        #expect(await app.removeServer(server.id, confirmed: [], from: nil) == .removed)
         #expect(app.speedTestStore(server.id).load() == nil)
     }
 

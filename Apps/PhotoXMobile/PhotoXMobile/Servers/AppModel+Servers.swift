@@ -207,7 +207,6 @@ extension AppModel {
         var server = draft.server(id: id)
         server.serverID = old.serverID
         server.last = old.last
-        server.lastFolder = old.lastFolder
         // The last speed test stays, unless it was another address.
         if server.host == old.host, server.port == old.port { server.speedTest = old.speedTest }
         let password: String?
@@ -294,57 +293,107 @@ extension AppModel {
         return folders.filter { SMBLocation($0)?.server == id }.sorted { $0.absoluteString < $1.absoluteString }
     }
 
-    /// What Forget did.
-    enum ForgetOutcome: Equatable {
-        case forgotten
-        /// Ratings wait that the user wasn't asked about: ask again.
-        case askAgain([URL])
-        /// Not forgotten, and why.
-        case refused(String)
+    /// Why a server can't be removed now: shown as an alert.
+    struct RemoveRefusal: Equatable {
+        let title: String
+        let message: String
+        /// The other window to bring forward ("Show That Window"), if the
+        /// server is in use there.
+        var sceneID: String?
     }
 
-    /// Why Forget can't go ahead now, before asking (nil: it can).
-    func forgetBlocked(_ id: UUID) -> String? {
+    /// What Remove did.
+    enum RemoveOutcome: Equatable {
+        case removed
+        /// Ratings wait that the user wasn't asked about: ask again.
+        case askAgain([URL])
+        /// Not removed, and why.
+        case refused(RemoveRefusal)
+    }
+
+    /// Why Remove can't go ahead now, before asking (nil: it can).
+    /// `window`: the window asking, so a shoot open there reads as "this
+    /// window" and one open in any other window as "another window".
+    func removeBlocked(_ id: UUID, from window: WindowModel?) -> RemoveRefusal? {
         guard let server = serverStore.server(id) else { return nil }
-        if shootOpen(on: id) { return "A shoot from \(server.title) is open. Close it first, then forget the server." }
-        if speedTestsRunning.contains(id) { return "A speed test is running on \(server.title). Let it finish first." }
+        let title = "Can’t Remove “\(server.title)”"
+        let uses = folderUses { SMBLocation($0)?.server == id }
+        // One use per window: its shoot if it has one (its Export's target
+        // goes when the shoot closes), else its Export's target.
+        var byWindow: [FolderUse] = []
+        for use in uses {
+            if let i = byWindow.firstIndex(where: { $0.window === use.window }) {
+                if use.kind == .shoot, byWindow[i].kind != .shoot { byWindow[i] = use }
+            } else {
+                byWindow.append(use)
+            }
+        }
+        // The asking window's own first, then the others, oldest first.
+        let mine = byWindow.first { $0.window === window }
+        let others = byWindow.filter { $0.window !== window }
+        if let use = mine ?? others.first {
+            let here = use.window === window
+            let name = "“\(use.folder.lastPathComponent)”"
+            let place = here ? "this window" : "another window"
+            var message = switch use.kind {
+            case .shoot:
+                "\(name) from \(server.title) is open in \(place). Close it\(here ? "" : " there") first, then remove the server."
+            case .exportTarget:
+                "\(name) on \(server.title) is where Export in \(place) is saving. Close that Export first, then remove the server."
+            }
+            // Other windows using it too are counted.
+            let rest = here ? others.count : others.count - 1
+            if rest > 0 {
+                message += here
+                    ? " It’s also in use in \(rest == 1 ? "another window" : "\(rest) other windows")."
+                    : " It’s also in use in \(rest == 1 ? "1 more window" : "\(rest) more windows")."
+            }
+            return RemoveRefusal(title: title, message: message, sceneID: others.first?.window.sceneID)
+        }
+        if speedTestsRunning.contains(id) {
+            return RemoveRefusal(title: title, message: "A speed test is running on \(server.title). Let it finish first.")
+        }
         if speedTestStore(id).load() != nil {
-            return "A speed test’s files are still on \(server.title). Remove them first (Test Speed…), or forget that test there."
+            return RemoveRefusal(title: title, message: "A speed test’s files are still on \(server.title). Remove them first (Test Speed…), or forget that test there.")
         }
         return nil
     }
 
-    /// Forget Server, after the user confirmed. `confirmed`: the folders
+    /// Remove Server, after the user confirmed. `confirmed`: the folders
     /// with waiting ratings the confirmation named, which the user chose to
     /// throw away; if any other folder has ratings waiting now, nothing is
     /// discarded and the user is asked again. Then the server, its password
     /// and its connections go. Nothing on the server changes.
-    func forgetServer(_ id: UUID, confirmed: Set<URL>) async -> ForgetOutcome {
-        if let reason = forgetBlocked(id) { return .refused(reason) }
+    func removeServer(_ id: UUID, confirmed: Set<URL>, from window: WindowModel?) async -> RemoveOutcome {
+        if let refusal = removeBlocked(id, from: window) { return .refused(refusal) }
+        let title = "Can’t Remove “\(serverStore.server(id)?.title ?? "Server")”"
         let waiting = await foldersWaiting(on: id)
         guard Set(waiting).isSubset(of: confirmed) else { return .askAgain(waiting) }
+        // Checked again just before anything is discarded (a window may have
+        // opened a folder from it meanwhile).
+        if let refusal = removeBlocked(id, from: window) { return .refused(refusal) }
         for folder in waiting {
             do {
                 guard try await queue.discardFolder(folder) else {
-                    return .refused("A rating is being saved to this server right now. Try again in a moment.")
+                    return .refused(RemoveRefusal(title: title, message: "A rating is being saved to \(serverStore.server(id)?.title ?? "this server") right now. Try again in a moment."))
                 }
             } catch {
-                return .refused("The unsaved ratings couldn’t be cleared on this device. The server wasn’t forgotten.")
+                return .refused(RemoveRefusal(title: title, message: "The unsaved ratings couldn’t be cleared on this device. The server wasn’t removed."))
             }
         }
         // A shoot opened on it meanwhile keeps it.
-        if let reason = forgetBlocked(id) { return .refused(reason) }
+        if let refusal = removeBlocked(id, from: window) { return .refused(refusal) }
         do {
-            try servers.passwords.forget(id)
+            try servers.passwords.remove(id)
         } catch {
-            return .refused("Its password couldn’t be removed from the Keychain. Try again.")
+            return .refused(RemoveRefusal(title: title, message: "Its password couldn’t be removed from the Keychain. Try again."))
         }
         serverStore.remove(id)
         servers.close(id)
         passwordNeeded.remove(id)
         speedTestStore(id).clear()
         speedTestStores[id] = nil
-        return .forgotten
+        return .removed
     }
 
     /// A saved server's browsing failed: what it says about the server
@@ -382,11 +431,6 @@ extension AppModel {
             servers.note(id, code: error.code, error: error)
             if !error.isNotTheSameServer, !error.disconnected { serverConnected(id, ConnectionReport(error: error)) }
         }
-    }
-
-    /// A window has a shoot open on `id` (Forget waits until it's closed).
-    func shootOpen(on id: UUID) -> Bool {
-        sceneWindowsOpenFolders.contains { SMBLocation($0)?.server == id }
     }
 
     /// A browser for `id`'s shares and folders (nil: no password now).
@@ -434,11 +478,6 @@ extension AppModel {
     /// Use the setting the test found fastest.
     func useSpeedPlan(_ id: UUID, _ plan: SMBReadPlan) {
         serverStore.update(id) { $0.plan = plan }
-    }
-
-    /// The folder opened on `id`: a saved server reopens there.
-    func rememberFolder(_ place: SMBLocation) {
-        serverStore.update(place.server) { $0.lastFolder = ServerPlace(share: place.share, path: place.path) }
     }
 }
 

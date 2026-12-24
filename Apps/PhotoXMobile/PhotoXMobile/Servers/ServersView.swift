@@ -33,6 +33,9 @@ enum ServersRoute: Hashable {
 /// Server, and inside each server its shares and folders like Files.
 struct ServersSheet: View {
     let app: AppModel
+    /// The window showing the sheet (Remove says whether a shoot is open
+    /// here or in another window).
+    let window: WindowModel?
     var purpose: ServersPurpose = .open
     /// A folder was chosen: its URL and name. The sheet closes itself.
     let choose: (URL, String) -> Void
@@ -48,7 +51,7 @@ struct ServersSheet: View {
     var body: some View {
         let generation = generation
         NavigationStack(path: $path) {
-            ServersListView(app: app, purpose: purpose, path: $path, close: close)
+            ServersListView(app: app, window: window, purpose: purpose, path: $path, close: close)
                 .navigationDestination(for: ServersRoute.self) { route in
                     page(route).id("\(route)-\(generation)")
                 }
@@ -95,7 +98,7 @@ struct ServersSheet: View {
                 }
             }
         case .info(let id):
-            ServerInfoView(app: app, id: id, path: $path)
+            ServerInfoView(app: app, window: window, id: id, path: $path)
         case .shares(let id):
             if let browser = browser(id) {
                 ServerSharesView(app: app, id: id, browser: browser)
@@ -105,7 +108,6 @@ struct ServersSheet: View {
         case .folder(let id, let place):
             if let browser = browser(id) {
                 ServerFolderView(app: app, id: id, browser: browser, listing: browser.listing(for: place), purpose: purpose) { url, name in
-                    if purpose == .open, let location = SMBLocation(url) { app.rememberFolder(location) }
                     choose(url, name)
                 }
             } else {
@@ -176,12 +178,13 @@ final class BrowserCache {
 
 private struct ServersListView: View {
     let app: AppModel
+    let window: WindowModel?
     let purpose: ServersPurpose
     @Binding var path: [ServersRoute]
     let close: () -> Void
-    @State private var forgetting: SavedServer?
+    @State private var removing: SavedServer?
     @State private var waiting: [URL] = []
-    @State private var problem: String?
+    @State private var refusal: AppModel.RemoveRefusal?
 
     var body: some View {
         let servers = app.serverStore.servers
@@ -205,13 +208,13 @@ private struct ServersListView: View {
                         .foregroundStyle(.primary)
                         .accessibilityIdentifier("servers.row.\(index)")
                         .swipeActions {
-                            Button("Forget") { askForget(server) }.tint(.red)
+                            Button("Remove") { askRemove(server) }.tint(.red)
                             Button("Edit") { path.append(.edit(server.id)) }
                         }
                         .contextMenu {
                             Button("Edit", systemImage: "pencil") { path.append(.edit(server.id)) }
                             Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = server.address }
-                            Button("Forget Server", systemImage: "trash", role: .destructive) { askForget(server) }
+                            Button("Remove Server", systemImage: "trash", role: .destructive) { askRemove(server) }
                         }
                     }
                     .onMove { app.serverStore.move(from: $0, to: $1) }
@@ -220,9 +223,6 @@ private struct ServersListView: View {
                 } footer: {
                     Text("The lock is the last connection’s: encrypted, or not. A server can encrypt one share and not another; each share shows its own once open.")
                 }
-            }
-            if let problem {
-                Section { Text(problem).foregroundStyle(.red).accessibilityIdentifier("servers.problem") }
             }
             if app.serverStore.unreadable != nil {
                 Section { Text("The saved servers couldn’t be read. New ones are kept until PhotoX quits.").foregroundStyle(.red) }
@@ -238,67 +238,54 @@ private struct ServersListView: View {
             }
         }
         .onAppear(perform: notePasswords)
-        .confirmationDialog(forgetTitle, isPresented: forgetShown, titleVisibility: .visible, presenting: forgetting) { server in
-            Button(waiting.isEmpty ? "Forget Server" : "Discard Ratings and Forget", role: .destructive) {
+        .confirmationDialog(removeTitle, isPresented: removeShown, titleVisibility: .visible, presenting: removing) { server in
+            Button(waiting.isEmpty ? "Remove Server" : "Discard Ratings and Remove", role: .destructive) {
                 let confirmed = Set(waiting)
                 Task {
-                    switch await app.forgetServer(server.id, confirmed: confirmed) {
-                    case .forgotten: problem = nil
-                    case .refused(let reason): problem = reason
+                    switch await app.removeServer(server.id, confirmed: confirmed, from: window) {
+                    case .removed: break
+                    case .refused(let why): refusal = why
                     case .askAgain(let now):
                         // More ratings wait than the user was told: asked again.
                         waiting = now
-                        forgetting = server
+                        removing = server
                         return
                     }
-                    forgetting = nil
+                    removing = nil
                 }
             }
-            .accessibilityIdentifier("servers.forgetConfirm")
+            .accessibilityIdentifier("servers.removeConfirm")
         } message: { _ in
-            Text(waiting.isEmpty
-                 ? "PhotoX removes the server and its password from this \(FolderDetailsReader.device). Nothing on the server changes."
-                 : "Ratings in \(waiting.count == 1 ? "1 folder" : "\(waiting.count) folders") on this server aren’t saved yet. Forgetting the server throws them away. Nothing on the server changes.")
+            Text(RemoveServerText.message(waiting))
         }
+        .removeRefusalAlert($refusal)
     }
 
-    private var forgetTitle: String { "Forget \(forgetting?.title ?? "Server")?" }
-    private var forgetShown: Binding<Bool> {
-        Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } })
+    private var removeTitle: String { "Remove \(removing?.title ?? "Server")?" }
+    private var removeShown: Binding<Bool> {
+        Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
     }
 
-    private func askForget(_ server: SavedServer) {
-        if let reason = app.forgetBlocked(server.id) {
-            problem = reason
+    private func askRemove(_ server: SavedServer) {
+        if let why = app.removeBlocked(server.id, from: window) {
+            refusal = why
             return
         }
-        problem = nil
         Task {
             waiting = await app.foldersWaiting(on: server.id)
-            forgetting = server
+            removing = server
         }
     }
 
-    /// A saved server opens inside, at the last folder open there (SR17),
-    /// or on Sign In when PhotoX has no password for it.
+    /// A saved server opens inside, at its shares (SR17), or on Sign In
+    /// when PhotoX has no password for it.
     private func openServer(_ server: SavedServer) {
         // No password, or a refused one: never sent again by itself.
         guard !app.needsSignIn(server.id) else {
             path = [.signIn(server.id)]
             return
         }
-        var stack: [ServersRoute] = [.shares(server.id)]
-        // Export starts at the shares: the last folder is usually the shoot
-        // being exported.
-        if purpose == .open, let last = server.lastFolder {
-            var place = SMBPlace(share: last.share, path: "")
-            stack.append(.folder(server.id, place))
-            for part in last.path.split(separator: "/") {
-                place = place.child(String(part))
-                stack.append(.folder(server.id, place))
-            }
-        }
-        path = stack
+        path = [.shares(server.id)]
     }
 
     /// Servers without a password this launch show "Password needed".
@@ -605,11 +592,12 @@ struct ServerSignInView: View {
 
 struct ServerInfoView: View {
     let app: AppModel
+    let window: WindowModel?
     let id: UUID
     @Binding var path: [ServersRoute]
-    @State private var forgetting = false
+    @State private var removing = false
     @State private var waiting: [URL] = []
-    @State private var problem: String?
+    @State private var refusal: AppModel.RemoveRefusal?
 
     var body: some View {
         if let server = app.serverStore.server(id) {
@@ -673,46 +661,70 @@ struct ServerInfoView: View {
                 }
                 Section {
                     Button("Edit Server…") { path.append(.edit(id)) }.accessibilityIdentifier("servers.info.edit")
-                    Button("Forget Server…", role: .destructive) {
-                        if let reason = app.forgetBlocked(id) {
-                            problem = reason
+                    Button("Remove Server…", role: .destructive) {
+                        if let why = app.removeBlocked(id, from: window) {
+                            refusal = why
                             return
                         }
-                        problem = nil
                         Task {
                             waiting = await app.foldersWaiting(on: id)
-                            forgetting = true
+                            removing = true
                         }
                     }
-                    .accessibilityIdentifier("servers.info.forget")
-                    if let problem {
-                        Text(problem).foregroundStyle(.red).accessibilityIdentifier("servers.info.problem")
-                    }
+                    .accessibilityIdentifier("servers.info.remove")
                 }
             }
             .accessibilityIdentifier("servers.info.page")
             .navigationTitle(server.title)
             .navigationBarTitleDisplayMode(.inline)
-            .confirmationDialog("Forget \(server.title)?", isPresented: $forgetting, titleVisibility: .visible) {
-                Button(waiting.isEmpty ? "Forget Server" : "Discard Ratings and Forget", role: .destructive) {
+            .confirmationDialog("Remove \(server.title)?", isPresented: $removing, titleVisibility: .visible) {
+                Button(waiting.isEmpty ? "Remove Server" : "Discard Ratings and Remove", role: .destructive) {
                     let confirmed = Set(waiting)
                     Task {
-                        switch await app.forgetServer(id, confirmed: confirmed) {
-                        case .forgotten: path = []
-                        case .refused(let reason): problem = reason
+                        switch await app.removeServer(id, confirmed: confirmed, from: window) {
+                        case .removed: path = []
+                        case .refused(let why): refusal = why
                         case .askAgain(let now):
                             waiting = now
-                            forgetting = true
+                            removing = true
                         }
                     }
                 }
+                .accessibilityIdentifier("servers.removeConfirm")
             } message: {
-                Text(waiting.isEmpty
-                     ? "PhotoX removes the server and its password from this \(FolderDetailsReader.device). Nothing on the server changes."
-                     : "Ratings in \(waiting.count == 1 ? "1 folder" : "\(waiting.count) folders") on this server aren’t saved yet. Forgetting the server throws them away. Nothing on the server changes.")
+                Text(RemoveServerText.message(waiting))
             }
+            .removeRefusalAlert($refusal)
         } else {
-            ContentUnavailableView("Server Forgotten", systemImage: "server.rack")
+            ContentUnavailableView("Server Removed", systemImage: "server.rack")
+        }
+    }
+}
+
+/// Remove Server's confirmation text (the list and the server's page).
+@MainActor
+enum RemoveServerText {
+    static func message(_ waiting: [URL]) -> String {
+        waiting.isEmpty
+            ? "PhotoX removes the server and its password from this \(FolderDetailsReader.device). Nothing on the server changes."
+            : "Ratings in \(waiting.count == 1 ? "1 folder" : "\(waiting.count) folders") on this server aren’t saved yet. Removing the server throws them away. Nothing on the server changes."
+    }
+}
+
+extension View {
+    /// Why a server can't be removed now, as an alert; "Show That Window"
+    /// when it's in use in another window.
+    func removeRefusalAlert(_ refusal: Binding<AppModel.RemoveRefusal?>) -> some View {
+        alert(refusal.wrappedValue?.title ?? "", isPresented: Binding(get: { refusal.wrappedValue != nil }, set: { if !$0 { refusal.wrappedValue = nil } }),
+              presenting: refusal.wrappedValue) { why in
+            if let sceneID = why.sceneID {
+                Button("Show That Window") { WindowModel.showWindow(sceneID: sceneID) }
+                    .accessibilityIdentifier("servers.remove.showWindow")
+            }
+            Button("OK", role: .cancel) {}
+                .accessibilityIdentifier("servers.remove.ok")
+        } message: { why in
+            Text(why.message)
         }
     }
 }

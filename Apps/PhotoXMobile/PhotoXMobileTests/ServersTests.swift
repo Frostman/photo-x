@@ -16,7 +16,6 @@ struct ServersTests {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = ServerStore(url: url)
         var a = SavedServer(name: "Home NAS", host: "nas.local", user: "editor")
-        a.lastFolder = ServerPlace(share: "Shoots", path: "2026/2026-12-20 Shoot")
         a.last = LastConnection(date: Date(timeIntervalSince1970: 1_800_000_000), outcome: .connected, dialect: "3.1.1", encrypted: true)
         let b = SavedServer(host: "192.168.1.20", port: 4450, user: "me", remembersPassword: false)
         store.save(a)
@@ -31,6 +30,19 @@ struct ServersTests {
         #expect(!text.contains("\"password\""))
         again.remove(a.id)
         #expect(ServerStore(url: url).servers == [b])
+    }
+
+    /// A list saved before servers stopped reopening at their last folder
+    /// still reads; saving it again drops the old field.
+    @Test func aServerSavedWithItsLastFolderStillReads() throws {
+        let json = """
+        {"id":"6F1C2A44-3B7E-4C55-9D2A-1E0F7B8C9D10","host":"nas.local","user":"editor","name":"Home NAS",
+         "lastFolder":{"share":"Shoots","path":"2026/2026-12-20 Shoot"}}
+        """
+        let server = try JSONDecoder().decode(SavedServer.self, from: Data(json.utf8))
+        #expect(server.title == "Home NAS" && server.host == "nas.local" && server.user == "editor")
+        let again = try String(decoding: JSONEncoder().encode(server), as: UTF8.self)
+        #expect(!again.contains("lastFolder"), "\(again)")
     }
 
     @Test func anUnreadableListIsLeftAlone() throws {
@@ -67,7 +79,7 @@ struct ServersTests {
         #expect(try passwords.password(for: server) == "two")
         // A relaunch (fresh memory): asked again.
         #expect(try ServerPasswords(keychain: keychain).password(for: server) == nil)
-        try passwords.forget(server.id)
+        try passwords.remove(server.id)
         #expect(try passwords.password(for: server) == nil)
     }
 

@@ -227,11 +227,6 @@ final class AppModel {
         weak var window: WindowModel?
     }
 
-    /// Every window's open shoot folder.
-    var sceneWindowsOpenFolders: [URL] {
-        windows.compactMap { $0.window?.openFolder }
-    }
-
     func add(_ window: WindowModel) {
         windows.removeAll { $0.window == nil }
         windows.append(WeakWindow(window: window))
@@ -339,6 +334,21 @@ final class AppModel {
 
     /// The window holding `folder` for anything, if any.
     func holder(of folder: URL) -> WindowModel? { clash(at: folder, excluding: nil)?.window }
+
+    /// A folder a window holds, and what for.
+    struct FolderUse {
+        let folder: URL
+        let kind: ClaimKind
+        let window: WindowModel
+    }
+
+    /// Every folder the windows hold that `matches` picks, oldest claim first.
+    func folderUses(where matches: (URL) -> Bool) -> [FolderUse] {
+        folderClaims.sorted { $0.order < $1.order }.compactMap { claim in
+            guard let window = claim.window, matches(claim.folder) else { return nil }
+            return FolderUse(folder: claim.folder, kind: claim.kind, window: window)
+        }
+    }
 
     // MARK: Photos, one export at a time
 

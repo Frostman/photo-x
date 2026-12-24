@@ -199,7 +199,7 @@ struct StartView: View {
         .padding()
         .frame(maxWidth: 520)
         .sheet(isPresented: $showingServers) {
-            ServersSheet(app: model.app, choose: { url, name in
+            ServersSheet(app: model.app, window: model, choose: { url, name in
                 showingServers = false
                 Task { await model.open(url, displayName: name) }
             }, close: { showingServers = false })

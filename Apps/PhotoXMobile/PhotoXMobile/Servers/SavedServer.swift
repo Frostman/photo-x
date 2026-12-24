@@ -25,8 +25,6 @@ struct SavedServer: Codable, Identifiable, Hashable, Sendable {
     /// Keep the password in the Keychain (SR13, on by default). Off: it's
     /// kept in memory until PhotoX quits.
     var remembersPassword: Bool
-    /// The folder last open in it (a saved server reopens there, SR17).
-    var lastFolder: ServerPlace?
     /// The last connection's outcome (SR12: shown as is, never probed).
     var last: LastConnection?
     /// The server's own ID (SMB ServerGuid, 32 hex digits) from the first
@@ -64,7 +62,7 @@ struct SavedServer: Codable, Identifiable, Hashable, Sendable {
     static let indexChoices = [4, 8, 16]
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, host, port, user, domain, plan, indexInFlight, remembersPassword, lastFolder, last, serverID, speedTest
+        case id, name, host, port, user, domain, plan, indexInFlight, remembersPassword, last, serverID, speedTest
     }
 
     /// Fields a later version adds have defaults, so an older list still
@@ -80,7 +78,6 @@ struct SavedServer: Codable, Identifiable, Hashable, Sendable {
         plan = try c.decodeIfPresent(SMBReadPlan.self, forKey: .plan) ?? Self.defaultPlan
         indexInFlight = try c.decodeIfPresent(Int.self, forKey: .indexInFlight) ?? Self.defaultIndexInFlight
         remembersPassword = try c.decodeIfPresent(Bool.self, forKey: .remembersPassword) ?? true
-        lastFolder = try c.decodeIfPresent(ServerPlace.self, forKey: .lastFolder)
         last = try? c.decodeIfPresent(LastConnection.self, forKey: .last)
         serverID = try c.decodeIfPresent(String.self, forKey: .serverID)
         speedTest = try? c.decodeIfPresent(SpeedTestResult.self, forKey: .speedTest)
@@ -106,13 +103,6 @@ struct SavedServer: Codable, Identifiable, Hashable, Sendable {
     func sameSignIn(as other: SavedServer) -> Bool {
         host == other.host && port == other.port && user == other.user && domain == other.domain
     }
-}
-
-/// A folder on a server: the share, and the path inside it ("" for the
-/// share's top level).
-struct ServerPlace: Codable, Hashable, Sendable {
-    var share: String
-    var path: String
 }
 
 /// What the last connection to a server found.
