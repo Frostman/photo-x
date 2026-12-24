@@ -35,8 +35,6 @@ final class AppModel {
     let labs: LabsModel
     /// Labs' card test (Dangerous section).
     let cardTest: CardTestModel
-    /// Labs → Direct SMB (prototype).
-    let directSMB: DirectSMBModel
     /// Servers: the saved list (with passwords in the Keychain), and the
     /// connections the file system uses for their folders.
     let serverStore: ServerStore
@@ -89,7 +87,6 @@ final class AppModel {
         self.fileSystem = fileSystem
         labs = LabsModel(historyURL: labsURL)
         cardTest = CardTestModel(url: cardTestURL)
-        directSMB = DirectSMBModel(defaults: defaults)
         self.writeFS = writeFS
         self.exportFS = exportFS
         self.photosLibrary = photosLibrary
@@ -102,6 +99,9 @@ final class AppModel {
         columnCounts = defaults.dictionary(forKey: Self.gridColumnsKey) as? [String: Int] ?? [:]
         // Saved by window width before 0.466; not used any more.
         defaults.removeObject(forKey: "grid.columns")
+        // Labs → Direct SMB is gone (Servers replaced it): forget its
+        // form, read setting and saved results.
+        if !Self.inUnitTests { Self.forgetDirectSMBPrototype(defaults: defaults) }
         var journal: PendingScoresJournal?
         do {
             journal = try PendingScoresJournal(url: journalURL)
@@ -150,6 +150,19 @@ final class AppModel {
     /// This process hosts unit tests: nothing there may change the app icon.
     nonisolated static var inUnitTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    /// What Labs → Direct SMB (a prototype Servers replaced) kept on the
+    /// device: its form (no password: that was never saved), its read
+    /// setting, and its results and unfinished-benchmark record in
+    /// `folder` (Application Support/PhotoX).
+    static func forgetDirectSMBPrototype(defaults: UserDefaults,
+                                         folder: URL = URL.applicationSupportDirectory.appending(path: "PhotoX")) {
+        defaults.removeObject(forKey: "labs.directSMB")
+        defaults.removeObject(forKey: "labs.directSMB.readPlan")
+        for name in ["smb-transfer.json", "smb-transfer-record.json"] {
+            try? FileManager.default.removeItem(at: folder.appending(path: name))
+        }
     }
 
     // MARK: Demo

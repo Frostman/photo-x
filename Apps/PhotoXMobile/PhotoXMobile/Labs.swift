@@ -193,16 +193,6 @@ struct LabsView: View {
         Form {
             folderSection
             readOnlySection
-            Section {
-                NavigationLink {
-                    DirectSMBView()
-                } label: {
-                    Label("Direct SMB (prototype)", systemImage: "network")
-                }
-                .accessibilityIdentifier("labs.directSMB")
-            } footer: {
-                Text("Connect straight to a share with PhotoX’s own SMB client, and compare it with Files on the same folder.")
-            }
             // A saved test stays restorable even where Start is hidden.
             if cardTest.allowed || cardTest.unrestored != nil || cardTest.unreadable { dangerousSection }
             resultsSection

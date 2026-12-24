@@ -620,6 +620,24 @@ struct ServerInfoView: View {
                     } else {
                         Text("Not connected yet").foregroundStyle(.secondary)
                     }
+                    // The ID the server gave at its first connection: PhotoX
+                    // uses only a server answering with it at this address.
+                    if let serverID = server.serverID {
+                        LabeledContent("Server ID") {
+                            VStack(alignment: .trailing) {
+                                Text(SMBSupport.groupedServerID(serverID))
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                    .accessibilityIdentifier("servers.info.serverID")
+                                // Some servers build it from their name: then
+                                // it isn't unique, and changes on a rename.
+                                if let text = SMBSupport.serverIDText(serverID) {
+                                    Text("Reads as “\(text)”").font(.caption).foregroundStyle(.orange)
+                                        .accessibilityIdentifier("servers.info.serverIDText")
+                                }
+                            }
+                        }
+                    }
                     if server.last?.outcome == .notTheSameServer {
                         Label("Another server answered at this address: PhotoX won’t use it or save ratings to it.",
                               systemImage: "exclamationmark.triangle.fill")

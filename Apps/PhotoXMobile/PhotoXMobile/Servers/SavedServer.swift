@@ -31,8 +31,8 @@ struct SavedServer: Codable, Identifiable, Hashable, Sendable {
     var last: LastConnection?
     /// The server's own ID (SMB ServerGuid, 32 hex digits) from the first
     /// connection that had one: a later connection with another ID isn't
-    /// the same server, and nothing is saved to it (SR11). Never shown
-    /// outside Labs or logged.
+    /// the same server, and nothing is saved to it (SR11). Shown only on the
+    /// server's own page; never logged.
     var serverID: String?
     /// The last speed test's numbers (Advanced shows each setting's read
     /// speed from it).

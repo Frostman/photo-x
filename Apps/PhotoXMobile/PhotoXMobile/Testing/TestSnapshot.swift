@@ -121,15 +121,6 @@ struct TestSnapshot: Codable, Equatable {
     var holidaySeason: Bool
     /// The app icon as PhotoX last read it (nil: the usual one).
     var appIcon: String?
-    /// Labs → Direct SMB: "idle", "connecting", "connected", "failed".
-    var smbStatus: String
-    /// Photos in the folder it connected to (nil: not connected).
-    var smbPhotos: Int?
-    /// Labs → Direct SMB's Share and Photo folder fields, and whether the
-    /// Browse sheet is up.
-    var smbShare: String
-    var smbFolder: String
-    var smbBrowsing: Bool
     /// Servers: how many are saved, and the first one's last connection
     /// ("connected", …) and whether it was encrypted.
     var servers: Int
@@ -203,23 +194,12 @@ struct TestSnapshot: Codable, Equatable {
         holidaySnow = model.app.holiday.showsSnow
         holidaySeason = model.app.holiday.inSeason
         appIcon = model.app.holiday.currentIcon
-        smbShare = model.app.directSMB.share
-        smbFolder = model.app.directSMB.folder
-        smbBrowsing = model.app.directSMB.browser != nil
         servers = model.app.serverStore.servers.count
         serverOutcome = model.app.serverStore.servers.first?.last?.outcome.rawValue
         serverEncrypted = model.app.serverStore.servers.first?.last?.encrypted
         serverSpeedSamples = model.app.serverStore.servers.first?.speedTest?.samples.count
         serverPlan = model.app.serverStore.servers.first?.plan.label
         shootOnServer = model.openFolder.map(SMBLocation.isServerURL) ?? false
-        switch model.app.directSMB.status {
-        case .idle: smbStatus = "idle"
-        case .connecting: smbStatus = "connecting"
-        case .connected(_, let photos, _):
-            smbStatus = "connected"
-            smbPhotos = photos
-        case .failed: smbStatus = "failed"
-        }
         demoStep = model.tour?.stateID
         tvAvailable = model.tv.available
         tvOn = model.tv.on

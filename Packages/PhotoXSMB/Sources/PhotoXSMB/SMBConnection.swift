@@ -50,8 +50,8 @@ public struct SMBSessionInfo: Sendable, Equatable, Codable {
     /// lowercase hex digits (wire order, not Windows' GUID text). Nil when
     /// the server sends zeros. Whether it survives a restart or a rename
     /// depends on the server: some build it from their own name (then it's
-    /// not unique either). Identifies the server, so it's never shown
-    /// outside Labs, logged or written to a report.
+    /// not unique either). Identifies the server, so it's never logged or
+    /// written to a report (the app shows it only on the server's page).
     public var serverGuid: String?
 
     public init(dialect: String, maxRead: Int, maxWrite: Int, encrypted: Bool = false, cipher: String? = nil,

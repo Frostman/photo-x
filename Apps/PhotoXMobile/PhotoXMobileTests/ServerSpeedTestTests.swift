@@ -118,19 +118,19 @@ struct ServerSpeedTestTests {
     }
 }
 
-/// Against the test server (see `DirectSMBTestServer`), one at a time with
+/// Against the test server (see `SMBTestServer`), one at a time with
 /// the other server tests. Small files: the test server is slow.
-extension DirectSMBServerTests {
+extension SMBServerTests {
     private var plans: [SMBReadPlan] { [SMBReadPlan(pieces: 4, pieceSize: 64 << 10), .oneAtATime] }
 
     private func speedPool() -> SMBPool {
-        let t = DirectSMBTestServer.target!
+        let t = SMBTestServer.target!
         return SMBPool(server: t.server, password: t.password, size: ServerSpeedTest.poolSize(plans), timeout: 5)
     }
 
     private func emptyFolder() throws -> (path: String, local: URL) {
         let name = "speed-\(UUID().uuidString.prefix(8))"
-        let local = DirectSMBTestServer.target!.root.appending(path: "scratch/\(name)")
+        let local = SMBTestServer.target!.root.appending(path: "scratch/\(name)")
         try FileManager.default.createDirectory(at: local, withIntermediateDirectories: false)
         return ("scratch/\(name)", local)
     }
@@ -143,7 +143,7 @@ extension DirectSMBServerTests {
         let pool = speedPool()
         defer { pool.disconnect() }
         let store = SpeedTestRecordStore(url: nil)
-        let test = ServerSpeedTest(pool: pool, store: store, server: UUID(), share: DirectSMBTestServer.target!.server.share,
+        let test = ServerSpeedTest(pool: pool, store: store, server: UUID(), share: SMBTestServer.target!.server.share,
                                    folder: path, plans: plans, sizes: [300_000, 70_001], rounds: 3)
         let seen = Seen()
         let outcome = test.run { seen.add($0) }
@@ -166,7 +166,7 @@ extension DirectSMBServerTests {
         let pool = speedPool()
         defer { pool.disconnect() }
         let store = SpeedTestRecordStore(url: nil)
-        let share = DirectSMBTestServer.target!.server.share
+        let share = SMBTestServer.target!.server.share
         for folder in [path, ""] {
             let outcome = ServerSpeedTest(pool: pool, store: store, server: UUID(), share: share, folder: folder, plans: plans,
                                           sizes: [1000], rounds: 1).run()
@@ -183,7 +183,7 @@ extension DirectSMBServerTests {
         let pool = speedPool()
         defer { pool.disconnect() }
         let store = SpeedTestRecordStore(url: nil)
-        let test = ServerSpeedTest(pool: pool, store: store, server: UUID(), share: DirectSMBTestServer.target!.server.share,
+        let test = ServerSpeedTest(pool: pool, store: store, server: UUID(), share: SMBTestServer.target!.server.share,
                                    folder: path, plans: plans, sizes: [200_000], rounds: 3)
         // Stopped once the first setting is being read: it stops before the next.
         let outcome = test.run { if case .round(_, _, _, .reading) = $0 { test.stop() } }
@@ -196,7 +196,7 @@ extension DirectSMBServerTests {
     /// The share isn't there (gone, renamed, unmounted): nothing is known
     /// about the test's files, so the record stays and says why.
     @Test func aShareThatIsNotThereKeepsTheRecord() throws {
-        let t = DirectSMBTestServer.target!
+        let t = SMBTestServer.target!
         var server = t.server
         server.share = "no-such-share"
         let pool = SMBPool(server: server, password: t.password, size: 1, timeout: 5)
@@ -217,7 +217,7 @@ extension DirectSMBServerTests {
     @Test func anEarlierTestsLeftoversAreRemovedButNothingElse() throws {
         let (path, local) = try emptyFolder()
         defer { try? FileManager.default.removeItem(at: local) }
-        var record = SpeedTestRecord(server: UUID(), share: DirectSMBTestServer.target!.server.share, folder: path,
+        var record = SpeedTestRecord(server: UUID(), share: SMBTestServer.target!.server.share, folder: path,
                                      run: "ab12cd34", made: [])
         let top = local.appending(path: "photox-speed-ab12cd34")
         try FileManager.default.createDirectory(at: top, withIntermediateDirectories: false)

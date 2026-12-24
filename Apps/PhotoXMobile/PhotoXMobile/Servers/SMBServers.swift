@@ -318,7 +318,7 @@ final class SMBServers: @unchecked Sendable {
             onConnection?(location.server, ConnectionReport(info: info))
             return Self.identity(location)
         } catch {
-            let smb = DirectSMBModel.smb(error)
+            let smb = SMBSupport.smb(error)
             if !share.isClosed { note(location.server, code: smb.code, error: smb) }
             if smb.isNotTheSameServer { return nil }
             throw FileSystemError(operation, name: location.name, code: smb.code)

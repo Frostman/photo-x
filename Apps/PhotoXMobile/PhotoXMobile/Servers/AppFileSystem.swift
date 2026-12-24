@@ -48,7 +48,7 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
         } catch let error as FileSystemError {
             throw error
         } catch {
-            throw FileSystemError(operation, name: location.name, code: DirectSMBModel.smb(error).code)
+            throw FileSystemError(operation, name: location.name, code: SMBSupport.smb(error).code)
         }
     }
 
@@ -79,7 +79,7 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
                 do {
                     found = try pool.use { try $0.stat(location.path) }
                 } catch {
-                    let smb = DirectSMBModel.smb(error)
+                    let smb = SMBSupport.smb(error)
                     let gone = smb.status == SMBStatus.objectNameNotFound || smb.status == SMBStatus.objectPathNotFound
                     throw FileSystemError(.open, name: location.name, code: gone && !smb.disconnected ? ENOENT : smb.code)
                 }

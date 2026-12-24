@@ -32,7 +32,7 @@ struct SMBFolderSummary: Equatable, Sendable {
         for entry in entries where SMBBrowser.listed(entry.name) {
             if entry.isDirectory {
                 summary.folders += 1
-            } else if DirectSMBModel.isPhoto(entry.name) {
+            } else if SMBSupport.isPhoto(entry.name) {
                 let name = entry.name
                 stems.insert(String(name[..<(name.lastIndex(of: ".") ?? name.endIndex)]).lowercased())
             } else {
@@ -53,10 +53,9 @@ struct SMBFolderSummary: Equatable, Sendable {
     }
 }
 
-/// Labs → Direct SMB → Browse (a prototype of the full feature's "browse a
-/// server like Files", mockups SV4–SV5, SR17): the server's shares, then
-/// folder by folder. It lists folders and never writes, renames or removes
-/// anything; the one exception is **New Folder** in a saved server's browser
+/// Browsing a saved server like Files (mockups SV4–SV5, SR17): the server's
+/// shares, then folder by folder. It lists folders and never writes, renames
+/// or removes anything; the one exception is **New Folder**
 /// (`SMBFolderListing.makeFolder`), which makes one empty folder the user
 /// named and never replaces one. Each share gets a small pool of its own (the folder's
 /// listing on one connection, its subfolders counted on the others), made
@@ -68,8 +67,8 @@ final class SMBBrowser: Identifiable {
     /// Host, port, user and domain; its share isn't used.
     let base: SMBServer
     private let password: String
-    /// A saved server's pinned ID: another server at its address is refused
-    /// (nil: any, as in Labs).
+    /// The saved server's pinned ID: another server at its address is
+    /// refused (nil before its first connection).
     let expectedServerGuid: String?
 
     enum SharesState: Equatable {
@@ -130,7 +129,7 @@ final class SMBBrowser: Identifiable {
     /// A name PhotoX can open as part of a path: `cleanPath` keeps it as it
     /// is (no ".", "..", "\\", ":", NUL, and no spaces at either end).
     nonisolated static func openable(_ name: String) -> Bool {
-        !name.isEmpty && !name.contains("/") && DirectSMBModel.cleanPath(name) == name
+        !name.isEmpty && !name.contains("/") && SMBSupport.cleanPath(name) == name
     }
 
     /// What a load did: listed just now, failed just now, or nothing (it
@@ -183,7 +182,7 @@ final class SMBBrowser: Identifiable {
             return "The server didn’t list its shared folders"
                 + (error.message.isEmpty ? "." : " (\(error.message)).") + " Type the share name below."
         }
-        let text = DirectSMBModel.explain(error)
+        let text = SMBSupport.explain(error)
         return text == error.description ? text : "\(text) (\(error.description))"
     }
 
@@ -292,7 +291,7 @@ final class SMBFolderListing {
                     }
                     return .success((entries, info, (ProcessInfo.processInfo.systemUptime - start) * 1000))
                 } catch {
-                    return .failure(DirectSMBModel.smb(error))
+                    return .failure(SMBSupport.smb(error))
                 }
             }
             guard !stopped else { return .unchanged }
@@ -341,7 +340,7 @@ final class SMBFolderListing {
                 try pool.use { try $0.makeFolder(path) }
                 return .success(())
             } catch {
-                return .failure(DirectSMBModel.smb(error))
+                return .failure(SMBSupport.smb(error))
             }
         }
         if case .failure(let error) = outcome {
