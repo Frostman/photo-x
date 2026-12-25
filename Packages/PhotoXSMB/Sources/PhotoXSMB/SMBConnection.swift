@@ -244,8 +244,9 @@ public enum SMBStatus {
 /// counts a reconnect. A write that failed that way may or may not have
 /// happened on the server (a failed `create` can leave a partial file).
 ///
-/// Bounds: every request waits at most `timeout` seconds; looking up the
-/// server's name when connecting isn't bounded (the system's resolver).
+/// Bounds: every request waits at most `timeout` seconds; so does looking
+/// up the server's name when connecting (asked first, bounded, before
+/// libsmb2's own unbounded lookup, which then finds it in the system's cache).
 public final class SMBConnection: @unchecked Sendable {
     public let server: SMBServer
     private let password: String
@@ -806,6 +807,10 @@ public final class SMBConnection: @unchecked Sendable {
             context = nil
         }
         if let context { return context }
+        guard Self.resolves(server.host, within: timeout) else {
+            throw SMBError(operation: "connect", name: server.share, code: ETIMEDOUT, status: 0, disconnected: true,
+                           message: "Can not resolve \(server.host) in time")
+        }
         guard let made = smb2_init_context() else {
             throw SMBError(operation: "connect", name: server.share, code: ENOMEM, status: 0, disconnected: true, message: "no memory")
         }
@@ -897,6 +902,23 @@ public final class SMBConnection: @unchecked Sendable {
     /// A host without the brackets of a typed IPv6 address.
     static func bare(_ host: String) -> String {
         host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+    }
+
+    /// Whether looking up `host` ends within `seconds` (found or not: a name
+    /// that doesn't resolve fails at once in libsmb2's own lookup). A
+    /// numeric address needs none. A lookup still running is left to finish
+    /// on its own thread.
+    static func resolves(_ host: String, within seconds: Int) -> Bool {
+        let name = bare(host)
+        var v4 = in_addr()
+        var v6 = in6_addr()
+        if inet_pton(AF_INET, name, &v4) == 1 || inet_pton(AF_INET6, name, &v6) == 1 { return true }
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            _ = addresses(of: host)
+            done.signal()
+        }
+        return done.wait(timeout: .now() + .seconds(seconds)) == .success
     }
 
     /// The numeric addresses `host` resolves to, in the order the system

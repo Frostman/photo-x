@@ -13,13 +13,29 @@ extension AppModel {
         } else if report.info != nil {
             passwordNeeded.remove(id)
         }
+        // Back: the ratings that waited for it are tried now, not at the
+        // next round (up to 5 min away).
+        if report.info != nil, serverRetryRounds.removeValue(forKey: id) != nil { retryUnsaved() }
         // The server is paused as unreachable: once the pause is over, the
         // ratings waiting for it are tried again (the queue's own retries
-        // all fell inside the pause).
-        if let pause = report.paused {
+        // all fell inside the pause). Each round in a row waits twice as
+        // long, up to 5 min, and one at a time: every retry's connect runs on
+        // the write queue's one I/O thread, where a card's ratings wait
+        // behind it.
+        if let pause = report.paused, !serverRetryScheduled.contains(id) {
+            let round = serverRetryRounds[id, default: 0]
+            serverRetryRounds[id] = round + 1
+            serverRetryScheduled.insert(id)
+            let wait = min((pause + 1) * pow(2, Double(min(round, 10))), 300)
             Task { [weak self] in
-                try? await Task.sleep(for: .seconds(pause + 1))
-                guard let self, self.unsettled.keys.contains(where: { SMBLocation($0.folder)?.server == id }) else { return }
+                try? await Task.sleep(for: .seconds(wait))
+                // Paused again meanwhile (another connection's connect failed
+                // later): that pause is waited out too, so a retry always
+                // comes after the last one.
+                while let left = self?.servers.pauseLeft(id) { try? await Task.sleep(for: .seconds(left + 1)) }
+                guard let self else { return }
+                self.serverRetryScheduled.remove(id)
+                guard self.unsettled.keys.contains(where: { SMBLocation($0.folder)?.server == id }) else { return }
                 self.retryUnsaved()
             }
         }
@@ -239,6 +255,8 @@ extension AppModel {
                 if server.serverID == nil { server.serverID = info.serverGuid }
             }
         }
+        // Removed in another window while this one waited: it stays removed.
+        guard serverStore.server(id) != nil else { return ServerFailure(message: Self.removedMeanwhile) }
         if let password {
             do { try servers.passwords.signedIn(server, password: password) } catch {
                 return ServerFailure(message: "The password couldn’t be saved (\(error)).")
@@ -267,7 +285,9 @@ extension AppModel {
             server.last = LastConnection(date: .now, outcome: .connected, dialect: info.dialect,
                                          encrypted: Self.encrypted(info, before: server.last?.encrypted))
             // One pinned meanwhile is kept; else this connection's.
-            if server.serverID == nil { server.serverID = serverStore.server(id)?.serverID ?? info.serverGuid }
+            // Removed in another window while this one waited: it stays removed.
+            guard let now = serverStore.server(id) else { return ServerFailure(message: Self.removedMeanwhile) }
+            if server.serverID == nil { server.serverID = now.serverID ?? info.serverGuid }
             do { try servers.passwords.signedIn(server, password: password) } catch {
                 return ServerFailure(message: "The password couldn’t be saved (\(error)).")
             }
@@ -278,6 +298,8 @@ extension AppModel {
             return nil
         }
     }
+
+    static let removedMeanwhile = "This server was removed in another window, so nothing was saved."
 
     /// Whether PhotoX has `id`'s password now (memory or Keychain).
     func hasPassword(_ id: UUID) -> Bool {
@@ -391,6 +413,7 @@ extension AppModel {
         serverStore.remove(id)
         servers.close(id)
         passwordNeeded.remove(id)
+        serverRetryRounds[id] = nil
         speedTestStore(id).clear()
         speedTestStores[id] = nil
         return .removed

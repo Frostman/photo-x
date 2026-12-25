@@ -255,6 +255,21 @@ struct SidecarWriteQueueTests {
         #expect(await q.statuses.isEmpty)
     }
 
+    /// The temp's create reached the NAS but its reply was lost: the retry
+    /// removes that empty temp (its own) and writes, instead of stopping on
+    /// "an earlier save was interrupted".
+    @Test func aCreateWhoseReplyWasLostIsRetriedPastItsEmptyTemp() async throws {
+        let fs = W.card()
+        fs.failAfter(.create, code: ETIMEDOUT)
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.zero])
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "4", label: "Green"))
+        await q.idle()
+        let statuses = await q.statuses
+        #expect(statuses.isEmpty, "\(statuses)")
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
+        #expect(W.temp(fs) == nil)
+    }
+
     @Test func aLockedCardFailsAtOnce() async throws {
         let fs = W.card()
         fs.failNext(.create, code: EROFS)

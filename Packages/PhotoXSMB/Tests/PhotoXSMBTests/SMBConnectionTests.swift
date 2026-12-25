@@ -83,6 +83,14 @@ struct SMBConnectionTests {
         #expect(entry.size == .max)
     }
 
+    /// A numeric address needs no lookup; a name is looked up within the
+    /// connection's time limit.
+    @Test func namesAreLookedUpWithinTheTimeLimit() {
+        #expect(SMBConnection.resolves("127.0.0.1", within: 1))
+        #expect(SMBConnection.resolves("[::1]", within: 1))
+        #expect(SMBConnection.resolves("localhost", within: 5))
+    }
+
     @Test func statusesMapToErrnos() {
         #expect(SMBConnection.errno(for: SMBStatus.objectNameNotFound) == ENOENT)
         #expect(SMBConnection.errno(for: SMBStatus.noSuchFile) == ENOENT)

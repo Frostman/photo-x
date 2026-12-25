@@ -1969,7 +1969,11 @@ struct UnsavedList: View {
                 Label("\(name): an earlier save was interrupted", systemImage: "clock.arrow.circlepath")
                 HStack {
                     if let would = temp.intended {
-                        Button("Apply: \(Tile.accessibilityText(score: would.score))") { app.resolve(id, .applyLeftover) }
+                        // What Apply writes: the interrupted save, with any
+                        // newer change on top.
+                        Button("Apply: \(Tile.accessibilityText(score: (shoot.pending[id] ?? SidecarIntent()).applied(to: would).score))") {
+                            app.resolve(id, .applyLeftover)
+                        }
                     }
                     Button("Discard", role: .destructive) { app.resolve(id, .discardLeftover) }
                 }

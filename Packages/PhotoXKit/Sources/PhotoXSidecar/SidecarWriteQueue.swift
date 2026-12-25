@@ -150,6 +150,10 @@ public actor SidecarWriteQueue {
         /// The attempt in flight has run longer than `slowAfter` (reset as
         /// each attempt starts): only then is the photo's write `running`.
         var hanging = false
+        /// The last attempt's create of its temp file got no reply (timed
+        /// out, connection lost): it may have made it, empty, and the retry
+        /// removes it if it is (`SidecarWriter.write(removeEmptyTemp:)`).
+        var createCutOff = false
     }
 
     private let fs: any SidecarFileSystem
@@ -263,6 +267,8 @@ public actor SidecarWriteQueue {
             do { try journal?.remove(location) } catch { return false }
             state.pending = SidecarIntent()
             if case .keepDisk(let onDisk) = resolution { state.baseline = onDisk }
+            // No write follows: a later one is a new write, not this one's retry.
+            state.createCutOff = false
             state.blocked = nil
             state.slow = false
             state.recheck = false
@@ -716,6 +722,7 @@ public actor SidecarWriteQueue {
         var expected = baseline
         let landed = state.mayHaveLanded
         let time = now()
+        let cutOff = state.createCutOff
         let file: FileFingerprint?
         switch state.mainFile {
         case .unchecked: file = nil
@@ -731,7 +738,8 @@ public actor SidecarWriteQueue {
             return
         }
         var result: Result<SidecarWriteResult, any Error> = await BlockingIO.run(on: io) {
-            Result { try SidecarWriter.write(intent, expected: baseline, at: location, using: fs, now: time, mainFile: file) }
+            Result { try SidecarWriter.write(intent, expected: baseline, at: location, using: fs, now: time, mainFile: file,
+                                             removeEmptyTemp: cutOff) }
         }
         // Our own earlier attempt landed after all: write again from there.
         var ownWriteLanded = false
@@ -745,6 +753,7 @@ public actor SidecarWriteQueue {
         }
         state = photos[location]!
         state.inFlight = false
+        state.createCutOff = false
         switch result {
         case .success(.written(let fields, _)), .success(.unchanged(let fields)):
             state.slow = false
@@ -778,6 +787,11 @@ public actor SidecarWriteQueue {
                 break
             }
             let writeError = error as? SidecarWriteError ?? .io(FileSystemError(.write, name: location.sidecarName, code: EIO))
+            // Only a create whose reply never came (timed out, connection
+            // lost) may have made the temp file without saying so.
+            if case .io(let e) = writeError, e.operation == .create, [ETIMEDOUT, ENOTCONN, ECONNRESET, EPIPE].contains(e.code) {
+                state.createCutOff = true
+            }
             // Another photo under the name: only a reopen of the folder checks it again.
             if writeError == .notTheSamePhoto { state.recheck = true }
             if writeError.isRetryable, state.attempts < retryDelays.count {

@@ -260,6 +260,34 @@ struct SidecarWriterTests {
         #expect(found.onDisk == SidecarFields(rating: "4", label: "Green"))
     }
 
+    /// An empty temp from this write's own create that was cut off (a NAS
+    /// whose reply was lost) holds nothing to apply: it's removed and the
+    /// write goes on. Any other temp, empty or not, is still the user's.
+    @Test func anEmptyTempFromThisWritesOwnCreateIsRemoved() throws {
+        let fs = Self.card()
+        fs.add(Self.folder.appending(path: ".DSC00001.xmp.photox-next").path, data: Data())
+        let other = try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"),
+                                            at: Self.location(), using: fs, now: Self.now)
+        guard case .leftover = other else { Issue.record("not this write's: a leftover, got \(other)"); return }
+        let r = try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"),
+                                        at: Self.location(), using: fs, now: Self.now, removeEmptyTemp: true)
+        guard case .written = r else { Issue.record("expected written, got \(r)"); return }
+        #expect(Self.temp(fs) == nil)
+        #expect(try Self.fields(fs) == SidecarFields(rating: "5", label: "Green"))
+        let removed = fs.counts.writeSteps.filter { $0.hasPrefix("remove") }
+        #expect(removed == ["remove .DSC00001.xmp.photox-next"], "only the temp: \(removed)")
+    }
+
+    @Test func aTempWithContentsIsNeverRemovedByAWrite() throws {
+        let fs = Self.card()
+        let tempData = Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">3<").utf8)
+        fs.add(Self.folder.appending(path: ".DSC00001.xmp.photox-next").path, data: tempData)
+        let r = try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"),
+                                        at: Self.location(), using: fs, now: Self.now, removeEmptyTemp: true)
+        guard case .leftover = r else { Issue.record("expected leftover, got \(r)"); return }
+        #expect(Self.temp(fs) == tempData)
+    }
+
     @Test func onlySidecarAndTempNamesAreEverTouched() throws {
         let fs = Self.card()
         _ = try SidecarWriter.write(Self.five, expected: SidecarFields(rating: "4", label: "Green"), at: Self.location(), using: fs)

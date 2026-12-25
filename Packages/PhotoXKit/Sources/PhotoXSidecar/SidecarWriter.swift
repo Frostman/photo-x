@@ -94,22 +94,27 @@ public enum SidecarWriteError: Error, Sendable, Equatable, CustomStringConvertib
 /// The only code in PhotoXKit that changes anything next to photos
 /// (CLAUDE.md invariant 5). It creates or replaces `<stem>.xmp`, through a
 /// temp file `.<stem>.xmp.photox-next` in the same folder, and removes that
-/// temp file only when it created it in the same call, or when the user
-/// chose Apply or Discard for a leftover one (`SidecarWriteQueue`).
+/// temp file only when it created it in the same call, when it's empty and
+/// this write's own earlier attempt created it (`removeEmptyTemp`), or when
+/// the user chose Apply or Discard for a leftover one (`SidecarWriteQueue`).
 ///
 /// One write: open the folder and check its volume; refuse if an earlier
-/// write's temp file is there; read the sidecar fresh; plan the edit
-/// (`SidecarEditor`); create the temp file exclusively and flush it; rename
-/// it over the sidecar (for a new sidecar, never over a file that appeared
-/// meanwhile); flush the folder; read back and compare.
+/// write's temp file is there (unless it's that empty one); read the
+/// sidecar fresh; plan the edit (`SidecarEditor`); create the temp file
+/// exclusively and flush it; rename it over the sidecar (for a new sidecar,
+/// never over a file that appeared meanwhile); flush the folder; read back
+/// and compare.
 public enum SidecarWriter {
     /// Throws `SidecarWriteError` (test doubles may throw others).
     /// `mainFile`: the photo's image file as indexing found it; when given,
     /// nothing is written unless it's still there with that size and
     /// modification time, give or take 2 s (`notTheSamePhoto`).
+    /// `removeEmptyTemp`: this write's earlier attempt got no reply creating
+    /// its temp file (a NAS timed out: it may have made it, empty);
+    /// an empty temp found now is that one, and is removed.
     public static func write(_ intent: SidecarIntent, expected: SidecarFields, at location: SidecarLocation,
                              using fs: some SidecarFileSystem, now: Date = .now,
-                             mainFile: FileFingerprint? = nil) throws -> SidecarWriteResult {
+                             mainFile: FileFingerprint? = nil, removeEmptyTemp: Bool = false) throws -> SidecarWriteResult {
         guard SidecarName.isSidecar(location.sidecarName) else { throw SidecarWriteError.refused("not a sidecar name") }
         return try inFolder(location, fs) { folder in
             if let mainFile {
@@ -125,7 +130,17 @@ public enum SidecarWriter {
             }
             let name = location.sidecarName
             let temp = location.tempName
-            if try folder.exists(temp) { return .leftover(try leftover(folder, location)) }
+            if try folder.exists(temp) {
+                let contents = try folder.read(temp)
+                // Gone meanwhile: nothing to report. Empty, from this write's
+                // own create that was cut off: nothing to show or apply, so
+                // it's removed and the write goes on (CLAUDE.md, invariant
+                // 5). Anything else is the user's to see first.
+                if let contents {
+                    guard removeEmptyTemp, contents.isEmpty else { return .leftover(try leftover(folder, location)) }
+                    try folder.remove(temp)
+                }
+            }
             let original = try folder.read(name)
             let outcome: SidecarEditor.Outcome
             do {

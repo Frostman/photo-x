@@ -26,6 +26,10 @@ final class ExportModel {
     /// The pages exporting now, so background time running out stops all
     /// of them at once.
     private static var exporting: [WeakExport] = []
+    /// When the time iOS gave the app runs out: one 2 s budget shared by
+    /// every window's export (each waiting its own 2 s on the main thread
+    /// could hold it 4 s or more while iOS suspends the app).
+    private static var stopDeadline: DispatchTime?
     private struct WeakExport { weak var model: ExportModel? }
 
     enum Destination: Hashable {
@@ -160,11 +164,19 @@ final class ExportModel {
 
     /// Score changes landed (or failed) while the page is open: the shown
     /// scores, the unsaved list and the sidecars on disk follow.
-    func scoresChanged(scores: [String: Score], unsaved: [String], saving: Bool) {
+    /// `sidecarWritten`: the sidecars on disk may have changed (a write
+    /// landed, failed after its rename, or another app changed one); a
+    /// pending or slow change alone leaves them as they are, and on a share
+    /// each lookup is a round trip per photo.
+    func scoresChanged(scores: [String: Score], unsaved: [String], saving: Bool, sidecarWritten: Bool = true) {
         guard !isRunning, !isDone else { return }
         self.scores = scores
         self.unsaved = unsaved
         self.saving = saving
+        guard sidecarWritten else {
+            rebuild()
+            return
+        }
         // Export waits for the fresh lookup: a sidecar just written must go.
         sidecars = nil
         lookUpSidecars()
@@ -647,6 +659,8 @@ final class ExportModel {
         // Counted across windows: one export ending doesn't let the screen
         // sleep while another still runs.
         Self.running += on ? 1 : -1
+        // A new export, or none left: the next expiry gets its own budget.
+        if on || Self.running == 0 { Self.stopDeadline = nil }
         KeepAwake.set(ObjectIdentifier(ExportModel.self), Self.running > 0)
         Self.exporting.removeAll { $0.model == nil || $0.model === self }
         if on { Self.exporting.append(WeakExport(model: self)) }
@@ -656,7 +670,9 @@ final class ExportModel {
                 MainActor.assumeIsolated {
                     // Every window's export is asked first, then this one waits.
                     for export in Self.exporting { export.model?.requestStop() }
-                    _ = finished.wait(timeout: .now() + 2)
+                    let deadline = Self.stopDeadline ?? .now() + 2
+                    Self.stopDeadline = deadline
+                    _ = finished.wait(timeout: deadline)
                     finished.signal()
                     self?.endBackground()
                 }

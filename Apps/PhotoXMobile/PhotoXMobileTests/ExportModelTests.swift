@@ -119,6 +119,22 @@ struct ExportModelTests {
         model.close()
     }
 
+    /// A change that's only pending (or slow) leaves the sidecars on disk
+    /// as they were: no new lookup (on a share, a round trip per photo),
+    /// and nothing blocks Export.
+    @Test func aPendingChangeDoesntLookTheSidecarsUpAgain() async throws {
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        model.scoresChanged(scores: [:], unsaved: [], saving: false, sidecarWritten: false)
+        #expect(model.blocked == nil, "the sidecars as looked up stay")
+        model.scoresChanged(scores: [:], unsaved: [], saving: false, sidecarWritten: true)
+        #expect(model.blocked != nil, "a write landed: looked up again")
+        model.close()
+    }
+
     /// A choice waiting for a lookup never starts something the alert
     /// didn't show: changing where or what to export, or closing the page,
     /// drops it, and a score change that couldn't be saved meanwhile asks

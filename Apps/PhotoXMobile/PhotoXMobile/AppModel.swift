@@ -47,6 +47,11 @@ final class AppModel {
     /// Servers with a speed test or its cleanup under way (one at a time
     /// per server, whichever window started it).
     var speedTestsRunning: Set<UUID> = []
+    /// Unreachable servers' automatic retries of waiting ratings: how many
+    /// in a row (each waits twice as long, up to 5 min), and whether one is
+    /// scheduled. A connection, or the user's Retry, starts them afresh.
+    @ObservationIgnored var serverRetryRounds: [UUID: Int] = [:]
+    @ObservationIgnored var serverRetryScheduled: Set<UUID> = []
     /// What Photos export adds to Photos, and what it noted it added.
     let photosLibrary: any PhotosLibrary
     let photosAlbums: any PhotosAlbums

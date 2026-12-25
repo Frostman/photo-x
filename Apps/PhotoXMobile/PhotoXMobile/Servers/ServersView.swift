@@ -58,6 +58,8 @@ struct ServersSheet: View {
         }
         .presentationSizing(.form)
         .onDisappear { browsers.closeAll() }
+        // A removed server's connections go now, not with the sheet.
+        .onChange(of: app.serverStore.servers.map(\.id)) { _, ids in browsers.keepOnly(Set(ids)) }
         // Back from the background: the sockets may be gone.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             browsers.invalidateAll()
@@ -160,6 +162,11 @@ final class BrowserCache {
     /// After a new password or new details: the next page makes a new one.
     func drop(_ id: UUID) {
         browsers.removeValue(forKey: id)?.close()
+    }
+
+    /// Closes the browsers of servers no longer saved.
+    func keepOnly(_ ids: Set<UUID>) {
+        for id in browsers.keys where !ids.contains(id) { drop(id) }
     }
 
     func closeAll() {

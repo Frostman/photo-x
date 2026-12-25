@@ -145,6 +145,11 @@ final class SMBServers: @unchecked Sendable {
         }
     }
 
+    /// Seconds left of `id`'s pause as unreachable (nil: not paused).
+    func pauseLeft(_ id: UUID) -> TimeInterval? {
+        state.withLock { s in s.unreachableUntil[id].map { $0 - now() }.flatMap { $0 > 0 ? $0 : nil } }
+    }
+
     /// Try Again on a server that wasn't the same: looked at afresh.
     func lookAgain(_ id: UUID) {
         state.withLock { s in

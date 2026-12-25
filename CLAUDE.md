@@ -54,7 +54,9 @@ If a design needs to break one of these, raise it with the user before building 
      by the user, in the folder they're in, and never replaces, renames or removes anything.
    - The one deletion allowed: the app's own temp file (`.<stem>.xmp.photox-next`) left by
      an interrupted write, and only after showing the user what it would have changed and
-     the user chooses to discard it (or apply it).
+     the user chooses to discard it (or apply it). An empty one (zero bytes) that the same
+     write's own earlier attempt may have made (its create got no reply: a NAS timed out)
+     holds nothing to show, so that write's retry removes it by itself.
    - Dev/benchmark scripts and agents never write there at all: no `mv`/`cp`/`rm`/`touch`,
      no exiftool in write mode, and don't open the folder in Finder (it creates
      `.DS_Store`).

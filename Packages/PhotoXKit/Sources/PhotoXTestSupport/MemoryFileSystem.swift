@@ -96,6 +96,9 @@ public final class MemoryFileSystem: SidecarFileSystem, @unchecked Sendable {
         var name: String?
         var code: Int32
         var kill: Bool
+        /// The call happens, then throws `code` (a reply lost after the
+        /// server did it).
+        var after = false
     }
 
     fileprivate struct State {
@@ -149,6 +152,13 @@ public final class MemoryFileSystem: SidecarFileSystem, @unchecked Sendable {
     /// The next write-side call of `operation` (on `name`, if given) throws `code`.
     public func failNext(_ operation: FileSystemError.Operation, name: String? = nil, code: Int32) {
         state.withLock { $0.faults.append(Fault(operation: operation, name: name, code: code, kill: false)) }
+    }
+
+    /// The next write-side call of `operation` (on `name`, if given) happens,
+    /// then throws `code`: its reply was lost (a NAS timing out after it
+    /// created the file).
+    public func failAfter(_ operation: FileSystemError.Operation, name: String? = nil, code: Int32) {
+        state.withLock { $0.faults.append(Fault(operation: operation, name: name, code: code, kill: false, after: true)) }
     }
 
     /// The next write-side call of `operation` (on `name`, if given) happens,
@@ -262,15 +272,22 @@ public final class MemoryFileSystem: SidecarFileSystem, @unchecked Sendable {
             s.counts.writeSteps.append("\(op.rawValue) \(name)")
             if let error = s.failures[folder] { return .failure(error) }
             var kill = false
+            var failAfter: Int32?
             if let i = s.faults.firstIndex(where: { $0.operation == op && ($0.name == nil || $0.name == name) }) {
                 let fault = s.faults.remove(at: i)
-                if !fault.kill { return .failure(FileSystemError(op, name: name, code: fault.code)) }
-                kill = true
+                if fault.after {
+                    failAfter = fault.code
+                } else if !fault.kill {
+                    return .failure(FileSystemError(op, name: name, code: fault.code))
+                } else {
+                    kill = true
+                }
             }
             let path = folder + "/" + name
             let resolved = Self.key(path, in: s, caseInsensitive: ci) ?? path
             do {
                 let value = try change(&s, resolved)
+                if let failAfter { return .failure(FileSystemError(op, name: name, code: failAfter)) }
                 return .success((value, kill))
             } catch {
                 return .failure(error)

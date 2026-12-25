@@ -57,6 +57,10 @@ final class WindowModel {
         var statuses: [String: SidecarWriteQueue.Status] = [:]
         /// Each unsettled photo's changes not yet on disk.
         var pending: [String: SidecarIntent] = [:]
+        /// Where each status's sidecar is: a row can be resolved even when
+        /// its photo isn't in this index (a write that was running when the
+        /// folder was opened again, for a photo gone since).
+        var statusLocations: [String: SidecarLocation] = [:]
         /// Unsaved changes from an earlier session for photos that are gone
         /// or changed (another photo has the name): never written; the user
         /// discards them.
@@ -1087,11 +1091,23 @@ final class WindowModel {
         return shoot.problems + waiting + stuckElsewhere
     }
 
-    func retryUnsaved() { app.retryUnsaved() }
+    /// The user's Retry: unreachable servers' automatic retries start
+    /// afresh too.
+    func retryUnsaved() {
+        app.serverRetryRounds = [:]
+        app.retryUnsaved()
+    }
 
     func resolve(_ id: String, _ resolution: SidecarWriteQueue.Resolution) {
-        guard case .shoot(let shoot) = screen, let volume = shoot.volume, let photo = shoot.photo(id) else { return }
-        let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
+        guard case .shoot(let shoot) = screen, let volume = shoot.volume else { return }
+        let location: SidecarLocation
+        if let photo = shoot.photo(id) {
+            location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
+        } else if let known = shoot.statusLocations[id] {
+            location = known
+        } else {
+            return
+        }
         Task {
             if !(await queue.resolve(location, resolution)) {
                 lastError = "That choice couldn’t be applied right now (the photo is being saved, or the change couldn’t be removed from this device). Try again in a moment."
@@ -1201,7 +1217,13 @@ final class WindowModel {
         screen = .shoot(shoot)
         if let export {
             let state = Self.exportScores(export.photos, in: shoot)
-            export.scoresChanged(scores: state.scores, unsaved: state.unsaved, saving: state.saving)
+            // Pending or slow: nothing on disk changed yet (and Export waits
+            // while saving); anything else may have changed a sidecar.
+            let unchanged = switch event.status {
+            case .pending, .slow: true
+            default: false
+            }
+            export.scoresChanged(scores: state.scores, unsaved: state.unsaved, saving: state.saving, sidecarWritten: !unchanged)
         }
     }
 
@@ -1213,9 +1235,11 @@ final class WindowModel {
         if case .written = event.status {
             shoot.statuses[id] = nil
             shoot.pending[id] = nil
+            shoot.statusLocations[id] = nil
         } else {
             shoot.statuses[id] = event.status
             shoot.pending[id] = event.pending
+            shoot.statusLocations[id] = event.location
         }
     }
 
