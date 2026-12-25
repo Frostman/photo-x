@@ -255,7 +255,9 @@ final class GridFilterTests: XCTestCase {
         if try snapshot(app).filter != "" {
             // What the screen holds when the tap didn't take (the Duo has
             // lost the button after one: something else got it).
-            let tree = XCTAttachment(string: "reset \(reset.exists ? "\(reset.frame) hittable \(reset.isHittable)" : "gone")\n\(app.debugDescription)")
+            let snapshots = app.descendants(matching: .any).matching(identifier: "test.snapshot").allElementsBoundByIndex
+            let raw = snapshots.map { "\($0.frame) \($0.value as? String ?? "-")" }.joined(separator: "\n")
+            let tree = XCTAttachment(string: "reset \(reset.exists ? "\(reset.frame) hittable \(reset.isHittable)" : "gone")\nsnapshots \(snapshots.count):\n\(raw)\n\(app.debugDescription)")
             tree.name = "reset-not-taken"
             tree.lifetime = .keepAlways
             add(tree)
