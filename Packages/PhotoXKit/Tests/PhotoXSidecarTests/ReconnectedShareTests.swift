@@ -99,6 +99,117 @@ struct ReconnectedShareTests {
         #expect(try PendingScoresJournal(url: both).records.isEmpty)
     }
 
+    static let shot = CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 1, subsecondDigits: "42")
+
+    /// One journal line, as a build that kept the two paths apart wrote it.
+    private func line(_ intent: SidecarIntent, at folder: URL, photo: PhotoCheck, time: TimeInterval,
+                      name: String = "DSC00001.xmp") throws -> Data {
+        let url = try journalURL()
+        try PendingScoresJournal(url: url).record(intent, at: SidecarLocation(folder: folder, volume: Self.share, sidecarName: name),
+                                                  photo: photo, baseline: Self.green4, now: Date(timeIntervalSince1970: time))
+        return try Data(contentsOf: url)
+    }
+
+    /// Loads `data` as a journal, then once more from what that left on disk.
+    private func loaded(_ data: Data) throws -> (PendingScoresJournal, URL) {
+        let url = try journalURL()
+        try data.write(to: url)
+        _ = try PendingScoresJournal(url: url)
+        return (try PendingScoresJournal(url: url), url)
+    }
+
+    /// The same photo, identified more fully by one record (its size was
+    /// read only once): folded, under the fuller check.
+    @Test func aFoldKeepsTheFullerPhotoCheck() throws {
+        let partial = PhotoCheck(captureTime: Self.shot, imageSize: PhotoCheck.unknownSize)
+        let full = PhotoCheck(captureTime: Self.shot, imageSize: 100)
+        let red = SidecarIntent.label(.red)
+        for (a, b) in [(partial, full), (full, partial)] {
+            let (j, _) = try loaded(try line(Self.five, at: Self.before, photo: a, time: 1_000)
+                                    + line(red, at: Self.after, photo: b, time: 2_000))
+            #expect(j.records.count == 1)
+            let record = try #require(j.records.values.first)
+            #expect(record.photo == full)
+            #expect(record.intent == Self.five.merged(with: red))
+        }
+    }
+
+    /// Whether the two records are of one photo can't be told; the newer
+    /// sets every field the older one did: the newer is kept as it is.
+    @Test func aFoldThatCantTellKeepsANewerChangeThatCoversTheOlder() throws {
+        let (j, _) = try loaded(try line(Self.five, at: Self.before, photo: PendingScoresJournal.unmatchable, time: 1_000)
+                                + line(Self.two, at: Self.after, photo: J.photo, time: 2_000))
+        #expect(j.records.count == 1)
+        let record = try #require(j.records.values.first)
+        #expect(record.intent == Self.two)
+        #expect(record.photo == J.photo)
+        #expect(record.location.folder == Self.after)
+    }
+
+    /// Can't tell, and each record changed something the other didn't: both
+    /// changes are kept, never written, left for the user.
+    @Test func aFoldThatCantTellIsLeftForTheUser() throws {
+        let red = SidecarIntent.label(.red)
+        let (j, _) = try loaded(try line(Self.five, at: Self.before, photo: PendingScoresJournal.unmatchable, time: 1_000)
+                                + line(red, at: Self.after, photo: J.photo, time: 2_000))
+        #expect(j.records.count == 1)
+        let record = try #require(j.records.values.first)
+        #expect(record.intent == Self.five.merged(with: red))
+        #expect(record.replay(photo: J.photo, onDisk: Self.green4) == .unidentified)
+    }
+
+    /// The fold's rewrite fails (here its temp name is taken): the next
+    /// change cancels the folded-away line and saves the folded record, so
+    /// neither the older line nor a removed record comes back.
+    @Test func aFoldWhoseRewriteFailedCantBringALineBack() throws {
+        let red = SidecarIntent.label(.red)
+        let url = try journalURL()
+        try (try line(Self.five, at: Self.before, photo: J.photo, time: 1_000)
+             + line(red, at: Self.after, photo: J.photo, time: 2_000)).write(to: url)
+        let blocker = url.deletingLastPathComponent().appending(path: "." + url.lastPathComponent + ".compact")
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+
+        let j = try PendingScoresJournal(url: url)
+        let other = SidecarLocation(folder: Self.after, volume: Self.share, sidecarName: "DSC00002.xmp")
+        try j.record(Self.two, at: other, photo: J.photo, baseline: Self.green4)
+        let reopened = try PendingScoresJournal(url: url)
+        #expect(reopened.records.count == 2)
+        #expect(reopened.records[Self.location(Self.after)]?.intent == Self.five.merged(with: red))
+
+        try reopened.remove(Self.location(Self.before))
+        let last = try PendingScoresJournal(url: url)
+        #expect(last.records.count == 1)
+        #expect(last.records[other]?.intent == Self.two)
+    }
+
+    /// That write, torn after any of its lines (the device died mid-append):
+    /// whatever part of it survives loads as the same folded record.
+    @Test(arguments: [true, false])
+    func aFoldWhoseFallbackWriteIsTornLoadsTheSameRecord(samePhoto: Bool) throws {
+        let red = SidecarIntent.label(.red)
+        let olderPhoto = samePhoto ? J.photo : PendingScoresJournal.unmatchable
+        let url = try journalURL()
+        let start = try line(Self.five, at: Self.before, photo: olderPhoto, time: 1_000)
+            + line(red, at: Self.after, photo: J.photo, time: 2_000)
+        try start.write(to: url)
+        let blocker = url.deletingLastPathComponent().appending(path: "." + url.lastPathComponent + ".compact")
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+        let j = try PendingScoresJournal(url: url)
+        let folded = try #require(j.records[Self.location(Self.after)])
+        try j.record(Self.two, at: SidecarLocation(folder: Self.after, volume: Self.share, sidecarName: "DSC00002.xmp"),
+                     photo: J.photo, baseline: Self.green4)
+        let added = try Data(contentsOf: url).dropFirst(start.count)
+        let lines = added.split(separator: UInt8(ascii: "\n"))
+        #expect(lines.count == 3, "the folded record, the cancelled path, the new change")
+        for kept in 0...lines.count {
+            let torn = try journalURL()
+            try (start + lines.prefix(kept).map { Data($0) + Data("\n".utf8) }.reduce(Data(), +)).write(to: torn)
+            let record = try PendingScoresJournal(url: torn).records[Self.location(Self.after)]
+            #expect(record?.intent == folded.intent, "after \(kept) line(s): \(String(describing: record))")
+            #expect(record?.photo == folded.photo, "after \(kept) line(s)")
+        }
+    }
+
     /// Unwritten when the share dropped; after a relaunch the folder opens
     /// at its new path and the change is written there.
     @Test func aChangeLeftAtTheOldPathIsWrittenAtTheNewOneAfterARelaunch() async throws {

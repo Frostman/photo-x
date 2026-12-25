@@ -162,8 +162,11 @@ public final class PendingScoresJournal {
     private var needsNewline = false
     /// Records were folded at load (one sidecar under two paths): the file
     /// is rewritten with one line per record before anything is appended,
-    /// so a folded line can't come back after its record is removed.
+    /// so a folded line can't come back after its record is removed. If
+    /// that rewrite fails, the next append first saves the folded records,
+    /// then cancels the folded-away paths (`foldedAway`) with removal lines.
     private var mustCompact = false
+    private var foldedAway: [SidecarLocation] = []
 
     /// Opens (or starts) the journal at `url`. Unreadable lines are kept.
     public init(url: URL, compactAfter: Int = 500) throws(Failure) {
@@ -196,25 +199,52 @@ public final class PendingScoresJournal {
             case nil: foreignLines.append(String(line))   // another version, or damaged: kept
             }
         }
-        // Then one record per sidecar: the same photo's are folded, oldest
-        // first, each field's newer change over the older one, from the
-        // oldest baseline (what the first change was made over). Another
-        // photo's under the name (a reshoot), which can't be kept beside
-        // it, gives way to the newest.
+        // Then one record per sidecar, oldest first.
         for r in byPath.values.sorted(by: { ($0.updated, $0.location.folder.absoluteString) < ($1.updated, $1.location.folder.absoluteString) }) {
-            if let older = records[r.location], older.photo == r.photo {
-                records[r.location] = PendingScore(location: older.location, photo: older.photo,
-                                                   intent: older.intent.merged(with: r.intent),
-                                                   baseline: older.baseline, updated: r.updated)
-            } else {
-                records[r.location] = r
+            guard let older = records[r.location] else { records[r.location] = r; continue }
+            let folded: PendingScore
+            // Equal checks are one photo's, even two that can't be told apart
+            // (no size, no capture time): merged, still unidentified.
+            switch older.photo == r.photo ? true : older.photo.sameAs(r.photo) {
+            case true?:
+                // The same photo: each field's newer change over the older
+                // one, from the oldest baseline (what the first change was
+                // made over), identified as fully as either record could.
+                folded = PendingScore(location: older.location, photo: older.photo.isKnown ? older.photo : r.photo,
+                                      intent: older.intent.merged(with: r.intent),
+                                      baseline: older.baseline, updated: r.updated)
+            case false?:
+                // Another photo under the name (a reshoot), which can't be
+                // kept beside it: the newest.
+                folded = r
+            case nil:
+                // Can't tell. If the newer change sets every field the older
+                // one does, keep it: nothing is lost if it's the same photo,
+                // and if not, the newest wins as for another photo. Otherwise
+                // keep both changes under no photo: never written, left for
+                // the user with the changes that can't be matched.
+                let covered = (older.intent.rating == nil || r.intent.rating != nil)
+                    && (older.intent.label == nil || r.intent.label != nil)
+                folded = covered ? r : PendingScore(location: older.location, photo: Self.unmatchable,
+                                                    intent: older.intent.merged(with: r.intent),
+                                                    baseline: older.baseline, updated: r.updated)
             }
+            // Keyed by the path the record names.
+            records[r.location] = nil
+            records[folded.location] = folded
         }
-        if records.count != byPath.count {
+        // Lines at a path no record names any more: the compaction below
+        // drops them; if it can't, the next append cancels them.
+        foldedAway = byPath.values.map(\.location).filter { l in records[l].map { exact($0.location) != exact(l) } ?? false }
+        if !foldedAway.isEmpty {
             mustCompact = true
             try? compact()
         }
     }
+
+    /// The check of a photo nothing is known about: it never matches a
+    /// photo (`PhotoCheck.sameAs` is nil).
+    static let unmatchable = PhotoCheck(captureTime: nil, imageSize: PhotoCheck.unknownSize)
 
     // MARK: Changes
 
@@ -311,7 +341,22 @@ public final class PendingScoresJournal {
         // Compact once the file holds about twice what's live; a failed
         // compaction leaves the old file intact, so the append goes ahead.
         if mustCompact || lineCount >= max(compactAfter, 2 * (records.count + foreignLines.count)) { try? compact() }
-        let text = (needsNewline ? "\n" : "") + (try Self.encode(line))
+        // Still uncompacted after a fold: in the same write, before the new
+        // line, the records the folded-away paths were folded into are saved
+        // as kept here (the file doesn't hold them yet), then those paths'
+        // lines are cancelled. In that order, any part of the write that
+        // survives (a torn append) loads as the same records.
+        var lines: [Line] = []
+        if mustCompact {
+            var saved: Set<SidecarLocation> = []
+            for l in foldedAway {
+                if let kept = records[l], saved.insert(kept.location).inserted { lines.append(.record(kept)) }
+            }
+            lines += foldedAway.map { .removed($0) }
+        }
+        lines.append(line)
+        var text = needsNewline ? "\n" : ""
+        for l in lines { text += try Self.encode(l) }
         do {
             try Self.appendDurably(Data(text.utf8), to: url)
         } catch {
@@ -321,7 +366,11 @@ public final class PendingScoresJournal {
             throw error
         }
         needsNewline = false
-        lineCount += 1
+        lineCount += lines.count
+        if mustCompact {
+            mustCompact = false
+            foldedAway = []
+        }
     }
 
     /// Rewrites the file with one line per record (plus kept lines this
@@ -340,6 +389,7 @@ public final class PendingScoresJournal {
         lineCount = foreignLines.count + records.count
         needsNewline = false
         mustCompact = false
+        foldedAway = []
     }
 
     /// `F_FULLFSYNC`; plain `fsync` only where it isn't supported.
