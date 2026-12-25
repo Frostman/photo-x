@@ -130,7 +130,7 @@ final class SMBSidecarFolder: SidecarFolder {
         do throws(SMBError) {
             let entry = try call(.attributes, name) { (c: SMBConnection) throws(SMBError) in try c.stat(full(name)) }
             return FileFingerprint(name: name, size: entry.size,
-                                   modificationTimeNanos: Int64((entry.modified.timeIntervalSince1970 * 1e9).rounded()))
+                                   modificationTimeNanos: FileFingerprint.nanos(entry.modified))
         } catch {
             if Self.nameMissing(error) { return nil }
             throw Self.failure(.attributes, name, error)

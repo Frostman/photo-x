@@ -133,6 +133,10 @@ struct RejectRestTests {
         let r = try await ratings(dir)
         #expect(r["DSC00003"] == "-1" && r["DSC00004"] == nil && r["DSC00005"] == "-1")
         #expect(model.lastError == "1 frame wasn’t rejected. \(WindowModel.earlierChangeBlocks)")
+        // Closing the shoot takes its message with it: the next shoot
+        // never opens on an old "not rejected" alert.
+        model.close()
+        #expect(model.lastError == nil)
     }
 
     /// Frames skipped for different reasons: G names each reason once, and

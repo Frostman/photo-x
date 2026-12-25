@@ -148,7 +148,7 @@ final class LocalSidecarFolder: SidecarFolder {
             if e == ENOENT { return nil }
             throw FileSystemError(.attributes, name: name, code: e)
         }
-        let nanos = Int64(s.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(s.st_mtimespec.tv_nsec)
+        let nanos = FileFingerprint.nanos(seconds: Int64(s.st_mtimespec.tv_sec), nanoseconds: Int64(s.st_mtimespec.tv_nsec))
         return FileFingerprint(name: name, size: Int64(s.st_size), modificationTimeNanos: nanos)
     }
 

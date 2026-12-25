@@ -72,6 +72,17 @@ struct SMBConnectionTests {
         #expect(try JSONDecoder().decode(SMBSessionInfo.self, from: Data(old.utf8)).serverGuid == nil)
     }
 
+    /// libsmb2 keeps a file's signed seconds in an unsigned field: a date
+    /// before 1970 reads as that date, not as one 585 billion years ahead.
+    @Test func aFileFromBefore1970KeepsItsDate() {
+        var st = smb2_stat_64()
+        st.smb2_mtime = UInt64(bitPattern: -11_644_473_600) // FILETIME 0: 1601
+        st.smb2_size = .max
+        let entry = SMBConnection.entry("old.xmp", st)
+        #expect(entry.modified.timeIntervalSince1970 == -11_644_473_600)
+        #expect(entry.size == .max)
+    }
+
     @Test func statusesMapToErrnos() {
         #expect(SMBConnection.errno(for: SMBStatus.objectNameNotFound) == ENOENT)
         #expect(SMBConnection.errno(for: SMBStatus.noSuchFile) == ENOENT)

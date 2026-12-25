@@ -336,6 +336,9 @@ final class WindowModel {
         let mine = generation
         let name = displayName ?? url.lastPathComponent
         openElsewhere = nil
+        // The last shoot's messages aren't this one's.
+        lastError = nil
+        cardTestError = nil
         // An earlier open this one replaces is over, even if this one is refused.
         opening = nil
         // One window per folder: taken at once, so two windows picking the
@@ -688,6 +691,8 @@ final class WindowModel {
         tv.ended()
         thumbnails = ThumbnailCache()
         openElsewhere = nil
+        lastError = nil
+        cardTestError = nil
         screen = .start(message: nil)
     }
 
@@ -843,8 +848,12 @@ final class WindowModel {
         // quick presses never compute from a stale score.
         let previous = scoringTail
         let changed = ChangedFlag()
+        let mine = generation
         let task = Task { @MainActor in
             _ = await previous?.value
+            // A tap still waiting when its shoot closed (or another opened)
+            // is dropped: nothing to score, and no error for the next shoot.
+            guard self.generation == mine else { return false }
             let result = await self.scoreNow(action, photo: id, pin: pin)
             changed.value = result.changed
             return result.ok
@@ -865,8 +874,10 @@ final class WindowModel {
     @discardableResult
     func setRating(_ rating: String?, photo id: String, pin: CardTestPin) async -> Bool {
         let previous = scoringTail
+        let mine = generation
         let task = Task { @MainActor in
             _ = await previous?.value
+            guard self.generation == mine else { return false }
             return await self.change(photo: id, pin: pin) { before in
                 var fields = SidecarFields(before)
                 fields.rating = rating
@@ -973,7 +984,8 @@ final class WindowModel {
         let skipped = eligibleRest(of: id).compactMap { scoringBlocked($0) }
         let errorBefore = lastError
         defer {
-            if !skipped.isEmpty {
+            // Not once the shoot is closed or another opened.
+            if !skipped.isEmpty, generation == mine {
                 // Each reason once; a refusal from a frame it did try is kept.
                 var reasons: [String] = []
                 for r in skipped where !reasons.contains(r) { reasons.append(r) }

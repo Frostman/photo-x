@@ -60,7 +60,7 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
             let entry = try c.stat(Self.path(file))
             if SMBSupport.isPhoto(file.lastPathComponent) { sizes[Self.path(file)] = entry.size }
             return FileFingerprint(name: file.lastPathComponent, size: entry.size,
-                                   modificationTimeNanos: Int64(entry.modified.timeIntervalSince1970 * 1e9))
+                                   modificationTimeNanos: FileFingerprint.nanos(entry.modified))
         }
     }
 

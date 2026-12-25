@@ -468,7 +468,7 @@ public final class SMBConnection: @unchecked Sendable {
             readLoop: do {
                 var st = smb2_stat_64()
                 guard smb2_fstat(context, file, &st) == 0 else { failure = capture("read", path, context); break readLoop }
-                let available = max(0, Int64(st.smb2_size) - offset)
+                let available = max(0, Int64(clamping: st.smb2_size) - offset)
                 let total = Int(min(Int64(length), available))
                 data = Data(count: total)
                 let chunk = Int(max(64 * 1024, smb2_get_max_read_size(context)))
@@ -510,7 +510,7 @@ public final class SMBConnection: @unchecked Sendable {
                 var st = smb2_stat_64()
                 if smb2_fstat(context, file, &st) != 0 {
                     failure = capture("read", path, context)
-                } else if Int64(st.smb2_size) != check {
+                } else if Int64(clamping: st.smb2_size) != check {
                     failure = SMBError(operation: "read", name: Self.lastComponent(path), code: ESTALE, message: Self.sizeChanged)
                 }
             }
@@ -945,8 +945,10 @@ public final class SMBConnection: @unchecked Sendable {
     }
 
     static func entry(_ name: String, _ st: smb2_stat_64) -> SMBEntry {
-        SMBEntry(name: name, isDirectory: st.smb2_type == UInt32(SMB2_TYPE_DIRECTORY), size: Int64(st.smb2_size),
-                 modified: Date(timeIntervalSince1970: Double(st.smb2_mtime) + Double(st.smb2_mtime_nsec) / 1e9))
+        SMBEntry(name: name, isDirectory: st.smb2_type == UInt32(SMB2_TYPE_DIRECTORY), size: Int64(clamping: st.smb2_size),
+                 // libsmb2 keeps the signed seconds in an unsigned field: a date before
+                 // 1970 (FILETIME 0 is 1601) is negative there.
+                 modified: Date(timeIntervalSince1970: Double(Int64(bitPattern: st.smb2_mtime)) + Double(st.smb2_mtime_nsec) / 1e9))
     }
 
     static func lastComponent(_ path: String) -> String {

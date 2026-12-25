@@ -41,7 +41,7 @@ public struct LocalFileSystem: FileSystem {
         guard stat(file.path, &info) == 0 else {
             throw FileSystemError(.attributes, name: file.lastPathComponent, code: errno)
         }
-        let nanos = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
+        let nanos = FileFingerprint.nanos(seconds: Int64(info.st_mtimespec.tv_sec), nanoseconds: Int64(info.st_mtimespec.tv_nsec))
         return FileFingerprint(name: file.lastPathComponent, size: Int64(info.st_size), modificationTimeNanos: nanos)
     }
 

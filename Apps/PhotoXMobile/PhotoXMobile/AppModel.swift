@@ -425,20 +425,29 @@ final class AppQueueHost: SidecarQueueHost {
         if started { folder.stopAccessingSecurityScopedResource() }
     }
 
+    // Begin and end hop to the main queue, which runs them in the order the
+    // queue called them (two separate Tasks needn't: an end could then close
+    // the next drain's background time).
     func beginBackgroundWork() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let id = UIApplication.shared.beginBackgroundTask(withName: "Saving scores") { [weak self] in
-                // Called on the main thread: end the task before returning.
-                MainActor.assumeIsolated { self?.end() }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let id = UIApplication.shared.beginBackgroundTask(withName: "Saving scores") { [weak self] in
+                    // Called on the main thread: end the task before returning.
+                    MainActor.assumeIsolated { self?.end() }
+                }
+                let previous = self.state.withLock { s in let was = s.task; s.task = id; return was }
+                if previous != .invalid { UIApplication.shared.endBackgroundTask(previous) }
             }
-            let previous = self.state.withLock { s in let was = s.task; s.task = id; return was }
-            if previous != .invalid { UIApplication.shared.endBackgroundTask(previous) }
         }
     }
 
     func endBackgroundWork() {
-        Task { @MainActor in self.end() }
+        // Held strongly: a host released right after a drain still ends
+        // the background time it began.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { self.end() }
+        }
     }
 
     @MainActor private func end() {
