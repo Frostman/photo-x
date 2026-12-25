@@ -671,6 +671,9 @@ public actor SidecarWriteQueue {
                         state.pending = merged
                     } catch {
                         failure = .refused("the leftover's change couldn't be saved on this device")
+                        // Nothing was added: if the temp file goes anyway,
+                        // the Apply still didn't happen.
+                        leftoverOnly = SidecarIntent()
                     }
                 }
             case .failure(let error):
