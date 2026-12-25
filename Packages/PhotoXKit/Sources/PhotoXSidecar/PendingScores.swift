@@ -254,8 +254,12 @@ public final class PendingScoresJournal {
     public func set(_ intent: SidecarIntent, at location: SidecarLocation, photo: PhotoCheck,
                     baseline: SidecarFields, now: Date = .now) throws(Failure) {
         guard !intent.isEmpty else { try remove(location); return }
-        let record = PendingScore(location: location, photo: records[location]?.photo ?? photo, intent: intent,
-                                  baseline: records[location]?.baseline ?? baseline, updated: Self.saved(now))
+        // Under the path the record names (as `record`, `confirm` and
+        // `remove` write it): a line at the folder's newer path would leave
+        // the older one to come back at the next launch, folded into this.
+        let earlier = records[location]
+        let record = PendingScore(location: earlier?.location ?? location, photo: earlier?.photo ?? photo, intent: intent,
+                                  baseline: earlier?.baseline ?? baseline, updated: Self.saved(now))
         try append(.record(record))
         records[location] = record
     }

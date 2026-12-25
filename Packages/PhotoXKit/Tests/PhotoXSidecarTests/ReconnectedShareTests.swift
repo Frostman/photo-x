@@ -204,6 +204,69 @@ struct ReconnectedShareTests {
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 
+    /// A record set again at the folder's new path stays under the path it
+    /// was journaled at, so the old line can't come back after a relaunch
+    /// (and be folded back into what was set).
+    @Test func aRecordSetAtTheNewPathReplacesTheOneAtTheOldPath() throws {
+        let url = try journalURL()
+        let red = SidecarIntent.label(.red)
+        let j = try PendingScoresJournal(url: url)
+        try j.record(Self.five.merged(with: red), at: Self.location(Self.before), photo: J.photo, baseline: Self.green4)
+        try j.set(red, at: Self.location(Self.after), photo: J.photo, baseline: Self.green4)
+        let reopened = try PendingScoresJournal(url: url)
+        #expect(reopened.records.count == 1)
+        #expect(reopened.records.values.first?.intent == red, "only what was set: \(reopened.records)")
+        #expect(reopened.records.values.first?.location.folder == Self.before)
+
+        try reopened.remove(Self.location(Self.after))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
+    /// An Apply of a leftover that fails at the new path takes back only
+    /// what the Apply added, and after a relaunch that's still so: the
+    /// leftover's 3★ is never written once the user chose again.
+    @Test func aFailedApplyAtTheNewPathIsUndoneForGood() async throws {
+        let url = try journalURL()
+        let fs = Self.mounted()
+        let temp = Self.after.appending(path: ".DSC00001.xmp.photox-next").path
+        fs.add(temp, data: Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">3<").utf8))
+        let red = SidecarIntent.label(.red)
+        let first = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await first.enqueue(red, at: Self.location(Self.before), shownOnDisk: Self.green4, photo: J.photo)
+        await first.idle()
+
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        await q.forgetSettled(in: Self.after, on: Self.share)
+        await q.replayJournal(in: Self.after, on: Self.share, current: ["DSC00001.xmp": (J.photo, Self.green4)])
+        await q.idle()
+        guard case .leftover? = await q.statuses[Self.location(Self.after)] else {
+            Issue.record("expected the leftover: \(String(describing: await q.statuses))"); return
+        }
+        fs.failNext(.remove, name: ".DSC00001.xmp.photox-next", code: EIO)
+        #expect(await q.resolve(Self.location(Self.after), .applyLeftover))
+        await q.idle()
+        guard case .failed? = await q.statuses[Self.location(Self.after)] else {
+            Issue.record("expected the Apply to fail: \(String(describing: await q.statuses))"); return
+        }
+        #expect(fs.contents(temp) != nil)
+
+        let reopened = try PendingScoresJournal(url: url)
+        #expect(reopened.records.count == 1)
+        #expect(reopened.records.values.first?.intent == red, "the leftover's 3★ taken back: \(reopened.records)")
+        #expect(reopened.records.values.first?.location.folder == Self.before)
+
+        // After a relaunch the user discards the leftover: only Red is written.
+        let again = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: reopened, retryDelays: [])
+        await again.replayJournal(in: Self.after, on: Self.share, current: ["DSC00001.xmp": (J.photo, Self.green4)])
+        await again.idle()
+        #expect(await again.resolve(Self.location(Self.after), .discardLeftover))
+        await again.idle()
+        #expect(fs.contents(temp) == nil)
+        let fields = try fs.contents(Self.after.appending(path: "DSC00001.xmp").path).map { try SidecarEditor.read($0) }
+        #expect(fields == SidecarFields(rating: "4", label: "Red"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
     /// A window still on the old path: its tap is written where the folder
     /// was opened last.
     @Test func aTapFromTheOldPathIsWrittenAtTheNewOne() async throws {
