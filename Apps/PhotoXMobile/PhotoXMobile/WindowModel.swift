@@ -1179,8 +1179,8 @@ final class WindowModel {
         var byFolder: [SidecarLocation: UnsavedFolder] = [:]
         let stalled = writesStalled
         for (location, status) in unsettled {
-            if let open, location.folder == open.0, location.volume == open.1 { continue }
-            if location.folder == opening { continue }
+            if let open, location.volume == open.1, SidecarLocation.sameFolder(location.folder, open.0) { continue }
+            if let opening, SidecarLocation.sameFolder(location.folder, opening) { continue }
             let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
             let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
             var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false,
@@ -1211,8 +1211,10 @@ final class WindowModel {
     func handle(_ event: SidecarWriteQueue.Event) {
         // A write anywhere that isn't answering holds this folder's too.
         if let export, export.writesStalled != writesStalled { export.writesStalled = writesStalled }
-        guard case .shoot(var shoot) = screen, event.location.folder == shoot.folder,
-              event.location.volume == shoot.volume else { return }
+        // The same folder at any path it was known by (a share the Files
+        // app reconnected comes back under another one).
+        guard case .shoot(var shoot) = screen, event.location.volume == shoot.volume,
+              SidecarLocation.sameFolder(event.location.folder, shoot.folder) else { return }
         Self.apply(event, to: &shoot)
         screen = .shoot(shoot)
         if let export {

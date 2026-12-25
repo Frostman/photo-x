@@ -5,6 +5,13 @@ import PhotoXModel
 /// Where a photo's sidecar is: the folder, the volume the shoot was opened
 /// on, and the sidecar's file name (the existing one, in its case, or
 /// `<stem>.xmp` for a new one).
+///
+/// Two locations are the same sidecar when their volume, name and folder
+/// identity (`FolderKey`) match, even if the folder's URL differs: the Files
+/// app mounts a share under a mount ID that changes when it reconnects, so
+/// the same folder comes back under another path. `folder` is the path it
+/// was known by; the write queue writes at the path the folder was last
+/// opened at.
 public struct SidecarLocation: Sendable, Hashable, Codable {
     public var folder: URL
     public var volume: VolumeIdentity
@@ -22,6 +29,50 @@ public struct SidecarLocation: Sendable, Hashable, Codable {
     }
 
     public var tempName: String { SidecarName.temp(for: sidecarName) }
+
+    /// A folder on a volume, whatever path it's mounted at now.
+    public struct FolderKey: Sendable, Hashable {
+        public var volume: VolumeIdentity
+        /// The path inside the share for a share the Files app mounted,
+        /// else the folder's URL.
+        public var identity: String
+    }
+
+    public var folderKey: FolderKey { Self.folderKey(folder, volume) }
+
+    public static func folderKey(_ folder: URL, _ volume: VolumeIdentity) -> FolderKey {
+        FolderKey(volume: volume, identity: insideShareMount(folder.path).map { "share:" + $0 } ?? "url:" + folder.absoluteString)
+    }
+
+    public static func == (a: SidecarLocation, b: SidecarLocation) -> Bool {
+        a.sidecarName == b.sidecarName && a.folderKey == b.folderKey
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(sidecarName)
+        hasher.combine(folderKey)
+    }
+
+    /// Whether `a` and `b` are the same folder (for two locations on the
+    /// same volume: the caller compares the volumes).
+    public static func sameFolder(_ a: URL, _ b: URL) -> Bool {
+        if a == b { return true }
+        guard let x = insideShareMount(a.path) else { return false }
+        return x == insideShareMount(b.path)
+    }
+
+    /// `/<share>/<path>` of a folder on a share the Files app mounted
+    /// (`…/LiveFiles/com.apple.filesystems.smbclientd/<mount ID>/<share>/…`),
+    /// nil for anything else.
+    static func insideShareMount(_ path: String) -> String? {
+        let marker = "/LiveFiles/com.apple.filesystems.smbclientd/"
+        guard let start = path.range(of: marker) else { return nil }
+        let rest = path[start.upperBound...]
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        var inside = String(rest[slash...])
+        while inside.count > 1, inside.hasSuffix("/") { inside.removeLast() }
+        return inside.count > 1 ? inside : nil
+    }
 }
 
 /// The temp file of an interrupted write, found next to a sidecar.

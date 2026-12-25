@@ -374,11 +374,10 @@ final class AppModel {
     }
 
     private func handle(_ event: SidecarWriteQueue.Event) {
-        if case .written = event.status {
-            unsettled[event.location] = nil
-        } else {
-            unsettled[event.location] = event.status
-        }
+        // Removed first: a key for the same sidecar at its folder's older
+        // path (a reconnected share) gives way to the path it's at now.
+        unsettled[event.location] = nil
+        if case .written = event.status {} else { unsettled[event.location] = event.status }
         for entry in windows { entry.window?.handle(event) }
     }
 

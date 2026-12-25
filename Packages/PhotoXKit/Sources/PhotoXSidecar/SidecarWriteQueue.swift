@@ -168,6 +168,11 @@ public actor SidecarWriteQueue {
     private let io = DispatchQueue(label: "photox.io.sidecars", qos: .userInitiated)
 
     private var photos: [SidecarLocation: PhotoState] = [:]
+    /// Where each folder was last opened (`replayJournal`, `forgetSettled`):
+    /// the path its sidecars are written at, events name and access is held
+    /// for, whatever path a change was made at (a share the Files app
+    /// reconnected comes back under another one).
+    private var folderNow: [SidecarLocation.FolderKey: URL] = [:]
     /// Photos with work, oldest first.
     private var order: [SidecarLocation] = []
     private var accessed: Set<URL> = []
@@ -291,7 +296,7 @@ public actor SidecarWriteQueue {
             guard Self.canForget(Self.status(of: state), pending: state.pending) else { return false }
             photos[location] = nil
             order.removeAll { $0 == location }
-            continuation.yield(Event(location: location, status: .written(state.baseline), pending: SidecarIntent(),
+            continuation.yield(Event(location: current(location), status: .written(state.baseline), pending: SidecarIntent(),
                                      baseline: state.baseline))
             updateAccess()
             return true
@@ -335,11 +340,14 @@ public actor SidecarWriteQueue {
             guard let mainFiles else { return .unchecked }
             return mainFiles[name].map { .file($0) } ?? .unknown
         }
+        // Written there from now on, whatever path a change was made at.
+        let key = SidecarLocation.folderKey(folder, volume)
+        folderNow[key] = folder
         // Without a journal nothing could keep a change that's let go.
         guard let journal else { return ReplayLeftovers() }
         // Photos the queue holds here from earlier in the session (their
         // writes failed or wait): is the same photo still under the name?
-        for (location, state) in photos where location.folder == folder && location.volume == volume && !state.inFlight {
+        for (location, state) in photos where location.folderKey == key && !state.inFlight {
             guard let photo = state.photo else { continue }
             let now = current[location.sidecarName]
             if let now, photo.sameAs(now.photo) == true {
@@ -368,7 +376,7 @@ public actor SidecarWriteQueue {
             photos[location] = nil
             order.removeAll { $0 == location }
             let shown = now?.onDisk ?? .empty
-            continuation.yield(Event(location: location, status: .written(shown), pending: SidecarIntent(), baseline: shown))
+            continuation.yield(Event(location: self.current(location), status: .written(shown), pending: SidecarIntent(), baseline: shown))
         }
         var left = ReplayLeftovers()
         for record in journal.records(in: folder, on: volume) {
@@ -411,11 +419,15 @@ public actor SidecarWriteQueue {
     /// after it is newer than the read and is kept. Photos with work keep
     /// their state.
     public func forgetSettled(in folder: URL, on volume: VolumeIdentity) {
-        for (location, s) in photos where location.folder == folder && location.volume == volume
+        let key = SidecarLocation.folderKey(folder, volume)
+        folderNow[key] = folder
+        for (location, s) in photos where location.folderKey == key
             && s.pending.isEmpty && s.blocked == nil && !s.inFlight && s.leftoverAction == nil {
             photos[location] = nil
             order.removeAll { $0 == location }
         }
+        // Access follows the folder to the path it's at now.
+        updateAccess()
     }
 
     /// Re-emits, on the event stream, every photo the queue knows in
@@ -424,7 +436,8 @@ public actor SidecarWriteQueue {
     /// for a screen opening on the folder: nothing it receives can be
     /// overtaken by an older snapshot.
     public func announce(in folder: URL, on volume: VolumeIdentity) {
-        for location in photos.keys where location.folder == folder && location.volume == volume {
+        let key = SidecarLocation.folderKey(folder, volume)
+        for location in photos.keys where location.folderKey == key {
             emit(location)
         }
     }
@@ -432,10 +445,10 @@ public actor SidecarWriteQueue {
     /// Each unsettled photo in `folder` on `volume`: its status, pending
     /// changes and known disk state (for a screen opening on it).
     public func snapshot(in folder: URL, on volume: VolumeIdentity) -> [Event] {
-        photos.compactMap { location, state in
-            guard location.folder == folder, location.volume == volume,
-                  !state.pending.isEmpty || state.blocked != nil else { return nil }
-            return Event(location: location, status: Self.status(of: state), pending: state.pending, baseline: state.baseline)
+        let key = SidecarLocation.folderKey(folder, volume)
+        return photos.compactMap { location, state in
+            guard location.folderKey == key, !state.pending.isEmpty || state.blocked != nil else { return nil }
+            return Event(location: current(location), status: Self.status(of: state), pending: state.pending, baseline: state.baseline)
         }
     }
 
@@ -457,7 +470,7 @@ public actor SidecarWriteQueue {
     @discardableResult
     public func discardFolder(_ folder: URL) throws(PendingScoresJournal.Failure) -> Bool {
         var running: Set<String> = []
-        for (location, state) in photos where location.folder == folder {
+        for (location, state) in photos where SidecarLocation.sameFolder(location.folder, folder) {
             if state.inFlight {
                 running.insert(location.sidecarName)
                 continue
@@ -465,11 +478,12 @@ public actor SidecarWriteQueue {
             try journal?.remove(location)
             photos[location] = nil
             order.removeAll { $0 == location }
-            continuation.yield(Event(location: location, status: .written(state.baseline), pending: SidecarIntent(),
+            continuation.yield(Event(location: current(location), status: .written(state.baseline), pending: SidecarIntent(),
                                      baseline: state.baseline))
         }
         if let journal {
-            for location in journal.records.keys where location.folder == folder && !running.contains(location.sidecarName) {
+            for location in journal.records.keys
+            where SidecarLocation.sameFolder(location.folder, folder) && !running.contains(location.sidecarName) {
                 try journal.remove(location)
             }
         }
@@ -590,11 +604,13 @@ public actor SidecarWriteQueue {
         state.leftoverAction = nil
         photos[location] = state
         let fs = self.fs
+        // The path the folder was last opened at.
+        let target = current(location)
 
         if action == .discardChange {
             // Discarded after a write that may have landed: what's there now?
             let read: Result<SidecarFields, any Error> = await BlockingIO.run(on: io) {
-                Result { try SidecarWriter.fields(at: location, using: fs) }
+                Result { try SidecarWriter.fields(at: target, using: fs) }
             }
             state = photos[location]!
             switch read {
@@ -634,7 +650,7 @@ public actor SidecarWriteQueue {
             // Read the leftover; for Apply, journal what it meant (under
             // anything newer) before the temp file goes; then remove it.
             let found: Result<LeftoverTemp?, any Error> = await BlockingIO.run(on: io) {
-                Result { try SidecarWriter.leftover(at: location, using: fs) }
+                Result { try SidecarWriter.leftover(at: target, using: fs) }
             }
             state = photos[location]!
             var failure: SidecarWriteError?
@@ -663,7 +679,7 @@ public actor SidecarWriteQueue {
             if failure == nil {
                 photos[location] = state
                 let removed: Result<Void, any Error> = await BlockingIO.run(on: io) {
-                    Result { try SidecarWriter.discardLeftover(at: location, using: fs) }
+                    Result { try SidecarWriter.discardLeftover(at: target, using: fs) }
                 }
                 state = photos[location]!
                 if case .failure(let error) = removed {
@@ -674,7 +690,7 @@ public actor SidecarWriteQueue {
                 // Did the temp file go anyway? Then the Apply stands. If that
                 // can't be checked (card gone), treat it as still there.
                 let stillThere: Bool = await BlockingIO.run(on: io) {
-                    do { return try SidecarWriter.leftover(at: location, using: fs) != nil } catch { return true }
+                    do { return try SidecarWriter.leftover(at: target, using: fs) != nil } catch { return true }
                 }
                 state = photos[location]!
                 if !stillThere { failure = nil }
@@ -738,7 +754,7 @@ public actor SidecarWriteQueue {
             return
         }
         var result: Result<SidecarWriteResult, any Error> = await BlockingIO.run(on: io) {
-            Result { try SidecarWriter.write(intent, expected: baseline, at: location, using: fs, now: time, mainFile: file,
+            Result { try SidecarWriter.write(intent, expected: baseline, at: target, using: fs, now: time, mainFile: file,
                                              removeEmptyTemp: cutOff) }
         }
         // Our own earlier attempt landed after all: write again from there.
@@ -748,7 +764,7 @@ public actor SidecarWriteQueue {
             ownWriteLanded = true
             let retryExpected = expected
             result = await BlockingIO.run(on: io) {
-                Result { try SidecarWriter.write(intent, expected: retryExpected, at: location, using: fs, now: time, mainFile: file) }
+                Result { try SidecarWriter.write(intent, expected: retryExpected, at: target, using: fs, now: time, mainFile: file) }
             }
         }
         state = photos[location]!
@@ -794,7 +810,13 @@ public actor SidecarWriteQueue {
             }
             // Another photo under the name: only a reopen of the folder checks it again.
             if writeError == .notTheSamePhoto { state.recheck = true }
-            if writeError.isRetryable, state.attempts < retryDelays.count {
+            if current(location).folder != target.folder {
+                // The folder was opened again at another path while this
+                // ran (a reconnected share): tried there now, not counted.
+                state.retryAt = nil
+                state.recheck = false
+                if !order.contains(location) { order.append(location) }
+            } else if writeError.isRetryable, state.attempts < retryDelays.count {
                 state.retryAt = clock.now + retryDelays[state.attempts]
                 state.attempts += 1
             } else {
@@ -839,9 +861,15 @@ public actor SidecarWriteQueue {
         }
     }
 
+    /// `location` at the path its folder was last opened at.
+    private func current(_ location: SidecarLocation) -> SidecarLocation {
+        guard let now = folderNow[location.folderKey], now != location.folder else { return location }
+        return SidecarLocation(folder: now, volume: location.volume, sidecarName: location.sidecarName)
+    }
+
     private func emit(_ location: SidecarLocation) {
         guard let state = photos[location] else { return }
-        continuation.yield(Event(location: location, status: Self.status(of: state),
+        continuation.yield(Event(location: current(location), status: Self.status(of: state),
                                  pending: state.pending, baseline: state.baseline))
     }
 
@@ -856,7 +884,7 @@ public actor SidecarWriteQueue {
     private func updateAccess() {
         let needed = Set(photos.filter { _, s in
             s.inFlight || (s.blocked == nil && (!s.pending.isEmpty || s.leftoverAction != nil))
-        }.keys.map(\.folder))
+        }.keys.map { current($0).folder })
         for folder in needed.subtracting(accessed) { host.beginAccess(to: folder) }
         for folder in accessed.subtracting(needed) { host.endAccess(to: folder) }
         accessed = needed

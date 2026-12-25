@@ -160,6 +160,10 @@ public final class PendingScoresJournal {
     private let compactAfter: Int
     /// The file ends mid-line (a torn append): the next append starts a new line.
     private var needsNewline = false
+    /// Records were folded at load (one sidecar under two paths): the file
+    /// is rewritten with one line per record before anything is appended,
+    /// so a folded line can't come back after its record is removed.
+    private var mustCompact = false
 
     /// Opens (or starts) the journal at `url`. Unreadable lines are kept.
     public init(url: URL, compactAfter: Int = 500) throws(Failure) {
@@ -177,13 +181,38 @@ public final class PendingScoresJournal {
         // A last line without its newline was being written when the app died.
         needsNewline = !data.isEmpty && data.last != UInt8(ascii: "\n")
         if needsNewline, let last = lines.last, Self.decode(last) == nil { lines.removeLast() }
+        // Lines apply by the exact path they name, as the builds that wrote
+        // them did: those kept a folder's records under an old and a new
+        // mount path apart (a reconnected share), and a removal at one path
+        // never meant the other's.
+        struct Exact: Hashable { var volume: VolumeIdentity, folder: URL, name: String }
+        func exact(_ l: SidecarLocation) -> Exact { Exact(volume: l.volume, folder: l.folder, name: l.sidecarName) }
+        var byPath: [Exact: PendingScore] = [:]
         for line in lines {
             lineCount += 1
             switch Self.decode(line) {
-            case .record(let r)?: records[r.location] = r
-            case .removed(let l)?: records[l] = nil
+            case .record(let r)?: byPath[exact(r.location)] = r
+            case .removed(let l)?: byPath[exact(l)] = nil
             case nil: foreignLines.append(String(line))   // another version, or damaged: kept
             }
+        }
+        // Then one record per sidecar: the same photo's are folded, oldest
+        // first, each field's newer change over the older one, from the
+        // oldest baseline (what the first change was made over). Another
+        // photo's under the name (a reshoot), which can't be kept beside
+        // it, gives way to the newest.
+        for r in byPath.values.sorted(by: { ($0.updated, $0.location.folder.absoluteString) < ($1.updated, $1.location.folder.absoluteString) }) {
+            if let older = records[r.location], older.photo == r.photo {
+                records[r.location] = PendingScore(location: older.location, photo: older.photo,
+                                                   intent: older.intent.merged(with: r.intent),
+                                                   baseline: older.baseline, updated: r.updated)
+            } else {
+                records[r.location] = r
+            }
+        }
+        if records.count != byPath.count {
+            mustCompact = true
+            try? compact()
         }
     }
 
@@ -233,14 +262,18 @@ public final class PendingScoresJournal {
 
     /// The user discarded the change (or it was done another way).
     public func remove(_ location: SidecarLocation) throws(Failure) {
-        guard records[location] != nil else { return }
-        try append(.removed(location))
+        // Under the path the record names (it may be the folder's older
+        // one), which is the one any build matches it by.
+        guard let stored = records[location]?.location else { return }
+        try append(.removed(stored))
         records[location] = nil
     }
 
-    /// Records for one folder on one volume.
+    /// Records for one folder on one volume, at any path it was known by
+    /// (`SidecarLocation.FolderKey`).
     public func records(in folder: URL, on volume: VolumeIdentity) -> [PendingScore] {
-        records.values.filter { $0.location.folder == folder && $0.location.volume == volume }
+        let key = SidecarLocation.folderKey(folder, volume)
+        return records.values.filter { $0.location.folderKey == key }
             .sorted { $0.location.sidecarName < $1.location.sidecarName }
     }
 
@@ -273,7 +306,7 @@ public final class PendingScoresJournal {
         // then appended like any other.
         // Compact once the file holds about twice what's live; a failed
         // compaction leaves the old file intact, so the append goes ahead.
-        if lineCount >= max(compactAfter, 2 * (records.count + foreignLines.count)) { try? compact() }
+        if mustCompact || lineCount >= max(compactAfter, 2 * (records.count + foreignLines.count)) { try? compact() }
         let text = (needsNewline ? "\n" : "") + (try Self.encode(line))
         do {
             try Self.appendDurably(Data(text.utf8), to: url)
@@ -302,6 +335,7 @@ public final class PendingScoresJournal {
         _ = try? Self.syncFolder(url.deletingLastPathComponent())
         lineCount = foreignLines.count + records.count
         needsNewline = false
+        mustCompact = false
     }
 
     /// `F_FULLFSYNC`; plain `fsync` only where it isn't supported.
