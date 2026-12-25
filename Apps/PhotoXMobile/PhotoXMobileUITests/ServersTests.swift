@@ -68,6 +68,21 @@ final class ServersTests: XCTestCase {
         return s
     }
 
+    /// Taps Connect and checks the form took it: busy (Connect off), or
+    /// `reacted`. Under a full run's load the iPads have dropped that tap
+    /// with the keyboard up (the form filled, no "Connecting…", no reply),
+    /// so it's tapped once more then; a second miss fails where it waits.
+    @MainActor
+    private func tapConnect(_ app: XCUIApplication, reacted: () -> Bool) {
+        let connect = element(app, "servers.form.connect")
+        connect.tap()
+        let deadline = Date().addingTimeInterval(5)
+        while !(reacted() || (connect.exists && !connect.isEnabled)), Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        if !reacted(), connect.exists, connect.isEnabled { connect.tap() }
+    }
+
     @MainActor
     private func launch(server t: Target?, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
@@ -203,15 +218,17 @@ final class ServersTests: XCTestCase {
         fill(app, "servers.form.port", t.port, clear: 5)
         let connect = element(app, "servers.form.connect")
         XCTAssertTrue(connect.isEnabled, "Connect is on once it's filled in")
-        connect.tap()
         let failure = element(app, "servers.form.failure")
+        tapConnect(app) { failure.exists }
         XCTAssertTrue(failure.waitForExistence(timeout: 45), "the refusal is shown")
         XCTAssertEqual(try snapshot(app).servers, 0, "nothing saved")
 
         let password = element(app, "servers.form.password")
         for _ in 0 ..< 4 where !(password.exists && password.isHittable) { app.swipeDown() }
         fill(app, "servers.form.password", t.password, clear: 20)
-        connect.tap()
+        // The old refusal stays until the form takes the tap: done when it
+        // goes, or the form does.
+        tapConnect(app) { !failure.exists || !connect.exists }
         browseToShoot(app, t)
         XCTAssertTrue(element(app, "servers.browse.photos").waitForExistence(timeout: 20))
         let s = try snapshot(app)

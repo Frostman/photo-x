@@ -245,7 +245,22 @@ final class GridFilterTests: XCTestCase {
         XCTAssertTrue(empty.waitForExistence(timeout: 20))
         XCTAssertEqual(element(app, "shoot.shown").label, "0 shown")
         screenshot(app, "nothing-matches")
-        app.buttons["grid.empty.reset"].tap()
+        let reset = app.buttons["grid.empty.reset"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.tap()
+        // Under a full run's load a tap here has been dropped (the filter
+        // still on 10 s later): once more if the grid didn't take it.
+        let end = Date().addingTimeInterval(5)
+        while try snapshot(app).filter != "", Date() < end { Thread.sleep(forTimeInterval: 0.2) }
+        if try snapshot(app).filter != "" {
+            // What the screen holds when the tap didn't take (the Duo has
+            // lost the button after one: something else got it).
+            let tree = XCTAttachment(string: "reset \(reset.exists ? "\(reset.frame) hittable \(reset.isHittable)" : "gone")\n\(app.debugDescription)")
+            tree.name = "reset-not-taken"
+            tree.lifetime = .keepAlways
+            add(tree)
+            if reset.exists { reset.tap() }
+        }
         _ = try waitFor(app, "everything back") { $0.shown == 24 && $0.filter == "" }
         XCTAssertTrue(empty.waitForNonExistence(timeout: 5))
         XCTAssertTrue(element(app, "grid.tile.DSC00001").exists)
