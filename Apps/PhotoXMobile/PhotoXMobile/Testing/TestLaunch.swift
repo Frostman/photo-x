@@ -42,6 +42,10 @@ import UniformTypeIdentifiers
 ///   journal starts with three changes from "earlier": two for photos not
 ///   in the folder (DSC09001, DSC09002) and one for DSC00001 made when its
 ///   capture time couldn't be read (can't be matched for certain).
+/// - `-PhotoXOnlyCopy YES`: with a synthetic fixture, DSC00001 has no
+///   sidecar but an interrupted save's temp file that's a whole sidecar
+///   (3★ Red, keywords), and once the shoot is open it's rated 5★: its
+///   write finds the temp file, the sidecar's only copy (Restore it).
 /// - `-PhotoXExportTarget empty|existing|source`: the Export page starts
 ///   with a target chosen (no picker): a fresh empty folder in the app's
 ///   temp directory; one holding a copy of DSC00001.HIF (identical), a
@@ -93,6 +97,7 @@ enum TestLaunch {
         var filterBar = false
         var unsavedList = false
         var earlierChanges = false
+        var onlyCopy = false
         var exportTarget: String?
         var exportScoreLands: String?
         var exportReaskDelayMs = 0
@@ -147,6 +152,8 @@ enum TestLaunch {
                 options.unsavedList = value == "YES" || value == "1" || value == "true"
             case "-PhotoXEarlierChanges":
                 options.earlierChanges = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXOnlyCopy":
+                options.onlyCopy = value == "YES" || value == "1" || value == "true"
             case "-PhotoXServer":
                 options.server = value
             case "-PhotoXServerID":
@@ -396,9 +403,11 @@ enum TestLaunch {
         switch fixture {
         case .synthetic(let count):
             do {
-                await model.open(try makeSyntheticFolder(count: count, sidecars: current.fixtureSidecars,
-                                                         dated: current.dated, mixedScores: current.mixedScores,
-                                                         bursts: current.bursts))
+                let folder = try makeSyntheticFolder(count: count, sidecars: current.fixtureSidecars,
+                                                     dated: current.dated, mixedScores: current.mixedScores,
+                                                     bursts: current.bursts)
+                if current.onlyCopy { seedOnlyCopy(in: folder) }
+                await model.open(folder)
             } catch {
                 assertionFailure("fixture: \(error)")
             }
@@ -416,7 +425,29 @@ enum TestLaunch {
         filter.days = Set(shoot.shootDays.filter { day in current.filterDays.contains(day?.description ?? "none") })
         model.filter = filter
         model.filterBarOpen = current.filterBar
+        if current.onlyCopy, case .synthetic = fixture, let id = shoot.index.photos.first(where: { $0.photo.stem == "DSC00001" })?.id {
+            _ = await model.score(.setRating(Rating(5)!), photo: id)
+        }
         return true
+    }
+
+    /// `-PhotoXOnlyCopy`: DSC00001 with no sidecar, only an interrupted
+    /// save's temp file holding a whole sidecar (in the app's own temp
+    /// folder, as the synthetic fixture).
+    private static func seedOnlyCopy(in folder: URL) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: folder.appendingPathComponent("DSC00001.xmp"))
+        let sidecar = """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0">
+             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="3" xmp:Label="Red">
+               <dc:subject><rdf:Bag><rdf:li>heron</rdf:li></rdf:Bag></dc:subject>
+              </rdf:Description>
+             </rdf:RDF>
+            </x:xmpmeta>
+            """
+        fm.createFile(atPath: folder.appendingPathComponent(".DSC00001.xmp.photox-next").path, contents: Data(sidecar.utf8))
     }
 
     /// Windows tests (`-PhotoXSecondWindow`): leaving the app closes every

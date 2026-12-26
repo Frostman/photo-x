@@ -89,4 +89,42 @@ final class EarlierChangesTests: XCTestCase {
         _ = try waitFor(app, "all discarded") { $0.unsaved == 0 }
         XCTAssertFalse(element(app, "unsaved.earlier.DSC00001").exists)
     }
+
+    /// An interrupted save with no sidecar beside it (the sidecar's only
+    /// copy): the list says so and offers Restore, no Apply; Discard asks
+    /// first. Restore saves the 5★ over the restored sidecar.
+    @MainActor
+    func testTheOnlyCopyIsRestoredNotApplied() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:4", "-PhotoXUnsavedList", "YES",
+                               "-PhotoXOnlyCopy", "YES"]
+        app.launch()
+        _ = try waitFor(app, "the 5★ waits on the leftover", timeout: 20) { $0.unsaved == 1 }
+        // By label: the row's identifier covers its buttons.
+        let restore = app.buttons["Restore it"].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: 5), "Restore offered")
+        XCTAssertTrue(app.staticTexts["DSC00001: its sidecar is missing"].exists, "says the sidecar is missing")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Apply'")).firstMatch.exists, "no Apply")
+        screenshot(app, "only-copy")
+
+        // Discard asks first, saying it's the only copy; Cancel keeps it.
+        app.buttons["Discard it…"].firstMatch.tap()
+        XCTAssertTrue(element(app, "unsaved.discardOnlyCopy.confirm").waitForExistence(timeout: 5), "asks first")
+        XCTAssertTrue(app.staticTexts["Discard the only copy of DSC00001’s sidecar?"].exists)
+        screenshot(app, "only-copy-confirm")
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.isHittable {
+            cancel.tap()
+        } else {
+            // iPad and the Duo: a popover without Cancel; a tap just
+            // beside it closes it.
+            app.sheets.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: -0.15, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(element(app, "unsaved.discardOnlyCopy.confirm").waitForNonExistence(timeout: 5), "the question closes")
+        XCTAssertEqual(try snapshot(app).unsaved, 1, "nothing discarded")
+
+        restore.tap()
+        _ = try waitFor(app, "restored, then the 5★ saved") { $0.unsaved == 0 }
+        XCTAssertFalse(app.buttons["Restore it"].exists)
+    }
 }

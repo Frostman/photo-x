@@ -1847,6 +1847,8 @@ struct UnsavedList: View {
     @Environment(\.dismiss) private var dismiss
     /// Which list's "Discard them all" waits for its confirmation.
     @State private var confirmingDiscard: EarlierList?
+    /// The photo whose only-copy leftover Discard is asking about.
+    @State private var confirmingOnlyCopy: String?
 
     /// The lists of earlier changes that can be discarded all at once.
     enum EarlierList { case stray, unidentified }
@@ -1997,6 +1999,28 @@ struct UnsavedList: View {
                     Button("Use mine: \(Tile.accessibilityText(score: (shoot.pending[id] ?? SidecarIntent()).applied(to: onDisk).score))") {
                         app.resolve(id, .writeMine(onDisk: onDisk))
                     }
+                }
+                .buttonStyle(.bordered)
+            case .leftover(let temp, _) where temp.isOnlyCopy:
+                // No sidecar beside it: the interrupted save may be the
+                // sidecar's only copy (keywords and all). Restored, never
+                // applied; Discard says what it removes.
+                Label("\(name): its sidecar is missing", systemImage: "exclamationmark.triangle")
+                Text("PhotoX’s unfinished save of it is the only copy: \(Tile.accessibilityText(score: (temp.intended ?? .empty).score)), with any keywords and other settings it had.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    // Found by label in UI tests: the row's identifier covers its buttons.
+                    Button("Restore it") { app.resolve(id, .restoreLeftover) }
+                    Button("Discard it…", role: .destructive) { confirmingOnlyCopy = id }
+                        .confirmationDialog("Discard the only copy of \(name)’s sidecar?", isPresented: Binding(
+                            get: { confirmingOnlyCopy == id }, set: { if !$0 { confirmingOnlyCopy = nil } }
+                        ), titleVisibility: .visible) {
+                            Button("Discard it", role: .destructive) { app.resolve(id, .discardLeftover) }
+                                .accessibilityIdentifier("unsaved.discardOnlyCopy.confirm")
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Any keywords and other settings in it are lost, and this can’t be undone.")
+                        }
                 }
                 .buttonStyle(.bordered)
             case .leftover(let temp, _):
