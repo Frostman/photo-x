@@ -118,9 +118,10 @@ struct ReconnectedShareTests {
         return (try PendingScoresJournal(url: url), url)
     }
 
-    /// The same photo, identified more fully by one record (its size was
-    /// read only once): folded, under the fuller check.
-    @Test func aFoldKeepsTheFullerPhotoCheck() throws {
+    /// One record identified its photo fully, the other only partly (its
+    /// size wasn't read): not the same photo for certain, so both changes
+    /// are kept together, never written by themselves, left for the user.
+    @Test func aFoldOfAPartlyIdentifiedPhotoIsLeftForTheUser() throws {
         let partial = PhotoCheck(captureTime: Self.shot, imageSize: PhotoCheck.unknownSize)
         let full = PhotoCheck(captureTime: Self.shot, imageSize: 100)
         let red = SidecarIntent.label(.red)
@@ -129,8 +130,10 @@ struct ReconnectedShareTests {
                                     + line(red, at: Self.after, photo: b, time: 2_000))
             #expect(j.records.count == 1)
             let record = try #require(j.records.values.first)
-            #expect(record.photo == full)
+            #expect(record.photo == PendingScoresJournal.unmatchable)
             #expect(record.intent == Self.five.merged(with: red))
+            #expect(record.photo != PhotoCheck(captureTime: nil, imageSize: PhotoCheck.unknownSize),
+                    "told apart from a change made on a photo that couldn't be read")
         }
     }
 

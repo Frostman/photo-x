@@ -65,8 +65,10 @@ extension SMBServerTests {
     }
 
     /// An app model with the test server saved (password in memory only),
-    /// and a folder of synthetic photos in the share's `scratch/`.
-    @MainActor private func serverApp(photos: Int = 3, remembers: Bool = true,
+    /// and a folder of synthetic photos in the share's `scratch/` (`dated`:
+    /// with capture times, so an earlier session's change is matched for
+    /// certain).
+    @MainActor private func serverApp(photos: Int = 3, remembers: Bool = true, dated: Bool = false,
                                       passwords: ServerPasswords? = nil) throws -> ServerApp {
         let t = SMBTestServer.target!
         let temp = FileManager.default.temporaryDirectory.appending(path: "photox-servers-\(UUID().uuidString)")
@@ -80,7 +82,7 @@ extension SMBServerTests {
                            serversURL: temp.appending(path: "servers.json"), passwords: passwords)
         app.serverStore.save(server)
         let name = "shoot-\(UUID().uuidString.prefix(8))"
-        let made = try TestLaunch.makeSyntheticFolder(count: photos, folderName: "ServerShoot-\(name)")
+        let made = try TestLaunch.makeSyntheticFolder(count: photos, folderName: "ServerShoot-\(name)", dated: dated)
         let shoot = t.root.appending(path: "scratch/\(name)")
         try FileManager.default.moveItem(at: made, to: shoot)
         return ServerApp(app: app, server: server, temp: temp, shoot: shoot, name: name)
@@ -223,7 +225,7 @@ extension SMBServerTests {
     /// in the journal; after a relaunch with the server set right, opening
     /// the folder saves it.
     @Test @MainActor func aWaitingRatingIsSavedAfterARelaunch() async throws {
-        let s = try serverApp()
+        let s = try serverApp(dated: true)
         defer { s.remove() }
         let window = WindowModel(app: s.app)
         // Opened with the share typed in capitals; reopened below as listed.

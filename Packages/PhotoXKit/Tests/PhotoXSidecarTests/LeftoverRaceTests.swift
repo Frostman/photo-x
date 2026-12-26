@@ -10,7 +10,7 @@ import Testing
 struct LeftoverRaceTests {
     typealias W = SidecarWriterTests
     static let green4 = SidecarFields(rating: "4", label: "Green")
-    static let photo = PhotoCheck(captureTime: nil, imageSize: 100)
+    static let photo = JournalReplayTests.photo
     private func scratch() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appending(path: "photox-review-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

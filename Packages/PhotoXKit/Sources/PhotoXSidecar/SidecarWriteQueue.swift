@@ -75,8 +75,9 @@ public actor SidecarWriteQueue {
         /// The photo's sidecar can't be read: kept until it can.
         public var unreadableSidecar: [PendingScore] = []
         /// Whether the photo now at the name is the one the change was made
-        /// on can't be told (`PhotoCheck.sameAs`): never written; kept until
-        /// a later open can tell, or the user discards it.
+        /// on isn't certain (`PhotoCheck.sameAs`): never written by itself;
+        /// kept until a later open can tell, or the user applies
+        /// (`applyEarlier`) or discards it.
         public var unidentified: [PendingScore] = []
     }
 
@@ -217,7 +218,7 @@ public actor SidecarWriteQueue {
         var state = photos[location] ?? PhotoState(baseline: shownOnDisk, photo: photo)
         // Another photo under this name (e.g. reshot after a format) never
         // joins this one's unsaved change: the user settles that one first.
-        if let known = state.photo, let photo, known != photo, known.sameAs(photo) != true {
+        if let known = state.photo, let photo, known != photo {
             throw PendingScoresJournal.Failure(code: EEXIST)
         }
         if let journal {
@@ -450,6 +451,31 @@ public actor SidecarWriteQueue {
             guard location.folderKey == key, !state.pending.isEmpty || state.blocked != nil else { return nil }
             return Event(location: current(location), status: Self.status(of: state), pending: state.pending, baseline: state.baseline)
         }
+    }
+
+    /// The user's Apply for an earlier session's change that couldn't be
+    /// matched to its photo for certain (`ReplayLeftovers.unidentified`):
+    /// they say it's the change of `photo`, the photo now at its name. It's
+    /// recorded as that photo's and queued against the baseline it was made
+    /// on, so a sidecar that changed since still asks (`changedElsewhere`),
+    /// and the write checks `mainFile` as any other. False, changing
+    /// nothing, when there's no such record or the queue already holds the
+    /// photo, or when the record is certainly another photo's or may hold
+    /// two photos' changes (`unmatchable`): those can only be discarded.
+    /// Throws if the journal can't be updated.
+    @discardableResult
+    public func applyEarlier(_ location: SidecarLocation, photo: PhotoCheck, mainFile: MainFile) throws(PendingScoresJournal.Failure) -> Bool {
+        guard photos[location] == nil, let journal, let record = journal.records[location],
+              record.photo != PendingScoresJournal.unmatchable, record.photo.sameAs(photo) != false else { return false }
+        try journal.reassign(location, to: photo)
+        var taken = PhotoState(baseline: record.baseline, photo: photo, pending: record.intent)
+        taken.mainFile = mainFile
+        photos[location] = taken
+        if !order.contains(location) { order.append(location) }
+        emit(location)
+        updateAccess()
+        startIfIdle()
+        return true
     }
 
     /// Forgets journal records the user discarded (e.g. for a photo that

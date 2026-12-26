@@ -28,14 +28,18 @@ public struct PhotoCheck: Sendable, Hashable, Codable {
     /// the lookup failed, and a photo file is never empty.
     public var isKnown: Bool { imageSize > 0 }
 
-    /// Whether this and `other` are the same photo; nil when that can't be
-    /// told. Two known checks are the same when equal. With a size unknown,
-    /// only the capture times can tell (to the sub-second as recorded), so
-    /// both must be known; without them it can't be told.
+    /// Whether this and `other` are the same photo; nil when that isn't
+    /// certain. Different when either measure known on both sides differs.
+    /// The same only when both are known on both sides and equal: the main
+    /// file's size alone isn't enough (a camera's uncompressed RAW files all
+    /// have one size), nor is the capture time alone. Anything an earlier
+    /// session's change is written to by itself must be the same for
+    /// certain; otherwise the user is asked (owner's rule).
     public func sameAs(_ other: PhotoCheck) -> Bool? {
-        if isKnown, other.isKnown { return self == other }
-        guard let mine = captureTime, let theirs = other.captureTime else { return nil }
-        return mine == theirs
+        if isKnown, other.isKnown, imageSize != other.imageSize { return false }
+        if let mine = captureTime, let theirs = other.captureTime, mine != theirs { return false }
+        guard isKnown, other.isKnown, captureTime != nil, other.captureTime != nil else { return nil }
+        return true
     }
 }
 
@@ -68,8 +72,8 @@ public struct PendingScore: Sendable, Equatable, Codable {
         /// Another photo now has this name: never written; ask the user.
         case differentPhoto
         /// Whether the photo now at this name is the one the change was made
-        /// on can't be told (`PhotoCheck.sameAs`): never written; kept until
-        /// a later open can tell, or the user discards it.
+        /// on isn't certain (`PhotoCheck.sameAs`): never written by itself;
+        /// kept until a later open can tell, or the user applies or discards it.
         case unidentified
     }
 
@@ -228,7 +232,7 @@ public final class PendingScoresJournal {
                 // The same photo: each field's newer change over the older
                 // one, from the oldest baseline (what the first change was
                 // made over), identified as fully as either record could.
-                folded = PendingScore(location: older.location, photo: older.photo.isKnown ? older.photo : r.photo,
+                folded = PendingScore(location: older.location, photo: older.photo,
                                       intent: older.intent.merged(with: r.intent),
                                       baseline: older.baseline, updated: r.updated)
             case false?:
@@ -239,8 +243,9 @@ public final class PendingScoresJournal {
                 // Can't tell. If the newer change sets every field the older
                 // one does, keep it: nothing is lost if it's the same photo,
                 // and if not, the newest wins as for another photo. Otherwise
-                // keep both changes under no photo: never written, left for
-                // the user with the changes that can't be matched.
+                // keep both changes under no photo: never written by itself,
+                // left for the user to discard (not to apply: it may hold two
+                // photos' changes).
                 let covered = (older.intent.rating == nil || r.intent.rating != nil)
                     && (older.intent.label == nil || r.intent.label != nil)
                 folded = covered ? r : PendingScore(location: older.location, photo: Self.unmatchable,
@@ -260,9 +265,11 @@ public final class PendingScoresJournal {
         }
     }
 
-    /// The check of a photo nothing is known about: it never matches a
-    /// photo (`PhotoCheck.sameAs` is nil).
-    static let unmatchable = PhotoCheck(captureTime: nil, imageSize: PhotoCheck.unknownSize)
+    /// The check of a record that may hold two photos' changes (merged at
+    /// load): it never matches a photo (`PhotoCheck.sameAs` is nil), and
+    /// unlike a photo that only couldn't be read (`unknownSize`), it's only
+    /// ever discarded, never applied.
+    public static let unmatchable = PhotoCheck(captureTime: nil, imageSize: -2)
 
     // MARK: Changes
 
@@ -308,6 +315,19 @@ public final class PendingScoresJournal {
         let earlier = records[location]
         let record = PendingScore(location: earlier?.location ?? location, photo: earlier?.photo ?? photo, intent: intent,
                                   baseline: earlier?.baseline ?? baseline, updated: Self.saved(now))
+        try append(.record(record))
+        records[location] = record
+    }
+
+    /// The user says the record's change is `photo`'s (one that couldn't be
+    /// matched for certain): from now on it's that photo's, with what's known
+    /// of it from either check.
+    public func reassign(_ location: SidecarLocation, to photo: PhotoCheck) throws(Failure) {
+        guard var record = records[location] else { return }
+        let known = PhotoCheck(captureTime: photo.captureTime ?? record.photo.captureTime,
+                               imageSize: photo.isKnown ? photo.imageSize : record.photo.imageSize)
+        guard known != record.photo else { return }
+        record.photo = known
         try append(.record(record))
         records[location] = record
     }
