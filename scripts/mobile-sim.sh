@@ -25,6 +25,11 @@
 # Before a run boots a PhotoX simulator, it is erased if the simulator's own
 # lock-screen and wallpaper store has grown past 4 GB (see trim_if_bloated).
 #
+# A whole run that outlives its deadline (kit and unit 30 min, UI 150 min,
+# each Duo pose 30 min) is stopped and fails, so a stuck simulator can't
+# hold a run for hours. XCTest also fails a single UI test that runs over
+# 10 minutes, where its runner enforces it (see TEST_ALLOWANCE_S).
+#
 # [filter] is an xcodebuild -only-testing suffix inside the test target,
 # e.g. `StartScreenTests` or `StartScreenTests/testNoFixtureShowsEmptyStart`
 # (Swift Testing tests take their parentheses: `AppModelTests/reportsAMissingFolder()`).
@@ -51,6 +56,71 @@ UNIT_SIM="iPhone 17 Pro Max"
 
 log() { echo "[mobile-sim] $*"; }
 die() { echo "[mobile-sim] $*" >&2; exit 1; }
+
+# Hang guards, so a stuck simulator fails the run instead of holding it for
+# hours. The deadlines are the backstop: a whole xcodebuild run that
+# outlives its deadline is stopped (see run_with_deadline), and the run
+# fails. They count wall-clock time, so a Mac that sleeps mid-run can stop
+# it on waking. TEST_ALLOWANCE_S is XCTest's own limit per test (it fails
+# the test and the next one runs; the slowest UI test takes about 75 s,
+# 400 s on a loaded machine). The test runner enforces it, so a runner or
+# simulator that stops responding is caught only by the deadline; Swift
+# Testing (the kit and unit runs) may not apply it at all.
+TEST_ALLOWANCE_S=600
+TEST_TIMEOUTS=(-test-timeouts-enabled YES
+  -default-test-execution-time-allowance "${TEST_ALLOWANCE_S}"
+  -maximum-test-execution-time-allowance "${TEST_ALLOWANCE_S}")
+KIT_DEADLINE_MIN=30
+UNIT_DEADLINE_MIN=30
+UI_DEADLINE_MIN=150     # the whole UI suite on four simulators: about an hour
+DUO_POSE_DEADLINE_MIN=30
+
+# Runs a command (xcodebuild) in the background, from a folder, with its
+# output in a log, and stops it if it's still running after the deadline:
+# TERM, then KILL a minute later. Returns the command's exit status, or 124
+# when it had to be stopped. Ctrl-C and TERM stop it too (stop_running).
+RUNNING=""
+run_with_deadline() { # minutes, folder, log, command...
+  local minutes="$1" dir="$2" out="$3" start="${SECONDS}" stopped=0 rc=0
+  shift 3
+  [[ "${minutes}" =~ ^[1-9][0-9]*$ ]] || die "bad deadline '${minutes}'"
+  (cd "${dir}" && exec "$@") > "${out}" 2>&1 &
+  RUNNING=$!
+  while kill -0 "${RUNNING}" 2>/dev/null; do
+    if ((stopped == 0 && SECONDS - start >= minutes * 60)); then
+      log "still running after ${minutes} min; stopping it (see ${out})"
+      kill -TERM "${RUNNING}" 2>/dev/null || true
+      stopped="${SECONDS}"
+    elif ((stopped > 0 && SECONDS - stopped >= 60)); then
+      kill -KILL "${RUNNING}" 2>/dev/null || true
+    fi
+    sleep 5
+  done
+  wait "${RUNNING}" || rc=$?
+  RUNNING=""
+  if ((stopped > 0)); then
+    echo "[mobile-sim] stopped after ${minutes} min" >> "${out}"
+    return 124
+  fi
+  return "${rc}"
+}
+
+# A run in the background doesn't get Ctrl-C (bash starts background jobs
+# with SIGINT ignored), so the traps below stop it by its PID: TERM, then
+# KILL if it's still there 30 s later, and wait for it, so nothing (the
+# throwaway SMB server around this script included) goes away under it.
+stop_running() {
+  local pid="${RUNNING}" i
+  [[ -n "${pid}" ]] || return 0
+  RUNNING=""
+  kill -TERM "${pid}" 2>/dev/null || true
+  for ((i = 0; i < 30; i++)); do
+    kill -0 "${pid}" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "${pid}" 2>/dev/null; then kill -KILL "${pid}" 2>/dev/null || true; fi
+  wait "${pid}" 2>/dev/null || true
+}
 
 udid_for() { # exact simulator name → UDID (empty if missing)
   xcrun simctl list devices -j | python3 -I -c '
@@ -85,8 +155,8 @@ shutdown_ours() {
   BOOTED=()
 }
 trap shutdown_ours EXIT
-trap 'shutdown_ours; exit 130' INT
-trap 'shutdown_ours; exit 143' TERM
+trap 'stop_running; shutdown_ours; exit 130' INT
+trap 'stop_running; shutdown_ours; exit 143' TERM
 
 # The simulator's own lock-screen and wallpaper store (PosterBoard's
 # PRBPosterExtensionDataStore) grows on every boot: tens of GB on a
@@ -141,9 +211,10 @@ cmd_kit() {
   BOOTED=("${u}")
   mkdir -p build/mobile
   log "PhotoXKit tests on ${PREFIX} ${UNIT_SIM} → build/mobile/kit-test.log"
-  (cd "${KIT_DIR}" && xcodebuild test -scheme PhotoXKit-Package \
+  run_with_deadline "${KIT_DEADLINE_MIN}" "${KIT_DIR}" build/mobile/kit-test.log \
+    xcodebuild test -scheme PhotoXKit-Package "${TEST_TIMEOUTS[@]}" \
       -derivedDataPath "../../${KIT_DERIVED}" \
-      -destination "platform=iOS Simulator,id=${u}") > build/mobile/kit-test.log 2>&1 || rc=$?
+      -destination "platform=iOS Simulator,id=${u}" || rc=$?
   grep -E "Test run with|✘|error:" build/mobile/kit-test.log || true
   shutdown_ours
   [[ "${rc}" -eq 0 ]] || return "${rc}"
@@ -159,9 +230,10 @@ cmd_unit() {
   BOOTED=("${u}")
   mkdir -p build/mobile
   log "app unit tests (${only}) on ${PREFIX} ${UNIT_SIM} → build/mobile/unit-test.log"
-  xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
-    -only-testing:"${only}" -destination "platform=iOS Simulator,id=${u}" \
-    > build/mobile/unit-test.log 2>&1 || rc=$?
+  run_with_deadline "${UNIT_DEADLINE_MIN}" . build/mobile/unit-test.log \
+    xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
+      "${TEST_TIMEOUTS[@]}" -only-testing:"${only}" -destination "platform=iOS Simulator,id=${u}" \
+    || rc=$?
   grep -E "Test run with|✘|Test Case .*(passed|failed|skipped)|error:" build/mobile/unit-test.log || true
   shutdown_ours
   [[ "${rc}" -eq 0 ]] || return "${rc}"
@@ -275,9 +347,10 @@ duo_layout_pass() { # udid, -only-testing value, pose (portrait|tabletop|closed)
   rm -rf "${out}.xcresult" "${out}-test.log" "build/mobile/ui-attachments/duo-${pose}" \
     || { log "couldn't clear the ${pose} pass's old results"; return 1; }
   log "UI tests (${only}) on ${PREFIX} ${DUO}, ${pose} → ${out}-test.log"
-  TEST_RUNNER_PHOTOX_DUO_POSE="${pose}" xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" \
-    -derivedDataPath "${DERIVED}" -only-testing:"${only}" -resultBundlePath "${out}.xcresult" \
-    -destination "platform=iOS Simulator,id=${u}" > "${out}-test.log" 2>&1 || prc=$?
+  run_with_deadline "${DUO_POSE_DEADLINE_MIN}" . "${out}-test.log" \
+    env TEST_RUNNER_PHOTOX_DUO_POSE="${pose}" xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" \
+      -derivedDataPath "${DERIVED}" "${TEST_TIMEOUTS[@]}" -only-testing:"${only}" \
+      -resultBundlePath "${out}.xcresult" -destination "platform=iOS Simulator,id=${u}" || prc=$?
   # One destination prints "Test Case", several print "Test case".
   grep -E "Test [Cc]ase .*(passed|failed)|error:" "${out}-test.log" || true
   # Screenshots only: a failed export leaves the results in the bundle.
@@ -315,9 +388,10 @@ cmd_ui() {
     build/mobile/ui-duo-*-test.log
   mkdir -p build/mobile/ui-attachments
   log "UI tests (${only}) on ${#udids[@]} simulators → build/mobile/ui-test.log"
-  xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
-    -only-testing:"${only}" -resultBundlePath build/mobile/ui.xcresult "${dests[@]}" \
-    > build/mobile/ui-test.log 2>&1 || rc=$?
+  run_with_deadline "${UI_DEADLINE_MIN}" . build/mobile/ui-test.log \
+    xcodebuild test -project "${PROJECT}" -scheme "${SCHEME}" -derivedDataPath "${DERIVED}" \
+      "${TEST_TIMEOUTS[@]}" -only-testing:"${only}" -resultBundlePath build/mobile/ui.xcresult \
+      "${dests[@]}" || rc=$?
   grep -E "Test case .*(passed|failed)|error:" build/mobile/ui-test.log || true
   xcrun xcresulttool export attachments --path build/mobile/ui.xcresult \
     --output-path build/mobile/ui-attachments >/dev/null 2>&1 || true
@@ -335,29 +409,38 @@ cmd_ui() {
     LayoutTests|LayoutTests/*) layout="${only}" ;;
   esac
   grep -q "Test case " build/mobile/ui-test.log || layout=""
+  # A main run that had to be stopped already fails; a stuck simulator would
+  # only hold each pose's pass to its deadline too.
+  if [[ "${rc}" -eq 124 && -n "${layout}" ]]; then
+    log "skipping the ${PREFIX} ${DUO}'s other poses: the main run was stopped"
+    layout=""
+  fi
   if [[ -n "${duo}" && -n "${layout}" ]]; then
     # A pose that can't be reached fails its pass; the next one still runs.
-    local prc=0
-    if duo_portrait "${duo}"; then
-      duo_layout_pass "${duo}" "${layout}" portrait "inner.*portrait" || prc=$?
-    else
-      prc=1
-    fi
-    [[ "${drc}" -eq 0 ]] && drc="${prc}"
-    prc=0
-    if duo_tabletop "${duo}"; then
-      duo_layout_pass "${duo}" "${layout}" tabletop "inner.*portrait" || prc=$?
-    else
-      prc=1
-    fi
-    [[ "${drc}" -eq 0 ]] && drc="${prc}"
-    prc=0
-    if duo_closed "${duo}"; then
-      duo_layout_pass "${duo}" "${layout}" closed "outer" || prc=$?
-    else
-      prc=1
-    fi
-    [[ "${drc}" -eq 0 ]] && drc="${prc}"
+    # A pass that had to be stopped skips the poses after it, as above.
+    local pose prc
+    for pose in portrait tabletop closed; do
+      prc=0
+      case "${pose}" in
+        portrait)
+          if duo_portrait "${duo}"; then
+            duo_layout_pass "${duo}" "${layout}" portrait "inner.*portrait" || prc=$?
+          else prc=1; fi ;;
+        tabletop)
+          if duo_tabletop "${duo}"; then
+            duo_layout_pass "${duo}" "${layout}" tabletop "inner.*portrait" || prc=$?
+          else prc=1; fi ;;
+        closed)
+          if duo_closed "${duo}"; then
+            duo_layout_pass "${duo}" "${layout}" closed "outer" || prc=$?
+          else prc=1; fi ;;
+      esac
+      [[ "${drc}" -eq 0 ]] && drc="${prc}"
+      if [[ "${prc}" -eq 124 ]]; then
+        log "skipping the ${PREFIX} ${DUO}'s other poses: the ${pose} pass was stopped"
+        break
+      fi
+    done
   fi
   shutdown_ours
   [[ "${rc}" -eq 0 ]] || return "${rc}"

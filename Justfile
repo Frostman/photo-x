@@ -644,7 +644,9 @@ mobile-sims:
 # PhotoXKit tests on the iPhone 17 Pro Max simulator, app unit tests on
 # the same, then UI tests on all four (see mobile-ui). Logs and
 # screenshots: build/mobile/. The app's tests run against a throwaway SMB
-# server on this Mac (scripts/smb-test-server.sh).
+# server on this Mac (scripts/smb-test-server.sh). A run past its deadline
+# (UI tests 150 min, each Duo pose and the others 30) is stopped and
+# fails, so a stuck simulator can't hold it for hours (scripts/mobile-sim.sh).
 # All mobile tests on the PhotoX simulators.
 mobile-test: mobile-gen
     ./scripts/mobile-sim.sh kit
