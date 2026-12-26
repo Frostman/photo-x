@@ -73,6 +73,9 @@ final class WindowModel {
         /// made on) couldn't be identified: never written; kept until a
         /// later open matches them or the user discards them.
         var unidentifiedChanges: [PendingScore] = []
+        /// When each photo's change still on its way to disk (pending) set
+        /// out: "Saving" shows only once one has taken over a second.
+        var savingSince: [String: ContinuousClock.Instant] = [:]
 
         init(folder: URL, folderName: String, location: FolderLocation, index: ShootIndex, volume: VolumeIdentity?) {
             self.folder = folder
@@ -233,7 +236,13 @@ final class WindowModel {
         case shoot(Shoot)
     }
 
-    private(set) var screen: Screen = .start(message: nil)
+    private(set) var screen: Screen = .start(message: nil) {
+        didSet {
+            // A shoot opened, closed or swapped: its own save status, not the last one's.
+            if case .shoot(let now) = screen, case .shoot(let before) = oldValue, now.folder == before.folder { return }
+            refreshSaving()
+        }
+    }
     /// The open shoot's folder, if any.
     var openFolder: URL? {
         if case .shoot(let shoot) = screen { return shoot.folder }
@@ -936,6 +945,8 @@ final class WindowModel {
         } catch where error.code == EEXIST {
             return refuse(Self.earlierChangeBlocks)
         } catch {
+            // Saving may have stopped for the session: say so lastingly.
+            await app.noteJournalRefusal()
             return refuse("Couldn’t save the change on this device: \(error)")
         }
         guard case .shoot(var current) = screen, current.folder == shoot.folder else { return true }
@@ -1082,6 +1093,73 @@ final class WindowModel {
         unsettled.values.contains { if case .slow(_, running: true) = $0 { true } else { false } }
     }
 
+    // MARK: Save status
+
+    /// "Saving" shows now (`SavingIndicator`: only after a second, then at
+    /// least a second).
+    private(set) var savingShown = false
+    /// Photos saving for over a second: their tiles show it.
+    private(set) var savingPhotos: Set<String> = []
+    @ObservationIgnored private var savingIndicator = SavingIndicator()
+    @ObservationIgnored private var savingCheck: Task<Void, Never>?
+    @ObservationIgnored private var savingCheckAt: ContinuousClock.Instant?
+
+    /// Brings "Saving" up to date with the open shoot, and looks again
+    /// when it next could change.
+    func refreshSaving() {
+        let since: [String: ContinuousClock.Instant]
+        if case .shoot(let shoot) = screen { since = shoot.savingSince } else { since = [:] }
+        let now = app.now()
+        let shown = savingIndicator.update(oldest: since.values.min(), now: now)
+        let photos = SavingIndicator.photos(since: since, now: now)
+        if savingShown != shown.shows { savingShown = shown.shows }
+        if savingPhotos != photos.ids { savingPhotos = photos.ids }
+        let next = [shown.next, photos.next].compactMap { $0 }.min()
+        guard next != savingCheckAt else { return }
+        savingCheck?.cancel()
+        savingCheckAt = next
+        guard let next else { return }
+        savingCheck = Task { [weak self] in
+            try? await Task.sleep(until: next, clock: .continuous)
+            guard !Task.isCancelled, let self else { return }
+            self.savingCheckAt = nil
+            self.refreshSaving()
+        }
+    }
+
+    /// One photo's save state, as its tile shows it: nil when there's
+    /// nothing to show (saved, or saving for under a second).
+    func saveState(_ id: String) -> SaveState? {
+        guard case .shoot(let shoot) = screen, let status = shoot.statuses[id] else { return nil }
+        let state = SaveState.of(status, stalled: writesStalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id]))
+        switch state {
+        case .saved: return nil
+        case .saving: return savingPhotos.contains(id) ? .saving : nil
+        case .waiting, .needsYou: return state
+        }
+    }
+
+    /// The open shoot's save status: its worst state and how many photos
+    /// are in it. Only this shoot's photos count.
+    var saveSummary: SaveSummary {
+        guard case .shoot(let shoot) = screen else { return .saved }
+        let stalled = writesStalled
+        let states = shoot.statuses.map { id, status in
+            SaveState.of(status, stalled: stalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id]))
+        }
+        return SaveSummary.of(states: states,
+                              earlier: shoot.strayChanges.count + shoot.unidentifiedChanges.count + shoot.waitingForUnreadable.count,
+                              stopped: scoringUnavailable != nil, savingShown: savingShown, saving: savingPhotos.count)
+    }
+
+    /// The save status glyphs show: not for the demo (it says "not saved")
+    /// nor a folder nothing is written in. The banner and the red ! still
+    /// show any failure there.
+    var showsSaveStatus: Bool {
+        guard case .shoot(let shoot) = screen else { return false }
+        return !isDemo && !readOnlyFolders.contains(shoot.folder.folderKey) && shoot.volume != nil
+    }
+
     /// Photos the unsaved banner counts: the open shoot's problems, its
     /// scores waiting behind a write that isn't answering, and those in
     /// other folders that need the user.
@@ -1222,8 +1300,9 @@ final class WindowModel {
         // app reconnected comes back under another one).
         guard case .shoot(var shoot) = screen, event.location.volume == shoot.volume,
               SidecarLocation.sameFolder(event.location.folder, shoot.folder) else { return }
-        Self.apply(event, to: &shoot)
+        Self.apply(event, to: &shoot, now: app.now())
         screen = .shoot(shoot)
+        refreshSaving()
         if let export {
             let state = Self.exportScores(export.photos, in: shoot)
             // Pending or slow: nothing on disk changed yet (and Export waits
@@ -1238,9 +1317,14 @@ final class WindowModel {
 
     /// The shown score is the photo's pending changes over what the queue
     /// knows to be on disk.
-    static func apply(_ event: SidecarWriteQueue.Event, to shoot: inout Shoot) {
+    static func apply(_ event: SidecarWriteQueue.Event, to shoot: inout Shoot, now: ContinuousClock.Instant) {
         let id = photoID(event.location)
         shoot.scores[id] = event.pending.applied(to: event.baseline).score
+        if case .pending = event.status {
+            if shoot.savingSince[id] == nil { shoot.savingSince[id] = now }
+        } else {
+            shoot.savingSince[id] = nil
+        }
         if case .written = event.status {
             shoot.statuses[id] = nil
             shoot.pending[id] = nil

@@ -2,6 +2,7 @@ import Foundation
 import PhotoXFiles
 import PhotoXIndexing
 import PhotoXSMB
+import PhotoXSidecar
 
 extension AppModel {
     /// What a connection to saved server `id` found, for its row (SR12:
@@ -75,6 +76,13 @@ extension AppModel {
     func indexInFlight(for folder: URL) -> Int {
         guard let place = SMBLocation(folder), let server = serverStore.server(place.server) else { return Indexer.defaultInFlight }
         return max(1, server.indexInFlight)
+    }
+
+    /// The sidecar's folder is on a saved server that's unreachable with
+    /// its next try scheduled: its ratings are tried again by themselves.
+    func serverRetrying(_ location: SidecarLocation?) -> Bool {
+        guard let location, let server = SMBLocation(location.folder)?.server else { return false }
+        return serverRetryScheduled.contains(server)
     }
 
     /// The saved server a folder is on, if it's on one.

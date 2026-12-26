@@ -18,8 +18,9 @@ final class AppModel {
     let writeFS: any SidecarFileSystem
     let exportFS: any ExportFileSystem
     let queue: SidecarWriteQueue
-    /// Set when the journal of unsaved scores can't be opened: then nothing
-    /// is scored (a change must be saved on the device before it's written).
+    /// Set when the journal of unsaved scores can't be opened, or stops
+    /// saving during the session: then nothing is scored (a change must be
+    /// saved on the device before it's written). Lasts until a restart.
     private(set) var scoringUnavailable: String?
     let settings: AppSettings
     /// The start screen's "New to PhotoX?" card is done with: dismissed,
@@ -50,8 +51,10 @@ final class AppModel {
     /// Unreachable servers' automatic retries of waiting ratings: how many
     /// in a row (each waits twice as long, up to 5 min), and whether one is
     /// scheduled. A connection, or the user's Retry, starts them afresh.
+    /// Scheduled ones are observed: their ratings show as waiting (amber),
+    /// not as needing the user.
     @ObservationIgnored var serverRetryRounds: [UUID: Int] = [:]
-    @ObservationIgnored var serverRetryScheduled: Set<UUID> = []
+    var serverRetryScheduled: Set<UUID> = []
     /// What Photos export adds to Photos, and what it noted it added.
     let photosLibrary: any PhotosLibrary
     let photosAlbums: any PhotosAlbums
@@ -382,7 +385,21 @@ final class AppModel {
         unsettled[event.location] = nil
         if case .written = event.status {} else { unsettled[event.location] = event.status }
         for entry in windows { entry.window?.handle(event) }
+        // The journal can stop saving inside the queue's own work, where
+        // nothing is thrown to a tap.
+        if scoringUnavailable == nil { Task { await noteJournalRefusal() } }
     }
+
+    /// Saving stopped on this device (the journal): every window says so
+    /// and rating is off, until PhotoX restarts.
+    func noteJournalRefusal() async {
+        guard scoringUnavailable == nil, let refusal = await queue.journalRefusal else { return }
+        scoringUnavailable = refusal.stopped ? "\(refusal). Rating is off."
+            : "Scores can’t be saved on this device right now (\(refusal)). Rating is off."
+    }
+
+    /// Now, for the save status's timing (tests set their own).
+    @ObservationIgnored var now: @Sendable () -> ContinuousClock.Instant = { .now }
 
     func retryUnsaved() {
         Task { await queue.retryWaiting() }
