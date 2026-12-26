@@ -115,8 +115,32 @@ struct QueueModelTests {
             allowed[stem] = ([f.rating], [f.label])
             shown[stem] = f
         }
+        // The user's choices not yet on disk, as the model knows them (never
+        // read from the queue): each must be either still queued with that
+        // value, or on disk (`reconcile`).
+        var mine: [String: SidecarIntent] = [:]
+        /// After `idle()`: checks `mine` against the queue and the disk, and
+        /// drops what's settled. A tap the queue dropped fails here.
+        func reconcile(_ stem: String, _ context: String) async {
+            guard let chosen = mine[stem], !chosen.isEmpty else { return }
+            let queued = await q.unconfirmed[Self.location(stem)] ?? SidecarIntent()
+            let disk = Self.onDisk(fs, stem) ?? .empty
+            var still = SidecarIntent()
+            if let r = chosen.rating {
+                if queued.rating == .some(r) { still.rating = r } else {
+                    #expect(disk.rating == r, "\(context): \(stem) rating \(String(describing: r)) neither queued (\(queued)) nor on disk (\(disk))")
+                }
+            }
+            if let l = chosen.label {
+                if queued.label == .some(l) { still.label = l } else {
+                    #expect(disk.label == l, "\(context): \(stem) label \(String(describing: l)) neither queued (\(queued)) nor on disk (\(disk))")
+                }
+            }
+            mine[stem] = still
+        }
         func settle(_ context: String) async throws {
             await q.idle()
+            for stem in Self.names { await reconcile(stem, context) }
             // One truth: the journal file holds exactly what the queue does
             // (less what a verified write settled that it couldn't take yet).
             let owed = await q.owedConfirms
@@ -141,6 +165,7 @@ struct QueueModelTests {
         func keep(_ stem: String) {
             let f = Self.onDisk(fs, stem) ?? .empty
             want[stem] = f
+            mine[stem] = nil
         }
         for step in 0..<steps {
             let context = "seed \(seed) step \(step)"
@@ -155,6 +180,7 @@ struct QueueModelTests {
                 let refusing = faults.refusing
                 do {
                     try await q.enqueue(intent, at: location, shownOnDisk: shown[stem]!, photo: Self.check(stem))
+                    mine[stem] = (mine[stem] ?? SidecarIntent()).merged(with: intent)
                     if let r = intent.rating { want[stem]!.rating = r; allowed[stem]!.ratings.insert(r) }
                     if let l = intent.label { want[stem]!.label = l; allowed[stem]!.labels.insert(l) }
                 } catch {
@@ -168,20 +194,33 @@ struct QueueModelTests {
                 faults.arm(JournalFaults.ways.randomElement(using: &g)!)
             case 46..<52:
                 // The next write step fails somewhere.
-                let op: FileSystemError.Operation = [.create, .write, .sync, .rename].randomElement(using: &g)!
+                let op: FileSystemError.Operation = [.create, .write, .sync, .rename, .remove].randomElement(using: &g)!
                 fs.failNext(op, code: [EIO, ETIMEDOUT, ENOSPC].randomElement(using: &g)!)
-            case 52..<64:
+            case 52..<60:
                 try await settle(context)
-            case 64..<68:
-                // Another app changes a settled photo's sidecar.
+            case 60..<64:
+                // An interrupted write's temp file (an earlier session's):
+                // the next write of the photo finds it, and the user
+                // chooses (Apply adds its values to the allowed ones).
                 await q.idle()
-                guard await q.unconfirmed[location] == nil, await q.statuses[location] == nil else { break }
+                let tempPath = Self.folder.appending(path: "." + stem + ".xmp.photox-next").path
+                guard fs.contents(tempPath) == nil else { break }
+                let r = ["1", "2", "3"].randomElement(using: &g)!
+                fs.add(tempPath, data: Data(SidecarCorpus.mac.replacingOccurrences(of: "<xmp:Rating>4</xmp:Rating>",
+                                                                                 with: "<xmp:Rating>\(r)</xmp:Rating>").utf8))
+            case 64..<68:
+                // Another app changes the photo's sidecar, settled or not
+                // (its unsaved change still wins where it sets a field,
+                // once the user chooses theirs).
+                await q.idle()
+                await reconcile(stem, context)
+                let unsaved = mine[stem] ?? SidecarIntent()
                 var text = SidecarCorpus.mac
                 let r = ["1", "2", "3"].randomElement(using: &g)!
                 text = text.replacingOccurrences(of: "<xmp:Rating>4</xmp:Rating>", with: "<xmp:Rating>\(r)</xmp:Rating>")
                 fs.add(Self.folder.appending(path: stem + ".xmp").path, data: Data(text.utf8))
                 let f = Self.onDisk(fs, stem)!
-                want[stem] = f
+                want[stem] = unsaved.applied(to: f)
                 allowed[stem]!.ratings.insert(f.rating)
                 allowed[stem]!.labels.insert(f.label)
             case 68..<76:
@@ -198,8 +237,27 @@ struct QueueModelTests {
                     default:
                         if await q.resolve(location, .discardChange) { keep(stem) }
                     }
-                case .leftover:
-                    _ = await q.resolve(location, .discardLeftover)
+                case .leftover(let temp, _):
+                    if Bool.random(using: &g) {
+                        _ = await q.resolve(location, .discardLeftover)
+                        break
+                    }
+                    // Apply: the interrupted write's values, where nothing
+                    // newer is unsaved, once its temp file is gone.
+                    await reconcile(stem, context)
+                    let unsaved = mine[stem] ?? SidecarIntent()
+                    guard await q.resolve(location, .applyLeftover) else { break }
+                    await q.idle()
+                    let tempPath = Self.folder.appending(path: "." + stem + ".xmp.photox-next").path
+                    if let intended = temp.intended, fs.contents(tempPath) == nil {
+                        // The Apply stands: its values are the user's choice.
+                        var applied = SidecarIntent()
+                        if unsaved.rating == nil { applied.rating = .some(intended.rating) }
+                        if unsaved.label == nil { applied.label = .some(intended.label) }
+                        if let r = applied.rating { want[stem]!.rating = r; allowed[stem]!.ratings.insert(r) }
+                        if let l = applied.label { want[stem]!.label = l; allowed[stem]!.labels.insert(l) }
+                        mine[stem] = unsaved.merged(with: applied)
+                    }
                 case .failed:
                     if Bool.random(using: &g) { await q.retryWaiting() } else if await q.resolve(location, .discardChange) { keep(stem) }
                 default:
