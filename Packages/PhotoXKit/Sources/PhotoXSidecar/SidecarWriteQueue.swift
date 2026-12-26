@@ -16,25 +16,24 @@ public protocol SidecarQueueHost: Sendable {
 /// journaled, written immediately, one at a time, retried, never
 /// fire-and-forget.
 ///
-/// Per photo the queue keeps:
-/// - **pending:** changes not yet confirmed on disk, merged field by field
-///   (the latest wins). A change leaves `pending` only once a write of it
-///   is verified, so it is never lost while a write is in flight, failed,
-///   or stopped by a conflict.
+/// A photo's **pending** changes (not yet confirmed on disk, merged field
+/// by field, the latest winning) have one copy: the journal. Every change
+/// is saved there before it's queued, or refused (a journal whose file
+/// couldn't be opened refuses them all), and a field leaves it only once a
+/// write of it is verified, so it is never lost while a write is in
+/// flight, failed, or stopped by a conflict. The queue writes only the
+/// records of photos it holds; a record it didn't take on (another photo's
+/// under the name, or one that can't be matched) is left for the user, and
+/// a change for that name is refused until the user discards it.
+///
+/// Per photo it holds, the queue keeps:
 /// - **baseline:** what it knows to be on disk (first from the app, then
 ///   from its own results), passed to `SidecarWriter` as `expected`.
 /// - **blocked:** a conflict (the sidecar changed elsewhere), a leftover
 ///   temp file, or a failure. Nothing is written for that photo until the
 ///   user decides (`resolve`), or, for a failure, `retryWaiting()` or the
-///   folder being opened again (`replayJournal`). New changes still merge
-///   into `pending` meanwhile.
-///
-/// Every change is saved in the journal before it's queued (and the change
-/// is refused if that fails: a journal whose file couldn't be opened
-/// refuses them all); confirmed fields leave it. A change is
-/// also refused while the journal holds an earlier session's record for
-/// the name that the queue didn't take on (another photo's, or one that
-/// can't be matched): that record stays until the user discards it.
+///   folder being opened again (`replayJournal`). New changes are still
+///   journaled meanwhile.
 ///
 /// While it has work for a folder the queue holds that folder's access, and
 /// while it has any work, background time.
@@ -128,7 +127,6 @@ public actor SidecarWriteQueue {
     private struct PhotoState {
         var baseline: SidecarFields
         var photo: PhotoCheck
-        var pending = SidecarIntent()
         var inFlight = false
         var blocked: Blocked?
         var attempts = 0
@@ -198,12 +196,17 @@ public actor SidecarWriteQueue {
     /// (one that can't pay them is refused), so a stale record can't outlive
     /// them: after a relaunch it would be written again over a sidecar
     /// changed back meanwhile. Replay reads records less what these settled.
-    /// Two changes go ahead unpaid, as neither can bring back a settled
-    /// field: a verified write's own confirm (it settles more, never less),
-    /// and replay's removal of a record the sidecar already holds (a
+    /// A verified write's own confirm joins them and is paid after them (so
+    /// does replay's removal of a record already on disk, if it fails).
+    /// One change goes ahead unpaid, as it can't bring back a settled
+    /// field: replay's removal of a record the sidecar already holds (a
     /// removal settles everything an owed confirm would; a confirm owed for
     /// a photo with no record is a no-op).
-    private var confirmsOwed: [SidecarLocation: SidecarFields] = [:]
+    /// Per photo, oldest first: confirmed in that order, as the journal
+    /// would have, so a later one never takes back what an earlier one
+    /// settled (a field the sidecar held at the first and not at the
+    /// second, another app having changed it since).
+    private var confirmsOwed: [SidecarLocation: [SidecarFields]] = [:]
 
     public nonisolated let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
@@ -248,7 +251,7 @@ public actor SidecarWriteQueue {
             case .write, .changedElsewhere:
                 // This photo's, not written yet: taken on with this change,
                 // against the baseline it was made on.
-                state = PhotoState(baseline: earlier.baseline, photo: earlier.photo, pending: earlier.intent)
+                state = PhotoState(baseline: earlier.baseline, photo: earlier.photo)
             case .done:
                 // Already on disk: the record goes; this change is a plain one.
                 try journal.remove(location)
@@ -259,7 +262,6 @@ public actor SidecarWriteQueue {
         }
         try journal.record(intent, at: location, photo: state.photo, baseline: state.baseline, now: now())
         if state.mainFile == .unchecked { state.mainFile = mainFile }
-        state.pending = state.pending.merged(with: intent)
         // A field the user sets again is theirs: a Discard of the leftover
         // never takes it out.
         if intent.rating != nil { state.fromLeftover.rating = nil }
@@ -292,7 +294,6 @@ public actor SidecarWriteQueue {
                 try payConfirmsOwed()
                 try journal.remove(location)
             } catch { return false }
-            state.pending = SidecarIntent()
             state.fromLeftover = SidecarIntent()
             if case .keepDisk(let onDisk) = resolution { state.baseline = onDisk }
             // No write follows: a later one is a new write, not this one's retry.
@@ -315,8 +316,8 @@ public actor SidecarWriteQueue {
             startIfIdle()
             return true
         case .forget:
-            // Nothing pending: nothing is in the journal for it, nothing lost.
-            guard Self.canForget(Self.status(of: state), pending: state.pending) else { return false }
+            // Nothing pending: nothing of it to write, nothing lost.
+            guard Self.canForget(status(location, state), pending: pending(location)) else { return false }
             photos[location] = nil
             order.removeAll { $0 == location }
             continuation.yield(Event(location: current(location), status: .written(state.baseline), pending: SidecarIntent(),
@@ -332,12 +333,11 @@ public actor SidecarWriteQueue {
             if resolution == .discardLeftover, !state.fromLeftover.isEmpty {
                 // An earlier Apply's fields that couldn't be undone: out
                 // first, in the journal too, or the Discard waits.
-                let undone = Self.without(state.fromLeftover, from: state.pending)
+                let undone = Self.without(state.fromLeftover, from: pending(location))
                 do {
                     try payConfirmsOwed()
                     try journal.set(undone, at: location, photo: state.photo, baseline: state.baseline, now: now())
                 } catch { return false }
-                state.pending = undone
                 state.fromLeftover = SidecarIntent()
             }
             state.blocked = nil
@@ -432,9 +432,9 @@ public actor SidecarWriteQueue {
                 // Already on disk: nothing is written for it. If the journal
                 // can't take that now, it's owed like a verified write's
                 // confirm (paid before the next change to the journal).
-                do { try journal.remove(record.location) } catch { confirmsOwed[record.location] = onDisk }
+                do { try journal.remove(record.location) } catch { confirmsOwed[record.location, default: []].append(onDisk) }
             case .write, .changedElsewhere:
-                var taken = PhotoState(baseline: record.baseline, photo: record.photo, pending: record.intent)
+                var taken = PhotoState(baseline: record.baseline, photo: record.photo)
                 taken.mainFile = mainFile(record.location.sidecarName)
                 photos[location] = taken
                 if !order.contains(location) { order.append(location) }
@@ -461,7 +461,7 @@ public actor SidecarWriteQueue {
         let key = SidecarLocation.folderKey(folder, volume)
         folderNow[key] = folder
         for (location, s) in photos where location.folderKey == key
-            && s.pending.isEmpty && s.blocked == nil && !s.inFlight && s.leftoverAction == nil {
+            && pending(location).isEmpty && s.blocked == nil && !s.inFlight && s.leftoverAction == nil {
             photos[location] = nil
             order.removeAll { $0 == location }
         }
@@ -486,8 +486,10 @@ public actor SidecarWriteQueue {
     public func snapshot(in folder: URL, on volume: VolumeIdentity) -> [Event] {
         let key = SidecarLocation.folderKey(folder, volume)
         return photos.compactMap { location, state in
-            guard location.folderKey == key, !state.pending.isEmpty || state.blocked != nil else { return nil }
-            return Event(location: current(location), status: Self.status(of: state), pending: state.pending, baseline: state.baseline)
+            guard location.folderKey == key else { return nil }
+            let pending = self.pending(location)
+            guard !pending.isEmpty || state.blocked != nil else { return nil }
+            return Event(location: current(location), status: status(location, state), pending: pending, baseline: state.baseline)
         }
     }
 
@@ -568,35 +570,32 @@ public actor SidecarWriteQueue {
     /// Changes not yet confirmed on disk, by photo: queued, in flight,
     /// failed, or waiting for a decision.
     public var unconfirmed: [SidecarLocation: SidecarIntent] {
-        #if DEBUG
-        for (location, state) in photos { checkOneTruth(location, state, at: "unconfirmed") }
-        #endif
-        return photos.compactMapValues { $0.pending.isEmpty ? nil : $0.pending }
+        var out: [SidecarLocation: SidecarIntent] = [:]
+        for location in photos.keys {
+            let pending = self.pending(location)
+            if !pending.isEmpty { out[location] = pending }
+        }
+        return out
     }
 
-    #if DEBUG
-    /// Tests only: each time the queue's own copy of a photo's pending
-    /// change (or its photo) differed from what the journal holds for it,
-    /// less the confirms it owes.
-    private(set) var divergences: [String] = []
-
-    private func checkOneTruth(_ location: SidecarLocation, _ state: PhotoState, at place: String) {
-        let record = journal.records[location].flatMap(lessOwed)
-        let journaled = record?.intent ?? SidecarIntent()
-        if state.pending != journaled {
-            divergences.append("\(place) \(location.sidecarName): queue \(state.pending), journal \(journaled)")
+    /// A photo's changes not yet confirmed on disk: the journal's record
+    /// for it, less what an owed confirm settled (`lessOwed`). The journal
+    /// is their one copy. Only for photos the queue holds (`photos`): a
+    /// record it didn't take on is left for the user, never written.
+    private func pending(_ location: SidecarLocation) -> SidecarIntent {
+        guard !journal.records.isEmpty, let record = journal.records[location], photos[location] != nil else {
+            return SidecarIntent()
         }
-        if let record, record.photo != state.photo {
-            divergences.append("\(place) \(location.sidecarName): queue's photo \(state.photo), journal's \(record.photo)")
-        }
+        return lessOwed(record)?.intent ?? SidecarIntent()
     }
-    #endif
 
     /// The current status of each photo that isn't settled.
     public var statuses: [SidecarLocation: Status] {
-        photos.compactMapValues { state in
-            state.pending.isEmpty && state.blocked == nil ? nil : Self.status(of: state)
+        var out: [SidecarLocation: Status] = [:]
+        for (location, state) in photos where !pending(location).isEmpty || state.blocked != nil {
+            out[location] = status(location, state)
         }
+        return out
     }
 
     /// Returns once nothing is being written or waiting for a retry delay.
@@ -624,13 +623,13 @@ public actor SidecarWriteQueue {
         let t = clock.now
         return order.first { location in
             guard let s = photos[location], !s.inFlight, s.blocked == nil else { return false }
-            guard !s.pending.isEmpty || s.leftoverAction != nil else { return false }
+            guard !pending(location).isEmpty || s.leftoverAction != nil else { return false }
             return s.retryAt.map { $0 <= t } ?? true
         }
     }
 
     private func nextRetry() -> ContinuousClock.Instant? {
-        photos.values.filter { $0.blocked == nil && !$0.pending.isEmpty }.compactMap(\.retryAt).min()
+        photos.filter { $0.value.blocked == nil && !pending($0.key).isEmpty }.compactMap(\.value.retryAt).min()
     }
 
     private func drain() async {
@@ -686,7 +685,7 @@ public actor SidecarWriteQueue {
                 // With nothing pending the photo shows what's there. A newer
                 // change takes only our own write (or no change) as its base:
                 // anything else is the writer's conflict to report.
-                if state.pending.isEmpty || onDisk == state.mayHaveLanded || onDisk == state.baseline {
+                if pending(location).isEmpty || onDisk == state.mayHaveLanded || onDisk == state.baseline {
                     state.baseline = onDisk
                     state.mayHaveLanded = nil
                 }
@@ -703,7 +702,7 @@ public actor SidecarWriteQueue {
                 emit(location)
                 return
             }
-            if state.pending.isEmpty {
+            if pending(location).isEmpty {
                 state.inFlight = false
                 state.slow = false
                 photos[location] = state
@@ -728,13 +727,13 @@ public actor SidecarWriteQueue {
             case .success(let temp):
                 if action == .applyLeftover, let intended = temp?.intended {
                     let leftover = SidecarIntent(rating: .some(intended.rating), label: .some(intended.label))
-                    if state.pending.rating == nil { leftoverOnly.rating = leftover.rating }
-                    if state.pending.label == nil { leftoverOnly.label = leftover.label }
-                    let merged = leftover.merged(with: state.pending)
+                    let pending = self.pending(location)
+                    if pending.rating == nil { leftoverOnly.rating = leftover.rating }
+                    if pending.label == nil { leftoverOnly.label = leftover.label }
                     do {
                         try payConfirmsOwed()
-                        try journal.record(merged, at: location, photo: state.photo, baseline: state.baseline, now: now())
-                        state.pending = merged
+                        try journal.record(leftover.merged(with: pending), at: location, photo: state.photo,
+                                           baseline: state.baseline, now: now())
                     } catch {
                         failure = .refused("the leftover's change couldn't be saved on this device")
                         // Nothing was added: if the temp file goes anyway,
@@ -769,17 +768,17 @@ public actor SidecarWriteQueue {
             if failure == nil, action == .applyLeftover { state.fromLeftover = SidecarIntent() }
             if let failure {
                 // Undo only what the Apply added (fields nothing newer has
-                // changed since), in queue and journal: the choice is made
+                // changed since), in the journal: the choice is made
                 // again later, and Discard must not write the leftover.
-                let undone = Self.without(leftoverOnly, from: state.pending)
-                if undone != state.pending {
+                let pending = self.pending(location)
+                let undone = Self.without(leftoverOnly, from: pending)
+                if undone != pending {
                     do {
                         try payConfirmsOwed()
                         try journal.set(undone, at: location, photo: state.photo, baseline: state.baseline, now: now())
-                        state.pending = undone
                     } catch {
-                        // The journal still holds the Apply: keep the queue in
-                        // step with it, and remember what a Discard takes out.
+                        // The journal still holds the Apply: remember what a
+                        // Discard takes out.
                         state.fromLeftover = state.fromLeftover.merged(with: leftoverOnly)
                     }
                 }
@@ -790,7 +789,7 @@ public actor SidecarWriteQueue {
                 emit(location)
                 return
             }
-            if state.pending.isEmpty {
+            if pending(location).isEmpty {
                 state.inFlight = false
                 state.slow = false
                 photos[location] = state
@@ -802,7 +801,7 @@ public actor SidecarWriteQueue {
             emit(location)
         }
 
-        let intent = state.pending
+        let intent = pending(location)
         let baseline = state.baseline
         var expected = baseline
         let landed = state.mayHaveLanded
@@ -843,17 +842,18 @@ public actor SidecarWriteQueue {
         case .success(.written(let fields, _)), .success(.unchanged(let fields)):
             state.slow = false
             state.baseline = fields
-            // As the journal's confirm below: a field changed during the
-            // write stays only if the disk doesn't hold its value already.
-            state.pending = state.pending.notYet(on: fields)
             state.attempts = 0
             state.retryAt = nil
             state.mayHaveLanded = nil
             // A verified write means no temp file was there: an earlier
             // Apply's fields are the photo's now, never taken out.
             state.fromLeftover = SidecarIntent()
-            confirmsOwed[location] = nil
-            do { try journal.confirm(location, onDisk: fields, now: now()) } catch { confirmsOwed[location] = fields }
+            // After any confirms still owed for it: confirmed on its own, a
+            // record they haven't settled yet would keep a field this
+            // write's sidecar doesn't hold (another app changed it since),
+            // and that field would be written again.
+            confirmsOwed[location, default: []].append(fields)
+            try? payConfirmsOwed()
         case .success(.changedElsewhere(let onDisk)):
             state.blocked = .changedElsewhere(onDisk: onDisk)
             state.attempts = 0
@@ -908,23 +908,27 @@ public actor SidecarWriteQueue {
     /// Retries the journal's confirms of verified writes; throws at the
     /// first that still fails (the storage is failing: the rest stay owed).
     private func payConfirmsOwed() throws(PendingScoresJournal.Failure) {
-        guard !confirmsOwed.isEmpty else { return }
-        for (location, onDisk) in confirmsOwed {
-            try journal.confirm(location, onDisk: onDisk, now: now())
+        for location in Array(confirmsOwed.keys) {
+            while let onDisk = confirmsOwed[location]?.first {
+                try journal.confirm(location, onDisk: onDisk, now: now())
+                confirmsOwed[location]?.removeFirst()
+            }
             confirmsOwed[location] = nil
         }
     }
 
     /// Tests only: the confirms the journal owes (`confirmsOwed`).
-    var owedConfirms: [SidecarLocation: SidecarFields] { confirmsOwed }
+    var owedConfirms: [SidecarLocation: [SidecarFields]] { confirmsOwed }
 
     /// `record` as the queue knows it: less what an owed confirm settled
     /// (nil: nothing left).
     private func lessOwed(_ record: PendingScore) -> PendingScore? {
         guard let owed = confirmsOwed[record.location] else { return record }
         var r = record
-        r.intent = r.intent.notYet(on: owed)
-        r.baseline = owed
+        for onDisk in owed {
+            r.intent = r.intent.notYet(on: onDisk)
+            r.baseline = onDisk
+        }
         return r.intent.isEmpty ? nil : r
     }
 
@@ -948,14 +952,15 @@ public actor SidecarWriteQueue {
 
     // MARK: Helpers
 
-    private static func status(of s: PhotoState) -> Status {
-        let intended = s.pending.applied(to: s.baseline)
+    private func status(_ location: SidecarLocation, _ s: PhotoState) -> Status {
+        let pending = self.pending(location)
+        let intended = pending.applied(to: s.baseline)
         if s.slow, s.blocked == nil { return .slow(intended: intended, running: s.inFlight && s.hanging) }
         switch s.blocked {
         case .failed(let e)?: return .failed(e, intended: intended)
         case .changedElsewhere(let onDisk)?: return .changedElsewhere(onDisk: onDisk, intended: intended)
         case .leftover(let temp)?: return .leftover(temp, intended: intended)
-        case nil: return s.pending.isEmpty ? .written(s.baseline) : .pending(intended: intended)
+        case nil: return pending.isEmpty ? .written(s.baseline) : .pending(intended: intended)
         }
     }
 
@@ -967,24 +972,21 @@ public actor SidecarWriteQueue {
 
     private func emit(_ location: SidecarLocation) {
         guard let state = photos[location] else { return }
-        #if DEBUG
-        checkOneTruth(location, state, at: "emit")
-        #endif
-        continuation.yield(Event(location: current(location), status: Self.status(of: state),
-                                 pending: state.pending, baseline: state.baseline))
+        continuation.yield(Event(location: current(location), status: status(location, state),
+                                 pending: pending(location), baseline: state.baseline))
     }
 
     /// Drops a settled photo from the work order (its baseline stays known
     /// until its folder is opened again: `forgetSettled`).
     private func forgetIfDone(_ location: SidecarLocation) {
-        guard let s = photos[location], s.pending.isEmpty, s.blocked == nil, !s.inFlight, s.leftoverAction == nil else { return }
+        guard let s = photos[location], pending(location).isEmpty, s.blocked == nil, !s.inFlight, s.leftoverAction == nil else { return }
         order.removeAll { $0 == location }
     }
 
     /// Holds access to exactly the folders with work that can run.
     private func updateAccess() {
-        let needed = Set(photos.filter { _, s in
-            s.inFlight || (s.blocked == nil && (!s.pending.isEmpty || s.leftoverAction != nil))
+        let needed = Set(photos.filter { location, s in
+            s.inFlight || (s.blocked == nil && (!pending(location).isEmpty || s.leftoverAction != nil))
         }.keys.map { current($0).folder })
         for folder in needed.subtracting(accessed) { host.beginAccess(to: folder) }
         for folder in accessed.subtracting(needed) { host.endAccess(to: folder) }

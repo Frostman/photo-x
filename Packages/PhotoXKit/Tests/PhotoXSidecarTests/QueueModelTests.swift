@@ -121,14 +121,11 @@ struct QueueModelTests {
             // (less what a verified write settled that it couldn't take yet).
             let owed = await q.owedConfirms
             let journal = try PendingScoresJournal(url: url).records.compactMapValues { r -> PendingScore? in
-                guard let onDisk = owed[r.location] else { return r }
                 var less = r
-                less.intent = r.intent.notYet(on: onDisk)
+                for onDisk in owed[r.location] ?? [] { less.intent = less.intent.notYet(on: onDisk) }
                 return less.intent.isEmpty ? nil : less
             }
             let held = await q.unconfirmed
-            let diverged = await q.divergences
-            #expect(diverged.isEmpty, "\(context): the queue's copy differed from the journal: \(diverged)")
             #expect(Set(journal.keys) == Set(held.keys), "\(context): journal \(journal.keys.map(\.sidecarName)) vs queue \(held.keys.map(\.sidecarName))")
             for (location, intent) in held {
                 #expect(journal[location]?.intent == intent, "\(context): \(location.sidecarName) journal \(String(describing: journal[location]?.intent)) vs queue \(intent)")
@@ -253,12 +250,15 @@ struct QueueModelTests {
         try await settle("seed \(seed) at the end")
         let left = await q.unconfirmed
         #expect(left.isEmpty, "seed \(seed): \(left)")
-        // The journal is empty but for confirms it still owes, each for a
-        // sidecar that holds exactly that (a relaunch finds them done).
+        // The journal is empty but for confirms it still owes: the last for
+        // each photo is what its sidecar holds, and paid in order they
+        // settle its record.
         let owed = await q.owedConfirms
         for (location, record) in try PendingScoresJournal(url: url).records {
             let onDisk = Self.onDisk(fs, String(location.sidecarName.dropLast(4)))
-            #expect(owed[location] != nil && owed[location] == onDisk && record.intent.applied(to: onDisk ?? .empty) == onDisk,
+            var less = record.intent
+            for f in owed[location] ?? [] { less = less.notYet(on: f) }
+            #expect(owed[location]?.last != nil && owed[location]?.last == onDisk && less.isEmpty,
                     "seed \(seed): the journal at the end holds \(location.sidecarName): \(record)")
         }
         for stem in Self.names {

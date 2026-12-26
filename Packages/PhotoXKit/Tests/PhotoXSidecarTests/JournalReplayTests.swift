@@ -31,6 +31,48 @@ struct JournalReplayTests {
         fs.setVolume(W.volume, for: W.folder.path)
     }
 
+    /// A record left for the user (another photo has its name now) is never
+    /// the queue's: taps on other photos, retries, the folder opened again
+    /// and a relaunch all leave it in the journal, and nothing is written
+    /// for it; a tap on its name is refused until the user discards it.
+    @Test func aRecordLeftForTheUserIsNeverWritten() async throws {
+        let url = try journalURL()
+        let fs = W.card()
+        fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
+        try await leaveUnwritten(url, fs)
+        let stray = W.location(), next = W.location("DSC00002.xmp")
+        let reshot = PhotoCheck(captureTime: OwedConfirmTests.second.captureTime, imageSize: 100)
+        let neighbour = PhotoCheck(captureTime: CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 3,
+                                                            subsecondDigits: "05"), imageSize: 7)
+        func writesToIt() -> Int { fs.counts.writeSteps.filter { $0.contains("DSC00001") }.count }
+        let before = writesToIt()
+        for _ in 0..<2 {   // launched, then relaunched
+            let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+            for label in [ColorLabel.red, .yellow] {   // the folder opened, then opened again
+                await q.forgetSettled(in: W.folder, on: W.volume)
+                let shown = try #require(try W.fields(fs, "DSC00002.xmp"))
+                let left = await q.replayJournal(in: W.folder, on: W.volume,
+                                                 current: ["DSC00001.xmp": (reshot, Self.green4), "DSC00002.xmp": (neighbour, shown)])
+                #expect(left == SidecarWriteQueue.ReplayLeftovers(differentPhoto: left.differentPhoto))
+                #expect(left.differentPhoto.map(\.location) == [stray])
+                try await q.enqueue(.label(label), at: next, shownOnDisk: shown, photo: neighbour)
+                await q.retryWaiting()
+                await q.idle()
+                #expect(await q.statuses.isEmpty, "the other photo written")
+                #expect(await q.unconfirmed[stray] == nil)
+                #expect(await q.statuses[stray] == nil)
+                #expect(await q.snapshot(in: W.folder, on: W.volume).allSatisfy { $0.location != stray })
+                await #expect(throws: PendingScoresJournal.Failure.self, "the user settles the earlier change first") {
+                    try await q.enqueue(.label(.red), at: stray, shownOnDisk: Self.green4, photo: reshot)
+                }
+            }
+        }
+        #expect(writesToIt() == before, "nothing written for it")
+        #expect(try W.fields(fs) == Self.green4)
+        #expect(try W.fields(fs, "DSC00002.xmp") == SidecarFields(rating: "4", label: "Yellow"))
+        #expect(try PendingScoresJournal(url: url).records[stray]?.intent == W.five, "still there for the user")
+    }
+
     @Test func anUnwrittenChangeIsWrittenAfterARelaunch() async throws {
         let url = try journalURL()
         let fs = W.card()

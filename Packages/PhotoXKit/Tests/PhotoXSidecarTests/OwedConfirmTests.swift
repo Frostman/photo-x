@@ -110,6 +110,41 @@ struct OwedConfirmTests {
         #expect(try W.fields(fs) == Self.green4, "the other app's sidecar stays")
     }
 
+    /// 5★, then Red while it's being written. The 5★ is verified but its
+    /// confirm is owed; before Red is written another app sets 3★ Red, so
+    /// Red is already there. Confirmed in order, nothing is left: the 5★
+    /// is never written again over the other app's 3★.
+    @Test func confirmsOwedForAPhotoAreSettledInOrder() async throws {
+        let fs = card()
+        let appends = Mutex(0)
+        let threeRed = Data(SidecarCorpus.mac.replacingOccurrences(of: "<xmp:Rating>4</xmp:Rating>", with: "<xmp:Rating>3</xmp:Rating>")
+            .replacingOccurrences(of: "<xmp:Label>Green</xmp:Label>", with: "<xmp:Label>Red</xmp:Label>").utf8)
+        let path = W.folder.appending(path: "DSC00001.xmp").path
+        // 1: 5★. 2: Red. 3: the 5★'s confirm, 4: the drain's retry of it
+        // (fail; the other app changes the sidecar meanwhile).
+        let journal = try PendingScoresJournal(url: url, faults: { step in
+            guard step == .appendWrite else { return nil }
+            return appends.withLock { n in
+                n += 1
+                if n == 4 { fs.add(path, data: threeRed) }
+                return n == 3 || n == 4 ? EIO : nil
+            }
+        })
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: journal, retryDelays: [])
+        let gate = fs.hold(.rename)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: J.photo)
+        await gate.reached()
+        try await q.enqueue(Self.red, at: W.location(), shownOnDisk: Self.green4, photo: J.photo)
+        gate.release()
+        await q.idle()
+        #expect(appends.withLock { $0 } >= 4, "the faults ran")
+        #expect(try W.fields(fs) == SidecarFields(rating: "3", label: "Red"), "the other app's 3★ stays")
+        #expect(await q.unconfirmed.isEmpty)
+        #expect(await q.statuses.isEmpty)
+        #expect(await q.owedConfirms.isEmpty)
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
     /// A leftover's Apply journals what the interrupted write meant; the
     /// worker pays an owed confirm first (the drain's own try failed), or,
     /// if it can't, the Apply is refused: the temp file stays, nothing of it
