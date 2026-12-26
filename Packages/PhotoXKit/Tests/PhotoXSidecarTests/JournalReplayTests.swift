@@ -530,16 +530,22 @@ struct JournalReplayTests {
         #expect(await q.statuses.isEmpty)
     }
 
-    /// Without a journal to keep it, a change is never let go on a reopen.
-    @Test func withoutAJournalNothingIsLetGo() async throws {
+    /// A change let go on a reopen (another photo under its name) stays in
+    /// the journal and comes back for the user, never written.
+    @Test func aChangeLetGoOnAReopenIsLeftForTheUser() async throws {
         let fs = W.card()
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: Self.photo)
         await q.idle()
         fs.setVolume(W.volume, for: W.folder.path)
-        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (PhotoCheck(captureTime: nil, imageSize: 999), Self.green4)])
-        #expect(await q.unconfirmed[W.location()] == W.five, "kept")
+        let writes = fs.counts.writeSteps.count
+        let left = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (PhotoCheck(captureTime: nil, imageSize: 999), Self.green4)])
+        await q.idle()
+        #expect(left.differentPhoto.map(\.location) == [W.location()])
+        #expect(left.differentPhoto.first?.intent == W.five)
+        #expect(await q.unconfirmed.isEmpty)
+        #expect(fs.counts.writeSteps.count == writes, "nothing written")
     }
 
     /// In one session: a change for another photo under a name whose
@@ -619,7 +625,7 @@ struct JournalReplayTests {
     @Test func discardingAChangeKeepsWhatTheQueueKnowsIsOnDisk() async throws {
         let fs = W.card()
         fs.failNext(.write, code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await q.idle()
         #expect(await q.resolve(W.location(), .discardChange))
@@ -636,7 +642,7 @@ struct JournalReplayTests {
     @Test func discardingAChangeThatMayHaveLandedShowsWhatIsOnDisk() async throws {
         let fs = W.card()
         fs.failNext(.sync, code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         let shown = Mutex<SidecarFields?>(nil)
         let watcher = Task {
             for await e in q.events where e.location == W.location() {
@@ -669,7 +675,7 @@ struct JournalReplayTests {
     func discardingWithTheCardOutWaitsToCheckTheSidecar(reopened: Bool) async throws {
         let fs = W.card()
         fs.failNext(.sync, code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         let shown = Mutex<SidecarFields?>(nil)
         let watcher = Task {
             for await e in q.events where e.location == W.location() {
@@ -709,7 +715,7 @@ struct JournalReplayTests {
     @Test func anUncheckedDiscardCanBeForgotten() async throws {
         let fs = W.card()
         fs.failNext(.sync, code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await q.idle()
         fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
@@ -739,7 +745,7 @@ struct JournalReplayTests {
     @Test func forgetKeepsAWaitingChange() async throws {
         let fs = W.card()
         fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await q.idle()
         let status = try #require(await q.statuses[W.location()])
@@ -757,7 +763,7 @@ struct JournalReplayTests {
     func aChangeDuringDiscardsReadIsWrittenOverWhatsThere(_ landing: Landing) async throws {
         let fs = W.card()
         if landing == .notLanded { fs.failNext(.rename, code: EIO) } else { fs.failNext(.sync, code: EIO) }
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await q.idle()
         guard case .failed? = await q.statuses[W.location()] else { Issue.record("expected a failure"); return }
@@ -793,7 +799,7 @@ struct AnnounceTests {
         let fs = W.card()
         fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
         fs.failNext(.write, name: ".DSC00002.xmp.photox-next", code: EROFS)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "4", label: "Green"))
         try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: SidecarFields(rating: "4", label: "Green"))
         await q.idle()

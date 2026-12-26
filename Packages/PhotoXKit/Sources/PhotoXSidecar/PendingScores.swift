@@ -165,7 +165,14 @@ public final class PendingScoresJournal {
         case removed(SidecarLocation)
     }
 
-    public let url: URL
+    /// The file (`.file`); none for the other kinds.
+    public let url: URL?
+    /// Where records are kept: a file (the app), memory only (tests), or
+    /// nowhere: a journal
+    /// whose file couldn't be opened refuses every change, so none is made
+    /// that couldn't be kept.
+    private enum Storage { case file(URL), memory, refusing(Failure) }
+    private let storage: Storage
     public private(set) var records: [SidecarLocation: PendingScore] = [:]
     /// Lines this build can't read, byte for byte, with their place in the
     /// file's order; carried over on compaction, in place.
@@ -199,9 +206,25 @@ public final class PendingScoresJournal {
         try self.init(url: url, compactAfter: compactAfter, faults: nil)
     }
 
+    /// A journal kept in memory only: changes are recorded as with a file,
+    /// and gone when it is. Tests only, never the app (its changes would
+    /// be lost at a relaunch).
+    package static func inMemory() -> PendingScoresJournal { PendingScoresJournal(storage: .memory) }
+
+    /// A journal that refuses every change with `failure` (its file
+    /// couldn't be opened): nothing is made that couldn't be kept.
+    public static func refusing(_ failure: Failure) -> PendingScoresJournal { PendingScoresJournal(storage: .refusing(failure)) }
+
+    private init(storage: Storage) {
+        url = nil
+        self.storage = storage
+        compactAfter = .max
+    }
+
     /// `faults`: tests only (`faults`), in place from the load on.
     init(url: URL, compactAfter: Int = 500, faults: ((Step) -> Int32?)?) throws(Failure) {
         self.url = url
+        storage = .file(url)
         self.compactAfter = compactAfter
         self.faults = faults
         let data: Data
@@ -398,6 +421,12 @@ public final class PendingScoresJournal {
     private func fault(_ step: Step) -> Int32? { faults?(step) }
 
     private func append(_ line: Line) throws(Failure) {
+        let url: URL
+        switch storage {
+        case .file(let u): url = u
+        case .memory: return
+        case .refusing(let failure): throw failure
+        }
         if broken { throw Failure(code: EIO, stopped: true) }
         // Compaction rewrites only what's already saved; the new line is
         // then appended like any other.
@@ -463,6 +492,7 @@ public final class PendingScoresJournal {
     /// Rewrites the file with one line per record (plus kept lines this
     /// build can't read), through a temp file, flush and rename.
     private func compact() throws(Failure) {
+        guard case .file(let url) = storage else { return }
         // In the file's order: records and unreadable lines keep their places.
         var items: [(position: Int, data: Data)] = foreignLines.map { ($0.position, $0.data + Data("\n".utf8)) }
         for r in records.values {
@@ -557,6 +587,7 @@ public final class PendingScoresJournal {
 
     /// Cuts the file to `size` (a torn last line off) and flushes it.
     private func cutTornTail(to size: off_t) throws(Failure) {
+        guard case .file(let url) = storage else { return }
         let fd = open(url.path, O_RDWR | O_CLOEXEC)
         guard fd >= 0 else { throw Failure(code: errno) }
         defer { close(fd) }

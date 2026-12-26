@@ -54,7 +54,7 @@ struct OwedConfirmTests {
     func writeWithConfirmOwed(_ q: SidecarWriteQueue) async throws {
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4, photo: J.photo)
         await q.idle()
-        #expect(await q.unconfirmed.isEmpty, "settled in the queue")
+        #expect(await q.unconfirmed[W.location()] == nil, "settled in the queue")
         #expect(try PendingScoresJournal(url: url).records[W.location()] != nil, "the journal still holds it")
     }
 
@@ -108,5 +108,44 @@ struct OwedConfirmTests {
         #expect(await q.unconfirmed.isEmpty)
         #expect(fs.counts.writeSteps.filter { $0.hasPrefix("create") }.count == creates, "nothing written")
         #expect(try W.fields(fs) == Self.green4, "the other app's sidecar stays")
+    }
+
+    /// A leftover's Apply journals what the interrupted write meant; the
+    /// worker pays an owed confirm first (the drain's own try failed), or,
+    /// if it can't, the Apply is refused: the temp file stays, nothing of it
+    /// is queued or journaled, and the queue and journal still agree.
+    @Test(arguments: [false, true]) func anApplyPaysAnOwedConfirmFirstOrIsRefused(payFails: Bool) async throws {
+        // 1: Red on DSC00002 (finds the leftover). 2: 5★ on DSC00001; 3, 4:
+        // its confirm and the drain's retry fail. 5: the drain's try after
+        // Apply fails. 6: the Apply's own payment (fails too, or not).
+        appends.fail(payFails ? [3, 4, 5, 6] : [3, 4, 5])
+        let fs = card()
+        let temp = W.folder.appending(path: ".DSC00002.xmp.photox-next").path
+        fs.add(temp, data: Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">3<").utf8))
+        let second = W.location("DSC00002.xmp")
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try journal(), retryDelays: [])
+        try await q.enqueue(Self.red, at: second, shownOnDisk: Self.green4, photo: Self.second)
+        await q.idle()
+        guard case .leftover? = await q.statuses[second] else { Issue.record("expected a leftover"); return }
+        try await writeWithConfirmOwed(q)
+        #expect(await q.owedConfirms[W.location()] != nil)
+        #expect(await q.resolve(second, .applyLeftover))
+        await q.idle()
+        let saved = try PendingScoresJournal(url: url).records
+        if payFails {
+            guard case .failed? = await q.statuses[second] else { Issue.record("expected the Apply refused"); return }
+            #expect(fs.contents(temp) != nil, "the temp file stays")
+            #expect(await q.unconfirmed[second] == Self.red, "nothing of the leftover queued")
+            #expect(saved[second]?.intent == Self.red, "nor journaled")
+            // The drain paid it as soon as the journal took a line again.
+            #expect(await q.owedConfirms.isEmpty && saved[W.location()] == nil)
+            #expect(try W.fields(fs, "DSC00002.xmp") == Self.green4)
+        } else {
+            #expect(await q.owedConfirms.isEmpty)
+            #expect(saved.isEmpty, "paid, then the Apply's change written and confirmed")
+            #expect(fs.contents(temp) == nil)
+            #expect(try W.fields(fs, "DSC00002.xmp") == SidecarFields(rating: "3", label: "Red"))
+        }
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
     }
 }

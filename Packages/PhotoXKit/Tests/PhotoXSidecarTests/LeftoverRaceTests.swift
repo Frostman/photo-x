@@ -46,7 +46,7 @@ struct LeftoverRaceTests {
     /// P2: the card goes away during the Apply removal, so the "still there?" check throws.
     @Test func discardAfterAnApplyThatFailedWithTheCardGoneDoesntWriteTheLeftover() async throws {
         let fs = leftoverCard()
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
         try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4)
         await q.idle()
         let folder = W.folder.path

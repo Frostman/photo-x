@@ -54,18 +54,31 @@ struct QueueModelTests {
         Dictionary(uniqueKeysWithValues: names.map { ($0 + ".xmp", (check($0), onDisk(fs, $0))) })
     }
 
-    /// Journal appends: the next one fails when armed; how many failed.
+    /// The journal's storage: the steps armed fail once each, the next time
+    /// they run; how many failed.
     final class JournalFaults: Sendable {
-        let state = Mutex((armed: false, fired: 0))
-        func arm() { state.withLock { $0.armed = true } }
-        var fired: Int { state.withLock { $0.fired } }
+        let state = Mutex((armed: Set<PendingScoresJournal.Step>(), refusing: 0))
+        /// Replaces whatever is still armed, so failures never pile up into
+        /// a journal that stops saving (`broken`: its own tests).
+        func arm(_ steps: Set<PendingScoresJournal.Step>) { state.withLock { $0.armed = steps } }
+        /// Failures that may refuse a change: not a compaction's write or
+        /// rename (a failed compaction leaves the file as it was, and the
+        /// change is appended anyway).
+        var refusing: Int { state.withLock { $0.refusing } }
+        /// Ways a step of saving can fail, alone or together, short of
+        /// stopping the journal: an append's write or flush, its cut-back
+        /// (then the file is rewritten), a compaction's write, rename or
+        /// folder flush, a new file's folder flush.
+        static let ways: [Set<PendingScoresJournal.Step>] = [
+            [.appendWrite], [.appendFlush], [.appendWrite, .truncate], [.appendFlush, .truncate],
+            [.appendFlush, .truncate, .folderSync], [.compactWrite], [.compactRename], [.folderSync],
+        ]
         func journal(_ url: URL) throws -> PendingScoresJournal {
-            try PendingScoresJournal(url: url, faults: { [self] step in
-                guard step == .appendWrite else { return nil }
-                return state.withLock { s in
-                    guard s.armed else { return nil }
-                    s.armed = false
-                    s.fired += 1
+            // Compacted often, so its steps fail too.
+            try PendingScoresJournal(url: url, compactAfter: 6, faults: { [self] step in
+                state.withLock { s in
+                    guard s.armed.remove(step) != nil else { return nil }
+                    if step != .compactWrite && step != .compactRename { s.refusing += 1 }
                     return EIO
                 }
             })
@@ -114,6 +127,8 @@ struct QueueModelTests {
                 return less.intent.isEmpty ? nil : less
             }
             let held = await q.unconfirmed
+            let diverged = await q.divergences
+            #expect(diverged.isEmpty, "\(context): the queue's copy differed from the journal: \(diverged)")
             #expect(Set(journal.keys) == Set(held.keys), "\(context): journal \(journal.keys.map(\.sidecarName)) vs queue \(held.keys.map(\.sidecarName))")
             for (location, intent) in held {
                 #expect(journal[location]?.intent == intent, "\(context): \(location.sidecarName) journal \(String(describing: journal[location]?.intent)) vs queue \(intent)")
@@ -140,7 +155,7 @@ struct QueueModelTests {
                 var intent = SidecarIntent()
                 if Bool.random(using: &g) { intent.rating = .some(Self.ratings.randomElement(using: &g)!) }
                 if Bool.random(using: &g) || intent.isEmpty { intent.label = .some(Self.labels.randomElement(using: &g)!) }
-                let fired = faults.fired
+                let refusing = faults.refusing
                 do {
                     try await q.enqueue(intent, at: location, shownOnDisk: shown[stem]!, photo: Self.check(stem))
                     if let r = intent.rating { want[stem]!.rating = r; allowed[stem]!.ratings.insert(r) }
@@ -148,11 +163,12 @@ struct QueueModelTests {
                 } catch {
                     // Refused only when the journal couldn't take it (the
                     // tap isn't applied; the app says so).
-                    #expect(faults.fired > fired, "\(context): a tap was refused: \(error)")
+                    #expect(faults.refusing > refusing, "\(context): a tap was refused: \(error)")
                 }
             case 40..<46:
-                // The journal's next append fails (a tap, a confirm, a discard).
-                faults.arm()
+                // Saving to the journal fails next (a tap, a confirm, a
+                // discard, a compaction).
+                faults.arm(JournalFaults.ways.randomElement(using: &g)!)
             case 46..<52:
                 // The next write step fails somewhere.
                 let op: FileSystemError.Operation = [.create, .write, .sync, .rename].randomElement(using: &g)!

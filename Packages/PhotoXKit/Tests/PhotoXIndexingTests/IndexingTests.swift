@@ -312,10 +312,11 @@ struct StuckReadsTests {
         }
 
         let indexing = Task { try await Indexer.index(folder, using: reads, inFlight: 32) }
-        let queue = SidecarWriteQueue(fs: writes, host: NoHost())
+        let queue = SidecarWriteQueue(fs: writes, host: NoHost(), journal: .inMemory())
         let location = SidecarLocation(folder: card, volume: MemoryFileSystem.defaultVolume, sidecarName: "DSC00001.xmp")
         while reads.started < 32, watcher.withLock({ $0 == nil }) { try await Task.sleep(for: .milliseconds(5)) }
-        try await queue.enqueue(.rating(of: Score(rating: Rating(5)!)), at: location, shownOnDisk: .empty)
+        try await queue.enqueue(.rating(of: Score(rating: Rating(5)!)), at: location, shownOnDisk: .empty,
+                                photo: PhotoCheck(captureTime: nil, imageSize: 1))
         await queue.idle()
         _ = try await indexing.value
         while watcher.withLock({ $0 == nil }) { try await Task.sleep(for: .milliseconds(10)) }

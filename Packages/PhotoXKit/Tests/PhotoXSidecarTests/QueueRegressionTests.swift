@@ -68,7 +68,7 @@ struct QueueRegressionTests {
         let fs = W.card()
         fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
         fs.failNext(.write, name: ".DSC00001.xmp.photox-next", code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.seconds(6)])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [.seconds(6)])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         while !fs.counts.writeSteps.contains("write .DSC00001.xmp.photox-next") { try await Task.sleep(for: .milliseconds(5)) }
         try await Task.sleep(for: .milliseconds(100))   // the worker is now in its retry sleep
@@ -84,15 +84,17 @@ struct QueueRegressionTests {
         await q.idle()
     }
 
-    /// With a journal, a change without the photo check can't be journaled: refused.
+    /// A journal whose file couldn't be opened refuses every change: none
+    /// is queued or written without being kept first.
     @Test func aChangeThatCantBeJournaledIsRefusedNotQueued() async throws {
-        let url = try scratch()
         let fs = W.card()
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .refusing(.init(code: EIO)), retryDelays: [])
         await #expect(throws: PendingScoresJournal.Failure.self) {
             try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         }
+        await q.idle()
         #expect(await q.unconfirmed.isEmpty)
+        #expect(fs.counts.writeSteps.isEmpty)
     }
 
     /// after an append that failed part-way (disk full), the next record is glued to the torn line.
@@ -129,7 +131,7 @@ struct QueueRegressionTests {
     @Test func theRetryBudgetIsResetAfterAConflict() async throws {
         let fs = W.card()
         fs.failNext(.read, name: "DSC00001.xmp", code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.zero])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [.zero])
         // Shown 2 stars, disk holds 4 Green: first attempt fails to read, the retry finds the conflict.
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "2"))
         await q.idle()
@@ -150,7 +152,7 @@ struct QueueRegressionTests {
         let fs = W.card()
         let gate = fs.hold(.rename)
         fs.failNext(.sync, code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.zero, .zero])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [.zero, .zero])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await gate.reached()
         try await q.enqueue(.rating(of: Score(rating: Rating(3)!)), at: W.location(), shownOnDisk: Self.green4)

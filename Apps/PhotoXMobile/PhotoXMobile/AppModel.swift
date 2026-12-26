@@ -107,10 +107,13 @@ final class AppModel {
         // Labs → Direct SMB is gone (Servers replaced it): forget its
         // form, read setting and saved results.
         if !Self.inUnitTests { Self.forgetDirectSMBPrototype(defaults: defaults) }
-        var journal: PendingScoresJournal?
+        let journal: PendingScoresJournal
         do {
             journal = try PendingScoresJournal(url: journalURL)
         } catch {
+            // Every change is refused (as rating is off): none is made that
+            // couldn't be kept.
+            journal = .refusing(error)
             scoringUnavailable = "Scores can’t be saved on this device right now (\(error)). Rating is off."
         }
         queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(), journal: journal, slowAfter: slowWritesAfter)

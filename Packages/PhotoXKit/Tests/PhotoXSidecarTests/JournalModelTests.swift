@@ -195,6 +195,9 @@ struct JournalModelTests {
             if let stuck {
                 // Nothing more is saved (a change with nothing to save is fine).
                 #expect(refused || expected == model, "\(context): saved after the journal broke")
+                // What the queue reads (its one copy of pending changes) never
+                // takes a refused change.
+                #expect(Self.project(j.records) == model, "\(context): memory after the journal broke")
                 let state = try load(after)
                 #expect(state == model || state == stuck, "\(context): the file after the journal broke")
             } else if refused {

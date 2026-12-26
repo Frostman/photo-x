@@ -22,7 +22,7 @@ struct SidecarWriteQueueTests {
     static let five = SidecarFields(rating: "5", label: "Green")
 
     private func queue(_ fs: MemoryFileSystem, _ host: RecordingHost = RecordingHost(), retries: Int = 2,
-                       journal: sending PendingScoresJournal? = nil) -> SidecarWriteQueue {
+                       journal: sending PendingScoresJournal = .inMemory()) -> SidecarWriteQueue {
         SidecarWriteQueue(fs: fs, host: host, journal: journal, retryDelays: Array(repeating: .zero, count: retries))
     }
 
@@ -75,7 +75,7 @@ struct SidecarWriteQueueTests {
         let fs = W.card()
         fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
         let gate = fs.hold(.rename)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [], slowAfter: .milliseconds(50))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [], slowAfter: .milliseconds(50))
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: Self.green4)
         await gate.reached()
@@ -126,7 +126,7 @@ struct SidecarWriteQueueTests {
     @Test func aSlowWriteIsHeardOnTheEventStream() async throws {
         let fs = W.card()
         let gate = fs.hold(.rename)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [], slowAfter: .milliseconds(50))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [], slowAfter: .milliseconds(50))
         let log = StatusLog(q, W.location())
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await gate.reached()
@@ -139,7 +139,7 @@ struct SidecarWriteQueueTests {
 
     @Test func aQuickWriteIsNeverSlow() async throws {
         let fs = W.card()
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [], slowAfter: .milliseconds(50))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [], slowAfter: .milliseconds(50))
         let log = StatusLog(q, W.location())
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await q.idle()
@@ -155,7 +155,7 @@ struct SidecarWriteQueueTests {
         let fs = W.card()
         let gate = fs.hold(.rename)
         fs.failNext(.rename, code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.seconds(1)], slowAfter: .milliseconds(50))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [.seconds(1)], slowAfter: .milliseconds(50))
         let log = StatusLog(q, W.location())
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await gate.reached()
@@ -176,7 +176,7 @@ struct SidecarWriteQueueTests {
         let fs = W.card()
         let first = fs.hold(.rename)
         fs.failNext(.rename, code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.milliseconds(100)], slowAfter: .milliseconds(50))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [.milliseconds(100)], slowAfter: .milliseconds(50))
         let log = StatusLog(q, W.location())
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await first.reached()
@@ -210,7 +210,7 @@ struct SidecarWriteQueueTests {
         let fs = W.card()
         let gate = fs.hold(.rename)
         fs.failNext(.rename, code: EROFS)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [], slowAfter: .milliseconds(50))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [], slowAfter: .milliseconds(50))
         let log = StatusLog(q, W.location())
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await gate.reached()
@@ -233,7 +233,7 @@ struct SidecarWriteQueueTests {
         let fs = W.card()
         let gate = fs.hold(.rename)
         fs.failNext(.rename, code: EROFS)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [], slowAfter: .milliseconds(50))
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [], slowAfter: .milliseconds(50))
         let log = StatusLog(q, W.location())
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         await gate.reached()
@@ -261,7 +261,7 @@ struct SidecarWriteQueueTests {
     @Test func aCreateWhoseReplyWasLostIsRetriedPastItsEmptyTemp() async throws {
         let fs = W.card()
         fs.failAfter(.create, code: ETIMEDOUT)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.zero])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [.zero])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: SidecarFields(rating: "4", label: "Green"))
         await q.idle()
         let statuses = await q.statuses
@@ -287,7 +287,7 @@ struct SidecarWriteQueueTests {
         fs.failNext(.write, name: ".DSC00001.xmp.photox-next", code: EIO)
         // A delay well past the wait below, so a busy test machine can't
         // let the first photo's retry land before the check.
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.seconds(3)])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [.seconds(3)])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: Self.green4)
         // The second photo lands while the first waits out its delay.
