@@ -128,6 +128,7 @@ struct SaveStatusTests {
         window.refreshSaving()
         #expect(window.saveSummary == SaveSummary(state: .saving, count: 1))
         #expect(window.saveState("dsc00001") == .saving)
+        #expect(window.unsavedBanner == nil, "saving, even slowly, never shows the banner")
         writes.release()
         await app.queue.idle()
         await waitUntil { window.status("dsc00001") == nil }

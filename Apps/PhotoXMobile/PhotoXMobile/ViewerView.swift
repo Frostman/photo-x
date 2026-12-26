@@ -1813,21 +1813,20 @@ struct ScorePill: View {
     }
 }
 
-/// Persistent while any score isn't on disk; never a transient toast.
+/// Persistent while something has gone wrong with saving (`unsavedBanner`):
+/// amber while PhotoX tries again by itself, red when it needs the user;
+/// never a transient toast, and never for scores that are just saving.
 /// Tapping it lists the photos and what each needs.
 struct UnsavedBanner: View {
     @Environment(WindowModel.self) private var app
     @State private var showing = false
 
     var body: some View {
-        // This shoot's problems, plus those left in folders closed earlier
-        // (another card may be about to be pulled).
-        if case .shoot = app.screen, app.unsavedCount > 0 {
-            let n = app.unsavedCount
+        if case .shoot = app.screen, let banner = app.unsavedBanner {
             Button { showing = true } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                    Text(n == 1 ? "1 photo’s score isn’t saved" : "\(n) photos’ scores aren’t saved")
+                    SaveGlyph(state: banner.state)
+                    Text(banner.text)
                     Image(systemName: "chevron.right").font(.caption2)
                 }
                 .font(.footnote)
@@ -1836,6 +1835,7 @@ struct UnsavedBanner: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive())
             .accessibilityIdentifier("banner.unsaved")
+            .accessibilityValue(banner.state == .needsYou ? "needs you" : "waiting")
             .sheet(isPresented: $showing) { UnsavedList().appTextSize() }
         }
     }
@@ -1954,37 +1954,48 @@ struct UnsavedList: View {
         .accessibilityIdentifier("unsaved.earlier.\(name)")
     }
 
+    /// A row's first line, led by its state's glyph (as on the banner).
+    private func glyphLabel(_ text: String, _ state: SaveState) -> some View {
+        Label { Text(text) } icon: { SaveGlyph(state: state) }
+    }
+
     @ViewBuilder private func row(id: String, status: SidecarWriteQueue.Status, shoot: WindowModel.Shoot) -> some View {
         let name = shoot.photo(id)?.photo.stem ?? id
+        let state = app.listState(id)
         VStack(alignment: .leading, spacing: 6) {
             switch status {
             case .pending:
                 if app.writesStalled {
-                    Label("\(name): waiting, a card, drive or share isn’t answering", systemImage: "hourglass")
+                    glyphLabel("\(name): waiting, a card, drive or share isn’t answering", state)
                 } else {
-                    Label("\(name): saving…", systemImage: "arrow.triangle.2.circlepath")
+                    glyphLabel("\(name): saving…", state)
                 }
             case .slow(_, running: false):
-                Label("\(name): not saved yet, the card, drive or share stopped answering; trying again", systemImage: "hourglass")
+                glyphLabel("\(name): not saved yet, the card, drive or share stopped answering; trying again", state)
                 Text("Keep it connected.").font(.caption).foregroundStyle(.secondary)
             case .slow:
                 // Nothing pending: it's reading the sidecar (after a Discard or a leftover choice).
-                Label(shoot.pending[id]?.isEmpty ?? true ? "\(name): checking its sidecar, the card, drive or share isn’t answering"
-                                                         : "\(name): still saving, the card, drive or share isn’t answering",
-                      systemImage: "hourglass")
+                glyphLabel(shoot.pending[id]?.isEmpty ?? true ? "\(name): checking its sidecar, the card, drive or share isn’t answering"
+                                                              : "\(name): still saving, the card, drive or share isn’t answering",
+                           state)
                 Text("Keep it connected. Other scores wait until it answers.").font(.caption).foregroundStyle(.secondary)
             case .written:
                 EmptyView()
             case .failed(let error, _) where SidecarWriteQueue.canForget(status, pending: shoot.pending[id] ?? SidecarIntent()):
                 // Nothing to save, but a step on its sidecar failed: most often
                 // the check after a Discard (a save that may have landed).
-                Label("\(name): nothing to save, but its sidecar couldn’t be checked", systemImage: "exclamationmark.triangle")
+                glyphLabel("\(name): nothing to save, but its sidecar couldn’t be checked", state)
                 Text(error.description).font(.caption).foregroundStyle(.secondary)
                 Text("If you discarded a change, the sidecar may still hold it. Retry all checks again. If the card, drive or share won’t be back, forget it: the photo keeps the score shown.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Forget") { app.resolve(id, .forget) }
+            case .failed(_, let intended) where state == .waiting:
+                // A saved server that's unreachable, its next try scheduled.
+                glyphLabel("\(name): \(Tile.accessibilityText(score: intended.score)) waiting for \(app.serverName(of: id) ?? "the server")", state)
+                Text("It isn’t answering. PhotoX tries again by itself.").font(.caption).foregroundStyle(.secondary)
+                Button("Discard my change", role: .destructive) { app.resolve(id, .discardChange) }
             case .failed(let error, let intended):
-                Label("\(name): \(Tile.accessibilityText(score: intended.score)) not saved", systemImage: "exclamationmark.triangle")
+                glyphLabel("\(name): \(Tile.accessibilityText(score: intended.score)) not saved", state)
                 Text(error.description).font(.caption).foregroundStyle(.secondary)
                 if error == .notTheSamePhoto {
                     // Retry all leaves it: only a reopen checks the photo again.
@@ -1993,7 +2004,7 @@ struct UnsavedList: View {
                 }
                 Button("Discard my change", role: .destructive) { app.resolve(id, .discardChange) }
             case .changedElsewhere(let onDisk, _):
-                Label("\(name) changed on another device or app", systemImage: "arrow.triangle.branch")
+                glyphLabel("\(name) changed on another device or app", state)
                 HStack {
                     Button("Keep \(Tile.accessibilityText(score: onDisk.score))") { app.resolve(id, .keepDisk(onDisk: onDisk)) }
                     Button("Use mine: \(Tile.accessibilityText(score: (shoot.pending[id] ?? SidecarIntent()).applied(to: onDisk).score))") {
@@ -2005,7 +2016,7 @@ struct UnsavedList: View {
                 // No sidecar beside it: the interrupted save may be the
                 // sidecar's only copy (keywords and all). Restored, never
                 // applied; Discard says what it removes.
-                Label("\(name): its sidecar is missing", systemImage: "exclamationmark.triangle")
+                glyphLabel("\(name): its sidecar is missing", state)
                 Text("PhotoX’s unfinished save of it is the only copy: \(Tile.accessibilityText(score: (temp.intended ?? .empty).score)), with any keywords and other settings it had.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
@@ -2024,7 +2035,7 @@ struct UnsavedList: View {
                 }
                 .buttonStyle(.bordered)
             case .leftover(let temp, _):
-                Label("\(name): an earlier save was interrupted", systemImage: "clock.arrow.circlepath")
+                glyphLabel("\(name): an earlier save was interrupted", state)
                 HStack {
                     if let would = temp.intended {
                         // What Apply writes: the interrupted save, with any

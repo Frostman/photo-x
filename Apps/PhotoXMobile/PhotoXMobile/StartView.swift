@@ -490,11 +490,9 @@ struct UnsavedElsewhereBanner: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(folders.enumerated()), id: \.offset) { _, entry in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if entry.stuck {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                        } else {
-                            ProgressView().controlSize(.small)
-                        }
+                        // The save status's colours: red needs you, amber
+                        // waits for a card, drive or share to answer.
+                        SaveGlyph(state: Self.state(entry))
                         Text(Self.line(entry))
                     }
                 }
@@ -513,6 +511,12 @@ struct UnsavedElsewhereBanner: View {
     }
 
     static func scores(_ n: Int) -> String { n == 1 ? "1 score" : "\(n) scores" }
+
+    /// A folder's worst: needs a choice there, waits for its card, drive
+    /// or share, or is just saving.
+    static func state(_ entry: WindowModel.UnsavedFolder) -> SaveState {
+        entry.needsChoice ? .needsYou : entry.stuck ? .waiting : .saving
+    }
 
     static func line(_ entry: WindowModel.UnsavedFolder) -> String {
         let notSaved = "\(scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved."

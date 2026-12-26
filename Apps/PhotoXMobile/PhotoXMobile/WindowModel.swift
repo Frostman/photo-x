@@ -1160,13 +1160,56 @@ final class WindowModel {
         return !isDemo && !readOnlyFolders.contains(shoot.folder.folderKey) && shoot.volume != nil
     }
 
-    /// Photos the unsaved banner counts: the open shoot's problems, its
-    /// scores waiting behind a write that isn't answering, and those in
-    /// other folders that need the user.
-    var unsavedCount: Int {
-        guard case .shoot(let shoot) = screen else { return 0 }
-        let waiting = writesStalled ? shoot.statuses.values.count { if case .pending = $0 { true } else { false } } : 0
-        return shoot.problems + waiting + stuckElsewhere
+    /// The unsaved banner: only when something has gone wrong (owner,
+    /// 2026-12-26), never while scores are just saving (the glyph shows
+    /// that). Amber while everything it counts is tried again by itself,
+    /// red as soon as anything needs the user. It counts this shoot's
+    /// photos, plus other folders' saves that failed and need the user (a
+    /// shoot closed while saving: no other screen shows them now).
+    struct Banner: Equatable {
+        var state: SaveState
+        var count: Int
+        var text: String
+    }
+
+    var unsavedBanner: Banner? {
+        guard case .shoot(let shoot) = screen else { return nil }
+        let stalled = writesStalled
+        var needs = shoot.strayChanges.count + shoot.unidentifiedChanges.count + shoot.waitingForUnreadable.count
+        var waiting = 0
+        for (id, status) in shoot.statuses {
+            switch SaveState.of(status, stalled: stalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id])) {
+            case .needsYou: needs += 1
+            case .waiting: waiting += 1
+            case .saving, .saved: break
+            }
+        }
+        needs += unsavedElsewhere.filter { $0.needsChoice && !$0.openElsewhere }.reduce(0) { $0 + $1.count }
+        let n = needs + waiting
+        let photos = n == 1 ? "1 photo’s score" : "\(n) photos’ scores"
+        if needs > 0 { return Banner(state: .needsYou, count: n, text: "\(photos) \(n == 1 ? "isn’t" : "aren’t") saved") }
+        if scoringUnavailable != nil {
+            return Banner(state: .needsYou, count: n, text: n == 0 ? "Scores can’t be saved on this device" : "\(photos) \(n == 1 ? "isn’t" : "aren’t") saved")
+        }
+        guard waiting > 0 else { return nil }
+        let place = app.savedServer(of: shoot.folder)?.name ?? "the card, drive or share"
+        return Banner(state: .waiting, count: n, text: "\(photos) \(n == 1 ? "waits" : "wait") for \(place), trying again by itself")
+    }
+
+    /// Photos the unsaved banner counts (0: it doesn't show).
+    var unsavedCount: Int { unsavedBanner?.count ?? 0 }
+
+    /// The saved server a photo's sidecar is on, by name (nil: not on one).
+    func serverName(of id: String) -> String? {
+        guard case .shoot(let shoot) = screen else { return nil }
+        return app.savedServer(of: shoot.statusLocations[id]?.folder ?? shoot.folder)?.name
+    }
+
+    /// A row of the list of unsaved scores: its photo's state (saving
+    /// shows there at once).
+    func listState(_ id: String) -> SaveState {
+        guard case .shoot(let shoot) = screen, let status = shoot.statuses[id] else { return .saved }
+        return SaveState.of(status, stalled: writesStalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id]))
     }
 
     /// The user's Retry: unreachable servers' automatic retries start

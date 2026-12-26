@@ -287,6 +287,8 @@ struct WindowsTests {
         guard case .shoot(let shoot) = one.screen else { Issue.record("expected a shoot"); return }
         #expect(shoot.problems == 1, "the slow write")
         #expect(one.unsavedCount == 2, "and the score waiting behind it")
+        #expect(one.unsavedBanner?.state == .waiting, "amber: it's tried again by itself")
+        #expect(one.saveSummary == SaveSummary(state: .waiting, count: 2))
         #expect(!one.photoNeedsAttention("dsc00001"), "slow isn't failed")
         #expect(export.blocked == ExportModel.notAnswering)
         #expect(two.unsavedElsewhere.map(\.count) == [2] && two.unsavedElsewhere.first?.stuck == true)
@@ -296,7 +298,10 @@ struct WindowsTests {
         var closed = entry
         closed.openElsewhere = false
         #expect(UnsavedElsewhereBanner.line(closed) == "2 scores in \(f.a.lastPathComponent) wait for a card, drive or share that isn’t answering. Keep it connected.")
-        #expect(two.unsavedCount == 2)
+        // B's banner is about B: A's scores only wait (A's window shows
+        // them), and the start screen lists them once A is closed.
+        #expect(two.unsavedCount == 0)
+        #expect(two.unsavedBanner == nil)
 
         writes.release()
         await app.queue.idle()

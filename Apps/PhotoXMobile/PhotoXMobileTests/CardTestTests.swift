@@ -238,6 +238,9 @@ struct CardTestModelTests {
         #expect(await model.score(.setRating(Rating(5)!), photo: id))
         await waitUntil(seconds: 30) { model.photoNeedsAttention(id) }
         #expect(model.unsavedElsewhere.isEmpty, "the open shoot shows its own banner")
+        #expect(model.unsavedBanner == WindowModel.Banner(state: .needsYou, count: 1, text: "1 photo’s score isn’t saved"), "red: only the user can settle it")
+        #expect(model.saveSummary == SaveSummary(state: .needsYou, count: 1))
+        #expect(model.saveState(id) == .needsYou)
 
         model.close()
         #expect(model.unsavedElsewhere == [.init(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: true, needsChoice: true)])
