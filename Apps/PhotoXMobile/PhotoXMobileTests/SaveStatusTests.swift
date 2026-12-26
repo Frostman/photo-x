@@ -21,6 +21,7 @@ struct SaveStatusTests {
         #expect(of(.written(Self.fields)) == .saved)
         #expect(of(.pending(intended: Self.fields)) == .saving)
         #expect(of(.pending(intended: Self.fields), stalled: true) == .waiting, "behind a write that isn't answering")
+        #expect(of(.pending(intended: Self.fields), retrying: true) == .waiting, "a saved server's round under way")
         #expect(of(.slow(intended: Self.fields, running: true)) == .waiting)
         #expect(of(.slow(intended: Self.fields, running: false)) == .waiting)
         // Amber only where PhotoX provably tries again by itself.
@@ -165,5 +166,32 @@ struct SaveStatusTests {
         window.discardEarlierElsewhere(entry.earlier)
         await waitUntil { window.unsavedElsewhere.isEmpty }
         #expect(try PendingScoresJournal(url: journalURL).records.isEmpty)
+    }
+
+    /// Two cards' folders of one name (each `100MSDCF`) stay two entries,
+    /// told apart by their keys: a Discard for one never reaches the other.
+    @Test func sameNamedFoldersStayApart() async throws {
+        let id = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appending(path: "SaveStatusTests-same-\(id)")
+        let one = root.appending(path: "a/100MSDCF"), two = root.appending(path: "b/100MSDCF")
+        for folder in [one, two] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let journalURL = FileManager.default.temporaryDirectory.appending(path: "journal-\(id).log")
+        defer { for url in [root, journalURL] { try? FileManager.default.removeItem(at: url) } }
+        let volume = try #require(try LocalFileSystem().volumeIdentity(of: one))
+        let journal = try PendingScoresJournal(url: journalURL)
+        for folder in [one, two] {
+            try journal.record(.rating(of: Score(rating: Rating(4)!)), at: SidecarLocation(folder: folder, volume: volume, sidecarName: "DSC00001.xmp"),
+                               photo: PhotoCheck(captureTime: nil, imageSize: 999), baseline: .empty)
+        }
+        let app = AppModel(journalURL: journalURL, labsURL: nil, cardTestURL: nil)
+        let window = app.window(for: "window-1")
+        await app.refreshEarlier()
+        let entries = window.unsavedElsewhere
+        #expect(entries.map(\.name) == ["100MSDCF", "100MSDCF"])
+        #expect(Set(entries.map(\.key)).count == 2)
+        let first = try #require(entries.first)
+        window.discardEarlierElsewhere(first.earlier)
+        await waitUntil { window.unsavedElsewhere.count == 1 }
+        #expect(window.unsavedElsewhere.first?.key != first.key, "only that card's")
     }
 }

@@ -559,7 +559,8 @@ struct UnsavedElsewhereBanner: View {
 struct EarlierElsewhereList: View {
     @Environment(WindowModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    /// The folder whose "Discard them all" waits for its confirmation.
+    /// The folder (its `key`: names repeat across cards) whose "Discard
+    /// them all" waits for its confirmation.
     @State private var confirming: String?
 
     var body: some View {
@@ -570,8 +571,12 @@ struct EarlierElsewhereList: View {
                     Text(stopped).font(.footnote).foregroundStyle(.red)
                 }
                 let folders = app.unsavedElsewhere.filter { !$0.earlier.isEmpty }
-                ForEach(Array(folders.enumerated()), id: \.offset) { _, entry in
-                    Section(entry.name) {
+                let names = Dictionary(grouping: folders, by: \.name)
+                ForEach(Array(folders.enumerated()), id: \.element.key) { i, entry in
+                    // Two cards' folders of one name: told apart by number.
+                    let same = names[entry.name] ?? []
+                    let title = same.count > 1 ? "\(entry.name) (\((same.firstIndex { $0.key == entry.key } ?? 0) + 1) of \(same.count))" : entry.name
+                    Section(title) {
                         Text("Open \(entry.name) to save these, if they still match their photos; or discard them. They’re never written by themselves.")
                             .font(.footnote)
                         ForEach(entry.earlier, id: \.location) { record in
@@ -586,10 +591,10 @@ struct EarlierElsewhereList: View {
                             }
                             .accessibilityIdentifier("earlierElsewhere.\(name)")
                         }
-                        Button("Discard them all", role: .destructive) { confirming = entry.name }
+                        Button("Discard them all", role: .destructive) { confirming = entry.key }
                             .accessibilityIdentifier("earlierElsewhere.discardAll")
                             .confirmationDialog("Discard \(entry.earlier.count) unsaved \(entry.earlier.count == 1 ? "score" : "scores")?",
-                                                isPresented: Binding(get: { confirming == entry.name }, set: { if !$0 { confirming = nil } }),
+                                                isPresented: Binding(get: { confirming == entry.key }, set: { if !$0 { confirming = nil } }),
                                                 titleVisibility: .visible) {
                                 Button("Discard them all", role: .destructive) { app.discardEarlierElsewhere(entry.earlier) }
                                     .accessibilityIdentifier("earlierElsewhere.discardAll.confirm")

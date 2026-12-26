@@ -51,9 +51,10 @@ final class AppModel {
     /// Unreachable servers' automatic retries of waiting ratings: how many
     /// in a row (each waits twice as long, up to 5 min), and whether one is
     /// scheduled. A connection, or the user's Retry, starts them afresh.
-    /// Scheduled ones are observed: their ratings show as waiting (amber),
-    /// not as needing the user.
-    @ObservationIgnored var serverRetryRounds: [UUID: Int] = [:]
+    /// Both are observed: while a server's rounds go on (one scheduled, or
+    /// under way), its ratings show as waiting (amber), not as needing the
+    /// user, nor as just saving.
+    var serverRetryRounds: [UUID: Int] = [:]
     var serverRetryScheduled: Set<UUID> = []
     /// What Photos export adds to Photos, and what it noted it added.
     let photosLibrary: any PhotosLibrary
@@ -390,9 +391,28 @@ final class AppModel {
         if case .written = event.status {} else { unsettled[event.location] = event.status }
         for entry in windows { entry.window?.handle(event) }
         // The journal can stop saving inside the queue's own work, where
-        // nothing is thrown to a tap.
-        if scoringUnavailable == nil { Task { await noteJournalRefusal() } }
-        Task { await refreshEarlier() }
+        // nothing is thrown to a tap; and earlier records may have been
+        // taken on or settled. One look at a time, however many events.
+        afterEvents()
+    }
+
+    @ObservationIgnored private var afterEventsDue = false
+    @ObservationIgnored private var afterEventsRunning = false
+
+    /// Re-reads, once events stop arriving for a moment's work, what the
+    /// queue doesn't announce: earlier records and the journal's refusal.
+    private func afterEvents() {
+        afterEventsDue = true
+        guard !afterEventsRunning else { return }
+        afterEventsRunning = true
+        Task { [weak self] in
+            while let self, self.afterEventsDue {
+                self.afterEventsDue = false
+                await self.noteJournalRefusal()
+                await self.refreshEarlier()
+            }
+            self?.afterEventsRunning = false
+        }
     }
 
     /// Earlier sessions' unsaved changes no photo the queue holds is for
@@ -400,9 +420,15 @@ final class AppModel {
     /// left out: the start screen lists them with Discard. Re-read after
     /// events, opens and discards (nothing signals a change by itself).
     private(set) var earlierRecords: [PendingScore] = []
+    /// Each read's number: an older read that lands after a newer one is
+    /// dropped.
+    @ObservationIgnored private var earlierReads = 0
 
     func refreshEarlier() async {
+        earlierReads += 1
+        let mine = earlierReads
         let records = await queue.recordsNotTakenOn.filter { !DemoStore.isSession($0.location.folder) }
+        guard mine == earlierReads else { return }
         if records != earlierRecords { earlierRecords = records }
     }
 

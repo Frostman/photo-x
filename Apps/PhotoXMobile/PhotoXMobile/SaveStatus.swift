@@ -23,12 +23,14 @@ enum SaveState: Int, Comparable, Sendable {
     /// One photo's state from its write status. `stalled`: a write
     /// somewhere isn't answering, so every other write waits behind it.
     /// `serverRetrying`: the photo's folder is on a saved server that's
-    /// unreachable with its next try scheduled. A failure PhotoX doesn't
-    /// provably try again by itself needs the user.
+    /// unreachable, PhotoX trying it again by itself (its next round
+    /// scheduled, or under way: its ratings then wait, they aren't just
+    /// saving). A failure PhotoX doesn't provably try again by itself
+    /// needs the user.
     static func of(_ status: SidecarWriteQueue.Status, stalled: Bool, serverRetrying: Bool) -> SaveState {
         switch status {
         case .written: .saved
-        case .pending: stalled ? .waiting : .saving
+        case .pending: stalled || serverRetrying ? .waiting : .saving
         // Running too long, or waiting to try again after that.
         case .slow: .waiting
         case .failed(let error, _): serverRetrying && error.serverUnreachable ? .waiting : .needsYou

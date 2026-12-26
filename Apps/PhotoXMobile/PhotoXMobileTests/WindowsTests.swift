@@ -298,10 +298,11 @@ struct WindowsTests {
         var closed = entry
         closed.openElsewhere = false
         #expect(UnsavedElsewhereBanner.line(closed) == "2 scores in \(f.a.lastPathComponent) wait for a card, drive or share that isn’t answering. Keep it connected.")
-        // B's banner is about B: A's scores only wait (A's window shows
-        // them), and the start screen lists them once A is closed.
+        // B shows only what belongs to B (owner, 2026-12-26): A's scores
+        // show in A's window, and on the start screen once A is closed.
         #expect(two.unsavedCount == 0)
         #expect(two.unsavedBanner == nil)
+        #expect(two.saveSummary == .saved)
 
         writes.release()
         await app.queue.idle()

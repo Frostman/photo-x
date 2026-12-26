@@ -243,7 +243,12 @@ struct CardTestModelTests {
         #expect(model.saveState(id) == .needsYou)
 
         model.close()
-        #expect(model.unsavedElsewhere == [.init(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: true, needsChoice: true)])
+        let entries = model.unsavedElsewhere.map { (e: WindowModel.UnsavedFolder) -> WindowModel.UnsavedFolder in
+            var e = e
+            e.key = ""
+            return e
+        }
+        #expect(entries == [WindowModel.UnsavedFolder(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: true, needsChoice: true)])
         #expect(model.stuckElsewhere == 1)
 
         // The card is back: Try again writes it (the photo checked first)

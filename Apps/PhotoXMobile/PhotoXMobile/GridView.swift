@@ -78,7 +78,8 @@ struct GridView: View {
                             // A collapsed burst's tile: its own bar with the burst's shown count.
                             let mark = stacked ? full.map { WindowModel.Shoot.BurstMark(joinsPrevious: false, joinsNext: false, frame: 1, count: $0.count) } : full
                             Tile(photo: photo, score: shoot.scores[photo.id] ?? photo.score, image: model.thumbnails.image(for: photo),
-                                 isLastViewed: photo.id == lastViewedTile, burst: mark.map { ($0.frame, $0.count) }, stacked: stacked)
+                                 isLastViewed: photo.id == lastViewedTile, burst: mark.map { ($0.frame, $0.count) }, stacked: stacked,
+                                 saveState: model.tileSaveState(photo.id, stacked: stacked))
                                 .onTapGesture {
                                     let longSide = Int(max(geo.size.width, geo.size.height) * displayScale)
                                     model.openViewer(at: photo.id, screenPixels: longSide)
@@ -295,13 +296,26 @@ struct GridView: View {
         // Counted once per render; the layouts below may try several.
         let counts = shoot.stats
         // The shown count goes under the stats when a row is too narrow.
+        // The save status ends the counts' line, in a slot of fixed width
+        // (it never moves or wraps anything when it changes).
+        // Each layout is taken only if all of it fits at full size (nothing
+        // squeezed), whatever the status says.
         let stats = ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                ShootStats(photos: shoot.index.photos.count, stats: counts)
+                ShootStats(photos: shoot.index.photos.count, stats: counts).fixedSize()
+                if shoot.filter.isActive { ShownCount(shoot: shoot).fixedSize() }
+                GridSaveStatus().fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .lastTextBaseline, spacing: 10) {
+                    ShootStats(photos: shoot.index.photos.count, stats: counts).fixedSize()
+                    GridSaveStatus().fixedSize()
+                }
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
             VStack(alignment: .leading, spacing: 4) {
                 ShootStats(photos: shoot.index.photos.count, stats: counts)
+                GridSaveStatus()
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
         }
@@ -473,6 +487,9 @@ struct Tile: View {
     var burst: (frame: Int, count: Int)? = nil
     /// A collapsed burst's tile: card edges peek out behind it.
     var stacked = false
+    /// Not on disk yet: saving (for over a second), waiting or needs you
+    /// (a collapsed burst: its frames' worst). Nil: nothing to show.
+    var saveState: SaveState? = nil
 
     var body: some View {
         Color(white: 0.12)
@@ -508,6 +525,18 @@ struct Tile: View {
                         .padding(5)
                 }
             }
+            // The save status, in the corner nothing else uses.
+            .overlay(alignment: .bottomTrailing) {
+                if let saveState {
+                    SaveGlyph(state: saveState)
+                        .font(.caption2)
+                        .padding(3)
+                        .background(.black.opacity(0.55), in: .circle)
+                        .padding(3)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.3), value: saveState)
             .overlay(alignment: .topLeading) {
                 if photo.photo.compressed == nil {
                     // Below a burst's count, which hangs over this corner.
@@ -533,8 +562,19 @@ struct Tile: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.accessibilityText(photo, score: score)
                                 + (stacked ? burst.map { ", burst of \($0.count), collapsed" } ?? ""
-                                           : burst.map { ", burst frame \($0.frame) of \($0.count)" } ?? ""))
+                                           : burst.map { ", burst frame \($0.frame) of \($0.count)" } ?? "")
+                                + (saveState.map { ", " + Self.saveWords($0) } ?? ""))
             .accessibilityValue(isLastViewed ? "last viewed" : "")
+    }
+
+    /// What VoiceOver adds for a tile not saved yet.
+    static func saveWords(_ state: SaveState) -> String {
+        switch state {
+        case .saved: ""
+        case .saving: "not saved yet"
+        case .waiting: "waiting to save"
+        case .needsYou: "not saved"
+        }
     }
 
     static func color(_ label: ColorLabel) -> Color {

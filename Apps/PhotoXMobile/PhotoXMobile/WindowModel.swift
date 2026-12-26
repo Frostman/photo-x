@@ -1107,12 +1107,20 @@ final class WindowModel {
     @ObservationIgnored private var savingIndicator = SavingIndicator()
     @ObservationIgnored private var savingCheck: Task<Void, Never>?
     @ObservationIgnored private var savingCheckAt: ContinuousClock.Instant?
+    /// The shoot "Saving" was last worked out for.
+    @ObservationIgnored private var savingFolder: URL?
 
     /// Brings "Saving" up to date with the open shoot, and looks again
     /// when it next could change.
     func refreshSaving() {
         let since: [String: ContinuousClock.Instant]
-        if case .shoot(let shoot) = screen { since = shoot.savingSince } else { since = [:] }
+        var folder: URL?
+        if case .shoot(let shoot) = screen { since = shoot.savingSince; folder = shoot.folder } else { since = [:] }
+        // Another shoot: the last one's "Saving" isn't held over into it.
+        if folder != savingFolder {
+            savingFolder = folder
+            savingIndicator = SavingIndicator()
+        }
         let now = app.now()
         let shown = savingIndicator.update(oldest: since.values.min(), now: now)
         let photos = SavingIndicator.photos(since: since, now: now)
@@ -1143,6 +1151,14 @@ final class WindowModel {
         }
     }
 
+    /// A grid tile's save state: its photo's, or for a collapsed burst
+    /// its frames' worst. Nil: nothing to show (or not shown here).
+    func tileSaveState(_ id: String, stacked: Bool) -> SaveState? {
+        guard case .shoot(let shoot) = screen, !shoot.statuses.isEmpty, showsSaveStatus else { return nil }
+        guard stacked, let position = shoot.positions[id], let range = shoot.bursts.range(at: position) else { return saveState(id) }
+        return range.compactMap { saveState(shoot.index.photos[$0].id) }.max()
+    }
+
     /// The open shoot's save status: its worst state and how many photos
     /// are in it. Only this shoot's photos count.
     var saveSummary: SaveSummary {
@@ -1167,9 +1183,9 @@ final class WindowModel {
     /// The unsaved banner: only when something has gone wrong (owner,
     /// 2026-12-26), never while scores are just saving (the glyph shows
     /// that). Amber while everything it counts is tried again by itself,
-    /// red as soon as anything needs the user. It counts this shoot's
-    /// photos, plus other folders' saves that failed and need the user (a
-    /// shoot closed while saving: no other screen shows them now).
+    /// red as soon as anything needs the user. Only this shoot's photos
+    /// (owner, 2026-12-26: an open shoot shows only what belongs to it;
+    /// the start screen shows every other folder's unfinished saves).
     struct Banner: Equatable {
         var state: SaveState
         var count: Int
@@ -1181,14 +1197,20 @@ final class WindowModel {
         let stalled = writesStalled
         var needs = shoot.strayChanges.count + shoot.unidentifiedChanges.count + shoot.waitingForUnreadable.count
         var waiting = 0
+        // What the waiting ones wait for: this shoot's saved server, or a
+        // card, drive or share not answering (here, or holding every write
+        // up from another folder).
+        var forServer = false, forOther = false
         for (id, status) in shoot.statuses {
-            switch SaveState.of(status, stalled: stalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id])) {
+            let retrying = app.serverRetrying(shoot.statusLocations[id])
+            switch SaveState.of(status, stalled: stalled, serverRetrying: retrying) {
             case .needsYou: needs += 1
-            case .waiting: waiting += 1
+            case .waiting:
+                waiting += 1
+                if retrying { forServer = true } else { forOther = true }
             case .saving, .saved: break
             }
         }
-        needs += unsavedElsewhere.filter { $0.needsChoice && !$0.openElsewhere }.reduce(0) { $0 + $1.count }
         let n = needs + waiting
         let photos = n == 1 ? "1 photo’s score" : "\(n) photos’ scores"
         if needs > 0 { return Banner(state: .needsYou, count: n, text: "\(photos) \(n == 1 ? "isn’t" : "aren’t") saved") }
@@ -1196,11 +1218,15 @@ final class WindowModel {
             return Banner(state: .needsYou, count: n, text: n == 0 ? "Scores can’t be saved on this device" : "\(photos) \(n == 1 ? "isn’t" : "aren’t") saved")
         }
         guard waiting > 0 else { return nil }
-        let place = app.savedServer(of: shoot.folder)?.name ?? "the card, drive or share"
-        return Banner(state: .waiting, count: n, text: "\(photos) \(n == 1 ? "waits" : "wait") for \(place), trying again by itself")
+        let wait = n == 1 ? "waits" : "wait"
+        if forServer, !forOther, let server = app.savedServer(of: shoot.folder)?.name {
+            return Banner(state: .waiting, count: n, text: "\(photos) \(wait) for \(server), trying again by itself")
+        }
+        return Banner(state: .waiting, count: n, text: "\(photos) \(wait) to be saved: a card, drive or share isn’t answering")
     }
 
-    /// Photos the unsaved banner counts (0: it doesn't show).
+    /// Photos the unsaved banner counts (0: it doesn't show, or shows only
+    /// that saving stopped on this device).
     var unsavedCount: Int { unsavedBanner?.count ?? 0 }
 
     /// The saved server a photo's sidecar is on, by name (nil: not on one).
@@ -1304,6 +1330,9 @@ final class WindowModel {
         /// Earlier sessions' changes for it, waiting for the folder to be
         /// opened or the user to discard them (not in `count`).
         var earlier: [PendingScore] = []
+        /// The folder on its volume: two cards' `100MSDCF` have one name
+        /// and two keys.
+        var key = ""
     }
 
     /// Unsaved changes elsewhere, one entry per folder on its volume (two
@@ -1319,12 +1348,13 @@ final class WindowModel {
             let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
             let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
             var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false,
-                                                       openElsewhere: elsewhere)
+                                                       openElsewhere: elsewhere, key: Self.folderKey(location))
             entry.count += 1
             switch status {
             case .written: break
-            // Waiting behind a write that isn't answering: keep it connected.
-            case .pending: if stalled { entry.stuck = true }
+            // Waiting behind a write that isn't answering, or for a saved
+            // server's round: keep it connected.
+            case .pending: if stalled || app.serverRetrying(location) { entry.stuck = true }
             // Another photo under the name (or not checked): only opening
             // the folder again helps, not Try again.
             case .failed(.notTheSamePhoto, _): entry.stuck = true; entry.needsChoice = true
@@ -1345,7 +1375,7 @@ final class WindowModel {
             let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
             let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
             var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false,
-                                                       openElsewhere: elsewhere)
+                                                       openElsewhere: elsewhere, key: Self.folderKey(location))
             entry.earlier.append(record)
             byFolder[key] = entry
         }
@@ -1355,7 +1385,13 @@ final class WindowModel {
             if entry.openElsewhere { entry.earlier = [] }
             return (entry.count > 0 && (entry.stuck || !entry.openElsewhere)) || !entry.earlier.isEmpty ? entry : nil
         }
-        .sorted { ($0.name, $0.count, $0.earlier.count) < ($1.name, $1.count, $1.earlier.count) }
+        .sorted { ($0.name, $0.count, $0.earlier.count, $0.key) < ($1.name, $1.count, $1.earlier.count, $1.key) }
+    }
+
+    /// A folder on its volume, as text (an entry's `key`).
+    static func folderKey(_ location: SidecarLocation) -> String {
+        // The volume and the folder's identity on it.
+        String(describing: location.folderKey)
     }
 
     /// Discards earlier sessions' changes listed for other folders, each
@@ -1370,8 +1406,7 @@ final class WindowModel {
         }
     }
 
-    /// Photos elsewhere whose change needs the user (counted in the open
-    /// shoot's banner too).
+    /// Photos elsewhere that are stuck (waiting or needing the user).
     var stuckElsewhere: Int { unsavedElsewhere.filter(\.stuck).reduce(0) { $0 + $1.count } }
 
     /// A queue event (`AppModel` already noted it in `unsettled`).

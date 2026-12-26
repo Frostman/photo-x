@@ -26,6 +26,9 @@ import UniformTypeIdentifiers
 ///   also get a sidecar (2★), e.g. for Labs' card test.
 /// - `-PhotoXSlowReads <ms>`: every file read waits that long first, so UI
 ///   tests can see and cancel the indexing screen.
+/// - `-PhotoXSlowWrites <ms>`: every sidecar write waits that long before
+///   it starts (local files only: the fixtures), so UI tests can see the
+///   save status while a score is saving.
 /// - `-PhotoXResetGrid YES`: forget every saved grid column count first.
 /// - `-PhotoXFixtureDated YES`: synthetic photos are small JPGs (no ARW)
 ///   taken on 2026-12-05 (first half) and 2026-12-06; the last has no date.
@@ -90,6 +93,7 @@ enum TestLaunch {
         var uiTest = false
         var fixture: Fixture?
         var slowReadsMs: Int?
+        var slowWritesMs: Int?
         var labsFolder: Fixture?
         var fixtureSidecars = 0
         var resetGrid = false
@@ -136,6 +140,8 @@ enum TestLaunch {
                 options.uiTest = value == "YES" || value == "1" || value == "true"
             case "-PhotoXSlowReads":
                 if let value, let ms = Int(value), (1 ... 5_000).contains(ms) { options.slowReadsMs = ms }
+            case "-PhotoXSlowWrites":
+                if let value, let ms = Int(value), (1 ... 10_000).contains(ms) { options.slowWritesMs = ms }
             case "-PhotoXFixture":
                 options.fixture = value.flatMap(fixture)
             case "-PhotoXFixtureSidecars":
@@ -370,6 +376,14 @@ enum TestLaunch {
     static var fileSystem: (any FileSystem)? {
         guard let ms = current.slowReadsMs else { return nil }
         return SlowFileSystem(delay: .milliseconds(ms))
+    }
+
+    /// The file system sidecars are written with: the app's own (nil), or
+    /// local files slowed down on request.
+    static var writeFS: (any SidecarFileSystem)? {
+        // UI tests only: never the real journal and folders.
+        guard current.uiTest, let ms = current.slowWritesMs else { return nil }
+        return SlowSidecarFileSystem(delay: .milliseconds(ms))
     }
 
     /// Saved servers: a fresh list in UI tests (unless kept), with the
@@ -728,6 +742,23 @@ struct SlowFileSystem: FileSystem {
         let (s, a) = delay.components
         Thread.sleep(forTimeInterval: Double(s) + Double(a) / 1e18)
         return try base.read(file, offset: offset, length: length)
+    }
+}
+
+/// Local files, each sidecar write waiting `delay` before it starts.
+struct SlowSidecarFileSystem: SidecarFileSystem {
+    let base = LocalFileSystem()
+    let delay: Duration
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+        try base.read(file, offset: offset, length: length)
+    }
+    func volumeIdentity(of folder: URL) throws(FileSystemError) -> VolumeIdentity? { try base.volumeIdentity(of: folder) }
+    func withFolder<T>(_ folder: URL, on volume: VolumeIdentity, _ body: (any SidecarFolder) throws -> T) throws -> T {
+        let (s, a) = delay.components
+        Thread.sleep(forTimeInterval: Double(s) + Double(a) / 1e18)
+        return try base.withFolder(folder, on: volume, body)
     }
 }
 #endif

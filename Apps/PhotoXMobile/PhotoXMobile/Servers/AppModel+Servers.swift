@@ -36,7 +36,11 @@ extension AppModel {
                 while let left = self?.servers.pauseLeft(id) { try? await Task.sleep(for: .seconds(left + 1)) }
                 guard let self else { return }
                 self.serverRetryScheduled.remove(id)
-                guard self.unsettled.keys.contains(where: { SMBLocation($0.folder)?.server == id }) else { return }
+                // Nothing waits for it any more: its rounds are over.
+                guard self.unsettled.keys.contains(where: { SMBLocation($0.folder)?.server == id }) else {
+                    self.serverRetryRounds[id] = nil
+                    return
+                }
                 self.retryUnsaved()
             }
         }
@@ -78,11 +82,12 @@ extension AppModel {
         return max(1, server.indexInFlight)
     }
 
-    /// The sidecar's folder is on a saved server that's unreachable with
-    /// its next try scheduled: its ratings are tried again by themselves.
+    /// The sidecar's folder is on a saved server that's unreachable, its
+    /// ratings tried again by themselves: a round is scheduled or under way
+    /// (rounds go on until it answers, or the user retries).
     func serverRetrying(_ location: SidecarLocation?) -> Bool {
         guard let location, let server = SMBLocation(location.folder)?.server else { return false }
-        return serverRetryScheduled.contains(server)
+        return serverRetryScheduled.contains(server) || serverRetryRounds[server] != nil
     }
 
     /// The saved server a folder is on, if it's on one.

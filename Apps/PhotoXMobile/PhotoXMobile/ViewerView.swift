@@ -937,14 +937,16 @@ struct ViewerView: View {
         .overlay(alignment: .top) {
             // Info top left, exposure top right; stacked when large text
             // won't fit them side by side.
+            // The save status's slot is always there (empty while all is
+            // saved), so which of these fits never depends on it.
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top) {
-                    infoPill
+                    HStack(alignment: .top, spacing: 6) { infoPill; SaveStatusSlot() }
                     Spacer(minLength: 8)
                     if app.settings.showExposurePill { exposurePill }
                 }
                 VStack(spacing: 8) {
-                    HStack { infoPill; Spacer(minLength: 0) }
+                    HStack(alignment: .top, spacing: 6) { infoPill; SaveStatusSlot(); Spacer(minLength: 0) }
                     if app.settings.showExposurePill { HStack { Spacer(minLength: 0); exposurePill } }
                 }
             }
@@ -1042,6 +1044,12 @@ struct ViewerView: View {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: {
                     scoreSize = $0
                     scoreWidest = max(scoreWidest, $0.width)
+                }
+                // This photo's own save state, over the pill's corner: it
+                // never changes the pill's size.
+                .overlay(alignment: ratingSide == .leading ? .topTrailing : .topLeading) {
+                    PhotoSaveBadge(photoID: model.current.id)
+                        .offset(x: ratingSide == .leading ? 6 : -6, y: -6)
                 }
         }
         .padding(12)
@@ -1868,18 +1876,6 @@ struct UnsavedList: View {
                             ForEach(shoot.strayChanges, id: \.location) { earlierRow($0) }
                             discardAllButton(.stray)
                         }
-                    }
-                    let elsewhere = app.unsavedElsewhere.filter(\.stuck)
-                    if !elsewhere.isEmpty {
-                        Section("Other folders") {
-                            ForEach(Array(elsewhere.enumerated()), id: \.offset) { _, entry in
-                                Text(entry.openElsewhere || !entry.needsChoice
-                                     ? UnsavedElsewhereBanner.line(entry)
-                                     : "\(UnsavedElsewhereBanner.scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "isn’t" : "aren’t") saved. Keep its card, drive or share connected; open its folder again to see why and choose what to do.")
-                                    .font(.footnote)
-                            }
-                        }
-                        .accessibilityIdentifier("unsaved.elsewhere")
                     }
                     if !shoot.waitingForUnreadable.isEmpty {
                         Section {
