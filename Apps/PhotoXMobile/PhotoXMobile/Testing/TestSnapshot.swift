@@ -64,6 +64,8 @@ struct TestSnapshot: Codable, Equatable {
     /// The open shoot is the demo; folders elsewhere with unsaved changes.
     var demo: Bool?
     var unsavedElsewhere: Int?
+    /// Earlier sessions' changes listed for other folders.
+    var earlierElsewhere: Int?
     /// The guided tour: "1.2" (chapter.step), "done:1" at a chapter's end.
     var demoStep: String?
     /// A TV: connected, photos on it chosen, showing PhotoX's picture.
@@ -197,6 +199,7 @@ struct TestSnapshot: Codable, Equatable {
         }
         labsLastError = model.labs.contents.runs.first?.error
         unsavedElsewhere = model.unsavedElsewhere.count
+        earlierElsewhere = model.unsavedElsewhere.reduce(0) { $0 + $1.earlier.count }
         holidaySnow = model.app.holiday.showsSnow
         holidaySeason = model.app.holiday.inSeason
         appIcon = model.app.holiday.currentIcon

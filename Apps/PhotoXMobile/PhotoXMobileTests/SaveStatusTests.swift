@@ -138,4 +138,32 @@ struct SaveStatusTests {
         window.refreshSaving()
         #expect(window.saveSummary == .saved)
     }
+
+    /// An earlier session's change for a folder no window has open is
+    /// listed on the start screen (and stays off a shoot's banner: it's
+    /// about that shoot only), until it's discarded.
+    @Test func anEarlierChangeElsewhereIsListedUntilDiscarded() async throws {
+        let id = UUID().uuidString
+        let a = try TestLaunch.makeSyntheticFolder(count: 3, folderName: "SaveStatusTests-A-\(id)")
+        let b = try TestLaunch.makeSyntheticFolder(count: 3, folderName: "SaveStatusTests-B-\(id)")
+        let journalURL = FileManager.default.temporaryDirectory.appending(path: "journal-\(id).log")
+        defer { for url in [a, b, journalURL] { try? FileManager.default.removeItem(at: url) } }
+        let volume = try #require(try LocalFileSystem().volumeIdentity(of: b))
+        try PendingScoresJournal(url: journalURL).record(.rating(of: Score(rating: Rating(4)!)),
+                                                         at: SidecarLocation(folder: b, volume: volume, sidecarName: "DSC00001.xmp"),
+                                                         photo: PhotoCheck(captureTime: nil, imageSize: 999), baseline: .empty)
+        let app = AppModel(journalURL: journalURL, labsURL: nil, cardTestURL: nil)
+        let window = app.window(for: "window-1")
+        await app.refreshEarlier()
+        let entry = try #require(window.unsavedElsewhere.first)
+        #expect(entry.name == b.lastPathComponent && entry.count == 0 && entry.earlier.count == 1)
+        await window.open(a)
+        #expect(window.unsavedBanner == nil, "another folder's earlier change stays off this shoot's banner")
+        #expect(window.saveSummary == .saved)
+        #expect(window.unsavedElsewhere.map(\.earlier.count) == [1])
+        window.close()
+        window.discardEarlierElsewhere(entry.earlier)
+        await waitUntil { window.unsavedElsewhere.isEmpty }
+        #expect(try PendingScoresJournal(url: journalURL).records.isEmpty)
+    }
 }

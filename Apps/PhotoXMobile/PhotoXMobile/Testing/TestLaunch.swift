@@ -42,6 +42,9 @@ import UniformTypeIdentifiers
 ///   journal starts with three changes from "earlier": two for photos not
 ///   in the folder (DSC09001, DSC09002) and one for DSC00001 made when its
 ///   capture time couldn't be read (can't be matched for certain).
+/// - `-PhotoXEarlierElsewhere YES`: the fresh journal starts with two
+///   changes from "earlier" (DSC07001 4★, DSC07002 4★) for a folder no window
+///   opens (`PhotoXEarlier-elsewhere`): the start screen lists them.
 /// - `-PhotoXOnlyCopy YES`: with a synthetic fixture, DSC00001 has no
 ///   sidecar but an interrupted save's temp file that's a whole sidecar
 ///   (3★ Red, keywords), and once the shoot is open it's rated 5★: its
@@ -97,6 +100,7 @@ enum TestLaunch {
         var filterBar = false
         var unsavedList = false
         var earlierChanges = false
+        var earlierElsewhere = false
         var onlyCopy = false
         var exportTarget: String?
         var exportScoreLands: String?
@@ -152,6 +156,8 @@ enum TestLaunch {
                 options.unsavedList = value == "YES" || value == "1" || value == "true"
             case "-PhotoXEarlierChanges":
                 options.earlierChanges = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXEarlierElsewhere":
+                options.earlierElsewhere = value == "YES" || value == "1" || value == "true"
             case "-PhotoXOnlyCopy":
                 options.onlyCopy = value == "YES" || value == "1" || value == "true"
             case "-PhotoXServer":
@@ -284,8 +290,29 @@ enum TestLaunch {
         let url = FileManager.default.temporaryDirectory.appending(path: "PhotoXUITest-pending-scores.log")
         try? FileManager.default.removeItem(at: url)
         if current.earlierChanges, case .synthetic? = current.fixture { seedEarlierChanges(in: url) }
+        if current.earlierElsewhere { seedEarlierElsewhere(in: url) }
         return url
     }()
+
+    /// `-PhotoXEarlierElsewhere`: journal records for a folder no window
+    /// opens, as an earlier session left them.
+    @MainActor private static func seedEarlierElsewhere(in url: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PhotoXEarlier-elsewhere", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let volume = try? LocalFileSystem().volumeIdentity(of: dir), let journal = try? PendingScoresJournal(url: url) else {
+            assertionFailure("earlier elsewhere: no journal")
+            return
+        }
+        let four = SidecarIntent.rating(of: Score(rating: Rating(4)!))
+        for (i, name) in ["DSC07001.xmp", "DSC07002.xmp"].enumerated() {
+            let check = PhotoCheck(captureTime: CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: i), imageSize: 999)
+            do {
+                try journal.record(four, at: SidecarLocation(folder: dir, volume: volume, sidecarName: name), photo: check, baseline: .empty)
+            } catch {
+                assertionFailure("earlier elsewhere: \(error)")
+            }
+        }
+    }
 
     /// `-PhotoXEarlierChanges`: journal records for the synthetic fixture's
     /// folder (the same path each launch), as an earlier session left them.

@@ -483,22 +483,37 @@ struct IndexingView: View {
 /// so they're seen before a card is taken out.
 struct UnsavedElsewhereBanner: View {
     @Environment(WindowModel.self) private var app
+    @State private var showingEarlier = false
 
     var body: some View {
         let folders = app.unsavedElsewhere
         if !folders.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(folders.enumerated()), id: \.offset) { _, entry in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        // The save status's colours: red needs you, amber
-                        // waits for a card, drive or share to answer.
-                        SaveGlyph(state: Self.state(entry))
-                        Text(Self.line(entry))
+                    if entry.count > 0 {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            // The save status's colours: red needs you, amber
+                            // waits for a card, drive or share to answer.
+                            SaveGlyph(state: Self.state(entry))
+                            Text(Self.line(entry))
+                        }
+                    }
+                    if !entry.earlier.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            SaveGlyph(state: .needsYou)
+                            Text(Self.earlierLine(entry))
+                        }
                     }
                 }
-                if folders.contains(where: { $0.failed && !$0.openElsewhere }) {
-                    Button("Try again") { app.retryUnsaved() }
-                        .accessibilityIdentifier("banner.unsavedElsewhere.retry")
+                HStack(spacing: 16) {
+                    if folders.contains(where: { $0.failed && !$0.openElsewhere }) {
+                        Button("Try again") { app.retryUnsaved() }
+                            .accessibilityIdentifier("banner.unsavedElsewhere.retry")
+                    }
+                    if folders.contains(where: { !$0.earlier.isEmpty }) {
+                        Button("Show…") { showingEarlier = true }
+                            .accessibilityIdentifier("banner.unsavedElsewhere.earlier")
+                    }
                 }
             }
             .font(.footnote)
@@ -507,7 +522,15 @@ struct UnsavedElsewhereBanner: View {
             .background(.fill.tertiary, in: .rect(cornerRadius: 12))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("banner.unsavedElsewhere")
+            .sheet(isPresented: $showingEarlier) { EarlierElsewhereList().appTextSize() }
         }
+    }
+
+    /// A folder's earlier sessions' changes: saved once it's opened (if
+    /// they still match their photos), or discarded by the user.
+    static func earlierLine(_ entry: WindowModel.UnsavedFolder) -> String {
+        let n = entry.earlier.count
+        return "\(scores(n)) in \(entry.name) from earlier \(n == 1 ? "isn’t" : "aren’t") saved yet. Open the folder to save \(n == 1 ? "it" : "them"), or discard \(n == 1 ? "it" : "them")."
     }
 
     static func scores(_ n: Int) -> String { n == 1 ? "1 score" : "\(n) scores" }
@@ -526,5 +549,65 @@ struct UnsavedElsewhereBanner: View {
             return "\(scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "waits" : "wait") for a card, drive or share that isn’t answering. Keep it connected."
         }
         return "Saving \(scores(entry.count)) in \(entry.name)…"
+    }
+}
+
+/// Earlier sessions' unsaved changes for folders not open (from the start
+/// screen's banner): each with Discard, and each folder's "Discard them
+/// all", which asks first. Opening a folder saves those that still match
+/// their photos.
+struct EarlierElsewhereList: View {
+    @Environment(WindowModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    /// The folder whose "Discard them all" waits for its confirmation.
+    @State private var confirming: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                // Saving stopped on this device: nothing can be removed either.
+                if let stopped = app.scoringUnavailable {
+                    Text(stopped).font(.footnote).foregroundStyle(.red)
+                }
+                let folders = app.unsavedElsewhere.filter { !$0.earlier.isEmpty }
+                ForEach(Array(folders.enumerated()), id: \.offset) { _, entry in
+                    Section(entry.name) {
+                        Text("Open \(entry.name) to save these, if they still match their photos; or discard them. They’re never written by themselves.")
+                            .font(.footnote)
+                        ForEach(entry.earlier, id: \.location) { record in
+                            let name = String(record.location.sidecarName.dropLast(4))
+                            HStack {
+                                Text("\(name): \(Tile.accessibilityText(score: record.intent.applied(to: record.baseline).score))")
+                                    .font(.footnote)
+                                Spacer()
+                                Button("Discard", role: .destructive) { app.discardEarlierElsewhere([record]) }
+                                    .buttonStyle(.bordered)
+                                    .accessibilityIdentifier("earlierElsewhere.discard.\(name)")
+                            }
+                            .accessibilityIdentifier("earlierElsewhere.\(name)")
+                        }
+                        Button("Discard them all", role: .destructive) { confirming = entry.name }
+                            .accessibilityIdentifier("earlierElsewhere.discardAll")
+                            .confirmationDialog("Discard \(entry.earlier.count) unsaved \(entry.earlier.count == 1 ? "score" : "scores")?",
+                                                isPresented: Binding(get: { confirming == entry.name }, set: { if !$0 { confirming = nil } }),
+                                                titleVisibility: .visible) {
+                                Button("Discard them all", role: .destructive) { app.discardEarlierElsewhere(entry.earlier) }
+                                    .accessibilityIdentifier("earlierElsewhere.discardAll.confirm")
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("They’re never written to the photos, and this can’t be undone.")
+                            }
+                    }
+                    .disabled(app.scoringUnavailable != nil)
+                }
+            }
+            .navigationTitle("Unsaved scores")
+            .modifier(ScoringErrorAlert())
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { SheetBarButton(title: "Done", systemImage: "checkmark") { dismiss() } }
+            }
+            // All gone: nothing left to show.
+            .onChange(of: app.unsavedElsewhere.contains { !$0.earlier.isEmpty }) { _, any in if !any { dismiss() } }
+        }
     }
 }

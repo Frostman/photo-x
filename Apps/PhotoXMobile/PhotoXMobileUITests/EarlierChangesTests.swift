@@ -10,6 +10,7 @@ final class EarlierChangesTests: XCTestCase {
     private struct Snapshot: Decodable {
         var screen: String
         var unsaved: Int?
+        var earlierElsewhere: Int?
     }
 
     @MainActor
@@ -126,5 +127,35 @@ final class EarlierChangesTests: XCTestCase {
         restore.tap()
         _ = try waitFor(app, "restored, then the 5★ saved") { $0.unsaved == 0 }
         XCTAssertFalse(app.buttons["Restore it"].exists)
+    }
+
+    /// Changes an earlier session left for a folder no window opens: the
+    /// start screen says so in red, lists them, and "Discard them all" asks
+    /// first, then removes them.
+    @MainActor
+    func testEarlierScoresElsewhereAreListedOnTheStartScreen() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXEarlierElsewhere", "YES"]
+        app.launch()
+        _ = try waitFor(app, "two earlier changes listed", timeout: 20) { $0.earlierElsewhere == 2 }
+        let banner = element(app, "banner.unsavedElsewhere")
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2 scores in PhotoXEarlier-elsewhere from earlier aren’t saved yet. Open the folder to save them, or discard them."].exists)
+        screenshot(app, "earlier-elsewhere")
+        element(app, "banner.unsavedElsewhere.earlier").tap()
+        for name in ["DSC07001", "DSC07002"] {
+            XCTAssertTrue(element(app, "earlierElsewhere.\(name)").waitForExistence(timeout: 5), "\(name) listed")
+        }
+        let all = element(app, "earlierElsewhere.discardAll")
+        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        all.tap()
+        let confirm = element(app, "earlierElsewhere.discardAll.confirm")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "asks before discarding")
+        XCTAssertTrue(app.staticTexts["Discard 2 unsaved scores?"].exists, "says how many")
+        screenshot(app, "earlier-elsewhere-confirm")
+        XCTAssertEqual(try snapshot(app).earlierElsewhere, 2, "nothing discarded before it's confirmed")
+        confirm.tap()
+        _ = try waitFor(app, "both discarded") { $0.earlierElsewhere == 0 }
+        XCTAssertFalse(banner.waitForExistence(timeout: 2), "the banner's gone")
     }
 }

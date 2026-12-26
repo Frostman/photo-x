@@ -241,6 +241,8 @@ final class WindowModel {
             // A shoot opened, closed or swapped: its own save status, not the last one's.
             if case .shoot(let now) = screen, case .shoot(let before) = oldValue, now.folder == before.folder { return }
             refreshSaving()
+            // Back at the start: what's unsaved elsewhere, read afresh.
+            if case .start = screen { Task { [app] in await app.refreshEarlier() } }
         }
     }
     /// The open shoot's folder, if any.
@@ -436,6 +438,8 @@ final class WindowModel {
             // Then every photo the queue knows here (this session's writes
             // too, settled or not), through the ordered event stream.
             await queue.announce(in: url, on: volume)
+            // The replay took some on: they're this folder's now.
+            await app.refreshEarlier()
         case .failure(let error):
             releaseAccess()
             app.release(.shoot, for: self)
@@ -1297,6 +1301,9 @@ final class WindowModel {
         /// Any needs a choice in its folder (failed, conflict or leftover),
         /// not just a card, drive or share to answer.
         var needsChoice = false
+        /// Earlier sessions' changes for it, waiting for the folder to be
+        /// opened or the user to discard them (not in `count`).
+        var earlier: [PendingScore] = []
     }
 
     /// Unsaved changes elsewhere, one entry per folder on its volume (two
@@ -1321,14 +1328,46 @@ final class WindowModel {
             // Another photo under the name (or not checked): only opening
             // the folder again helps, not Try again.
             case .failed(.notTheSamePhoto, _): entry.stuck = true; entry.needsChoice = true
+            // A saved server that's unreachable, its next try scheduled.
+            case .failed(let error, _) where error.serverUnreachable && app.serverRetrying(location): entry.stuck = true
             case .failed: entry.stuck = true; entry.failed = true; entry.needsChoice = true
             case .slow: entry.stuck = true
             default: entry.stuck = true; entry.needsChoice = true
             }
             byFolder[key] = entry
         }
+        // Earlier sessions' changes for folders not open here: the open
+        // shoot lists its own, and a window with the folder open does.
+        for record in app.earlierRecords {
+            let location = record.location
+            if let open, location.volume == open.1, SidecarLocation.sameFolder(location.folder, open.0) { continue }
+            if let opening, SidecarLocation.sameFolder(location.folder, opening) { continue }
+            let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
+            let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
+            var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false,
+                                                       openElsewhere: elsewhere)
+            entry.earlier.append(record)
+            byFolder[key] = entry
+        }
         // Still saving in another window's folder: that window shows it.
-        return byFolder.values.filter { $0.stuck || !$0.openElsewhere }.sorted { ($0.name, $0.count) < ($1.name, $1.count) }
+        return byFolder.values.compactMap { entry in
+            var entry = entry
+            if entry.openElsewhere { entry.earlier = [] }
+            return (entry.count > 0 && (entry.stuck || !entry.openElsewhere)) || !entry.earlier.isEmpty ? entry : nil
+        }
+        .sorted { ($0.name, $0.count, $0.earlier.count) < ($1.name, $1.count, $1.earlier.count) }
+    }
+
+    /// Discards earlier sessions' changes listed for other folders, each
+    /// as shown (one changed since stays, listed as it is now).
+    func discardEarlierElsewhere(_ shown: [PendingScore]) {
+        Task {
+            do {
+                try await app.discardEarlier(shown)
+            } catch {
+                lastError = "Couldn’t remove them from this device: \(error)"
+            }
+        }
     }
 
     /// Photos elsewhere whose change needs the user (counted in the open

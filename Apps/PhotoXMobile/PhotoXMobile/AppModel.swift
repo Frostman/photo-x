@@ -128,8 +128,12 @@ final class AppModel {
         servers.onConnection = { [weak self] id, report in
             Task { @MainActor in self?.serverConnected(id, report) }
         }
-        // Demo runs an earlier launch didn't end (it quit mid-demo).
-        Task { [weak self] in await self?.endLeftoverDemos() }
+        // Demo runs an earlier launch didn't end (it quit mid-demo); then
+        // what earlier sessions left unsaved elsewhere.
+        Task { [weak self] in
+            await self?.endLeftoverDemos()
+            await self?.refreshEarlier()
+        }
         // Window life, from the scenes themselves (works for every window,
         // whatever an earlier version saved for it).
         let center = NotificationCenter.default
@@ -388,6 +392,29 @@ final class AppModel {
         // The journal can stop saving inside the queue's own work, where
         // nothing is thrown to a tap.
         if scoringUnavailable == nil { Task { await noteJournalRefusal() } }
+        Task { await refreshEarlier() }
+    }
+
+    /// Earlier sessions' unsaved changes no photo the queue holds is for
+    /// (folders not opened since, and those left for the user), demo runs
+    /// left out: the start screen lists them with Discard. Re-read after
+    /// events, opens and discards (nothing signals a change by itself).
+    private(set) var earlierRecords: [PendingScore] = []
+
+    func refreshEarlier() async {
+        let records = await queue.recordsNotTakenOn.filter { !DemoStore.isSession($0.location.folder) }
+        if records != earlierRecords { earlierRecords = records }
+    }
+
+    /// Discards earlier changes, each as shown (one changed since stays).
+    func discardEarlier(_ shown: [PendingScore]) async throws(PendingScoresJournal.Failure) {
+        do {
+            try await queue.discardJournalRecords(shown)
+        } catch {
+            await refreshEarlier()
+            throw error
+        }
+        await refreshEarlier()
     }
 
     /// Saving stopped on this device (the journal): every window says so
