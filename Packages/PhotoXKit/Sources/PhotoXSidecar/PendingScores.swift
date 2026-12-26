@@ -193,6 +193,13 @@ public final class PendingScoresJournal {
     /// rewritten without it: nothing more is saved this session, so the
     /// refused change is the only one that may come back.
     private(set) var broken = false
+
+    /// Why every change is refused, if it is: the file couldn't be opened
+    /// (`refusing`), or saving stopped this session (`broken`).
+    public var refusal: Failure? {
+        if case .refusing(let failure) = storage { return failure }
+        return broken ? Failure(code: EIO, stopped: true) : nil
+    }
     /// Records were folded at load (one sidecar under two paths): the file
     /// is rewritten with one line per record before anything is appended,
     /// so a folded line can't come back after its record is removed. If

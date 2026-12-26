@@ -1118,33 +1118,39 @@ final class WindowModel {
     /// Forgets unsaved changes for photos that are no longer here.
     func discardStrayChanges() {
         guard case .shoot(let shoot) = screen else { return }
-        discardEarlierChanges(shoot.strayChanges.map(\.location))
+        discardEarlierChanges(shoot.strayChanges)
     }
 
     /// Forgets unsaved changes that can't be matched to their photo.
     func discardUnidentifiedChanges() {
         guard case .shoot(let shoot) = screen else { return }
-        discardEarlierChanges(shoot.unidentifiedChanges.map(\.location))
+        discardEarlierChanges(shoot.unidentifiedChanges)
     }
 
     /// Forgets one earlier session's change that was left for the user.
-    func discardEarlierChange(_ record: PendingScore) { discardEarlierChanges([record.location]) }
+    func discardEarlierChange(_ record: PendingScore) { discardEarlierChanges([record]) }
 
-    private func discardEarlierChanges(_ locations: [SidecarLocation]) {
+    /// Discards each change as it's listed. One changed meanwhile (a tap in
+    /// another window) stays and is listed as it is now, for the user to
+    /// see before discarding it.
+    private func discardEarlierChanges(_ shown: [PendingScore]) {
         guard case .shoot(let shoot) = screen else { return }
         Task {
             do {
-                // Only those discarded: others may have been listed meanwhile,
-                // and one the queue holds again shows as its photo's.
-                let gone = Set(try await queue.discardJournalRecords(locations))
-                if case .shoot(var current) = screen, current.folder == shoot.folder {
-                    current.strayChanges.removeAll { gone.contains($0.location) }
-                    current.unidentifiedChanges.removeAll { gone.contains($0.location) }
-                    current.waitingForUnreadable.removeAll { gone.contains($0.location) }
-                    screen = .shoot(current)
-                }
+                try await queue.discardJournalRecords(shown)
             } catch {
                 lastError = "Couldn’t remove them from this device: \(error)"
+            }
+            // Done or stopped partway, the lists keep what's still left for
+            // the user, as it is now: gone ones go, and one the queue took on
+            // meanwhile shows as its photo's.
+            let now = Dictionary(await queue.recordsNotTakenOn.map { ($0.location, $0) }, uniquingKeysWith: { a, _ in a })
+            func update(_ list: inout [PendingScore]) { list = list.compactMap { now[$0.location] } }
+            if case .shoot(var current) = screen, current.folder == shoot.folder {
+                update(&current.strayChanges)
+                update(&current.unidentifiedChanges)
+                update(&current.waitingForUnreadable)
+                screen = .shoot(current)
             }
         }
     }

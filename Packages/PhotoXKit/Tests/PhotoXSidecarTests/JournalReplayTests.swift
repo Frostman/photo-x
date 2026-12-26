@@ -170,7 +170,7 @@ struct JournalReplayTests {
         #expect(kept.differentPhoto.map(\.location) == [W.location()])
         #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar)
         #expect(try PendingScoresJournal(url: url).records.count == 1, "kept until the user discards it")
-        try await q.discardJournalRecords([W.location()])
+        try await q.discardJournalRecords(kept.differentPhoto)
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 
@@ -353,7 +353,7 @@ struct JournalReplayTests {
         await #expect(throws: PendingScoresJournal.Failure.self) {
             try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: now)
         }
-        try await q.discardJournalRecords([W.location()])
+        try await q.discardJournalRecords(kept.unidentified)
         try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: now)
         await q.idle()
         #expect(try W.fields(fs) == SidecarFields(rating: "4", label: "Red"), "only the new change")

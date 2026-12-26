@@ -511,18 +511,34 @@ public actor SidecarWriteQueue {
         }
     }
 
-    /// Forgets journal records the user discarded (e.g. for a photo that
-    /// is no longer there). Returns the ones forgotten: a record the queue
-    /// took on meanwhile (its photo is queued again) stays, with its photo.
+    /// Forgets journal records the user discarded, each as it was shown
+    /// (e.g. for a photo that is no longer there). Returns the locations
+    /// no longer in the journal. A record the queue took on meanwhile (its
+    /// photo is queued again) stays, with its photo; so does one whose
+    /// change isn't the one shown any more (a tap in another window), to
+    /// be shown again.
     @discardableResult
-    public func discardJournalRecords(_ locations: [SidecarLocation]) throws(PendingScoresJournal.Failure) -> [SidecarLocation] {
+    public func discardJournalRecords(_ shown: [PendingScore]) throws(PendingScoresJournal.Failure) -> [SidecarLocation] {
         try payConfirmsOwed()
         var done: [SidecarLocation] = []
-        for location in locations where photos[location] == nil {
-            try journal.remove(location)
-            done.append(location)
+        for record in shown where photos[record.location] == nil {
+            guard let current = journal.records[record.location] else {
+                // Already gone (an owed confirm settled it): nothing to discard.
+                done.append(record.location)
+                continue
+            }
+            // An owed confirm paid since it was shown dates the record anew:
+            // only the change itself must be the one shown.
+            guard Self.sameChange(current, record) else { continue }
+            try journal.remove(record.location)
+            done.append(record.location)
         }
         return done
+    }
+
+    /// The same change for the same photo, whenever it was last updated.
+    static func sameChange(_ a: PendingScore, _ b: PendingScore) -> Bool {
+        a.location == b.location && a.photo == b.photo && a.intent == b.intent && a.baseline == b.baseline
     }
 
     /// Throws away everything the queue holds for `folder`, on any volume:
@@ -564,6 +580,24 @@ public actor SidecarWriteQueue {
     public var journaledFolders: Set<URL> {
         Set(journal.records.keys.map(\.folder))
     }
+
+    /// Journal records for photos the queue doesn't hold: changes an earlier
+    /// session left for a folder not opened since (replay takes them on
+    /// when it is), and those replay left for the user. Less what an owed
+    /// confirm settled (its baseline is then what that confirm found on
+    /// disk). By folder, then name. To list them; only the user discards
+    /// them (`discardJournalRecords`, which keeps any taken on or changed
+    /// meanwhile).
+    public var recordsNotTakenOn: [PendingScore] {
+        journal.records.values.compactMap { photos[$0.location] == nil ? lessOwed($0) : nil }
+            .sorted { ($0.location.folder.path, $0.location.sidecarName) < ($1.location.folder.path, $1.location.sidecarName) }
+    }
+
+    /// Why every change is refused, if it is: the journal couldn't be
+    /// opened, or saving stopped for this session (a failed append that
+    /// couldn't be taken back). Lasts until PhotoX restarts; a screen keeps
+    /// showing it rather than each refused tap.
+    public var journalRefusal: PendingScoresJournal.Failure? { journal.refusal }
 
     /// Tries every failed photo again (call when the folder is back).
     /// Conflicts and leftovers stay until resolved, and so do writes that
