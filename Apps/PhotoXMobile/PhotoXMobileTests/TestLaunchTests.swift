@@ -214,6 +214,28 @@ struct WindowModelTests {
         #expect(text.contains("<xmp:Rating>2</xmp:Rating>"))
     }
 
+    /// Made on a photo without a capture time (only its size known): not the
+    /// same photo for certain after a relaunch, so it's asked about, never
+    /// written by itself. The user's Apply writes it (over the sidecar as it
+    /// was), and the photo can be scored again.
+    @Test func anEarlierChangeThatIsntCertainIsWrittenOnlyOnApply() async throws {
+        let size = Int64("PhotoX test ARW".utf8.count)
+        let (model, dir, journalURL, record) = try await reopen(made: PhotoCheck(captureTime: nil, imageSize: size), lookupFails: false)
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: journalURL)
+        }
+        #expect(try #require(openShoot(model)).unidentifiedChanges == [record])
+        #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "DSC00002.xmp").path), "nothing written by itself")
+        model.applyEarlierChange(record)
+        try await waitUntil { openShoot(model)?.unidentifiedChanges.isEmpty == true }
+        await model.queue.idle()
+        let text = try String(contentsOf: dir.appending(path: "DSC00002.xmp"), encoding: .utf8)
+        #expect(text.contains("<xmp:Rating>4</xmp:Rating>"))
+        #expect(try PendingScoresJournal(url: journalURL).records.isEmpty)
+        #expect(await model.score(.setRating(Rating(2)!), photo: "dsc00002"))
+    }
+
     /// Discarding one earlier change leaves the others, listed and kept.
     @Test func discardingOneEarlierChangeKeepsTheOthers() async throws {
         let dir = try TestLaunch.makeSyntheticFolder(count: 2, folderName: "WindowModelTests-\(UUID().uuidString)")

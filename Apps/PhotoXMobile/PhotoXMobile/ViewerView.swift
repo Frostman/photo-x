@@ -1882,9 +1882,13 @@ struct UnsavedList: View {
                     }
                     if !shoot.unidentifiedChanges.isEmpty {
                         Section {
-                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain, because its file couldn’t be read (now, or when the change was made). They aren’t written. Open the folder again once its files can be read: the ones that can be matched then are saved. Discard the others.")
+                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain (its file or capture time couldn’t be read, now or when the change was made), so PhotoX doesn’t write them by itself. Apply one if it’s that photo’s change: it’s written only if the sidecar still holds what it did then, otherwise you’re asked again. Discard the others.")
                                 .font(.footnote)
-                            ForEach(shoot.unidentifiedChanges, id: \.location) { earlierRow($0) }
+                            // Changes of two photos merged under one name (an earlier
+                            // build's journal) are only discarded, never applied.
+                            ForEach(shoot.unidentifiedChanges, id: \.location) {
+                                earlierRow($0, canApply: $0.photo != PendingScoresJournal.unmatchable)
+                            }
                             Button("Discard them all", role: .destructive) { app.discardUnidentifiedChanges() }
                         }
                     }
@@ -1904,13 +1908,19 @@ struct UnsavedList: View {
     }
 
     /// An earlier session's change left for the user: its photo's name,
-    /// the score it would set, and Discard for it alone.
-    private func earlierRow(_ record: PendingScore) -> some View {
+    /// the score it would set, and Discard for it alone (and Apply, for one
+    /// that only couldn't be matched for certain).
+    private func earlierRow(_ record: PendingScore, canApply: Bool = false) -> some View {
         let name = String(record.location.sidecarName.dropLast(4))
         return HStack {
             Text("\(name): \(Tile.accessibilityText(score: record.intent.applied(to: record.baseline).score))")
                 .font(.footnote)
             Spacer()
+            if canApply {
+                Button("Apply") { app.applyEarlierChange(record) }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("unsaved.earlier.apply.\(name)")
+            }
             Button("Discard", role: .destructive) { app.discardEarlierChange(record) }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("unsaved.earlier.discard.\(name)")
@@ -1952,7 +1962,7 @@ struct UnsavedList: View {
                 Text(error.description).font(.caption).foregroundStyle(.secondary)
                 if error == .notTheSamePhoto {
                     // Retry all leaves it: only a reopen checks the photo again.
-                    Text("Open the folder again to save the change (Retry all can’t). If another photo now has this name, the change is listed for you to discard.")
+                    Text("Open the folder again to save the change (Retry all can’t). If the photo there can’t be matched to it for certain, you’re asked; if another photo now has this name, the change is listed for you to discard.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button("Discard my change", role: .destructive) { app.resolve(id, .discardChange) }
