@@ -212,12 +212,13 @@ final class DemoTourTests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 5), "the details panel's Settings")
         settings.tap()
         let row = element(app, "settings.demo.tour")
+        let reset = element(app, "settings.demo.resetTips")
         let form = app.collectionViews.firstMatch
-        for _ in 0 ..< 8 where !(row.exists && row.isHittable) { form.swipeUp() }
+        // Scroll to the section's last row (Show tips again), so both are on screen.
+        for _ in 0 ..< 8 where !(row.exists && row.isHittable && reset.exists && reset.isHittable) { form.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5), "Settings → Demo")
         // Show tips again: the start screen's card comes back (done with in UI tests).
-        let reset = element(app, "settings.demo.resetTips")
-        XCTAssertTrue(reset.exists && reset.isEnabled, "tips can be shown again")
+        XCTAssertTrue(reset.waitForExistence(timeout: 5) && reset.isEnabled, "tips can be shown again")
         reset.tap()
         XCTAssertFalse(reset.isEnabled, "and then they will")
         row.tap()
