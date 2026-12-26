@@ -138,13 +138,19 @@ public final class PendingScoresJournal {
         public let code: Int32
         /// A failed append couldn't be cut back.
         var truncateFailed = false
+        /// Saving stopped for this session (`broken`).
+        public var stopped = false
 
         public init(code: Int32) { self.code = code }
-        init(code: Int32, truncateFailed: Bool) {
+        init(code: Int32, truncateFailed: Bool = false, stopped: Bool = false) {
             self.code = code
             self.truncateFailed = truncateFailed
+            self.stopped = stopped
         }
-        public var description: String { "couldn't save the change on this device (\(String(cString: strerror(code))))" }
+        public var description: String {
+            stopped ? "PhotoX can’t save changes on this device any more until it’s restarted (a write to its storage failed); restart PhotoX"
+                : "couldn't save the change on this device (\(String(cString: strerror(code))))"
+        }
     }
 
     private enum Line: Codable {
@@ -154,12 +160,18 @@ public final class PendingScoresJournal {
 
     public let url: URL
     public private(set) var records: [SidecarLocation: PendingScore] = [:]
-    /// Lines this build can't read; carried over on compaction.
-    private var foreignLines: [String] = []
+    /// Lines this build can't read, byte for byte; carried over on compaction.
+    private var foreignLines: [Data] = []
     private var lineCount = 0
     private let compactAfter: Int
-    /// The file ends mid-line (a torn append): the next append starts a new line.
-    private var needsNewline = false
+    /// A compaction's rename may not be durable yet (its folder flush
+    /// failed): the next append flushes the folder first, or is refused,
+    /// so no change lands in a file the folder may not name after a crash.
+    private var folderFlushOwed = false
+    /// A failed append couldn't be taken back out of the file, nor the file
+    /// rewritten without it: nothing more is saved this session, so the
+    /// refused change is the only one that may come back.
+    private(set) var broken = false
     /// Records were folded at load (one sidecar under two paths): the file
     /// is rewritten with one line per record before anything is appended,
     /// so a folded line can't come back after its record is removed. If
@@ -169,9 +181,15 @@ public final class PendingScoresJournal {
     private var foldedAway: [SidecarLocation] = []
 
     /// Opens (or starts) the journal at `url`. Unreadable lines are kept.
-    public init(url: URL, compactAfter: Int = 500) throws(Failure) {
+    public convenience init(url: URL, compactAfter: Int = 500) throws(Failure) {
+        try self.init(url: url, compactAfter: compactAfter, faults: nil)
+    }
+
+    /// `faults`: tests only (`faults`), in place from the load on.
+    init(url: URL, compactAfter: Int = 500, faults: ((Step) -> Int32?)?) throws(Failure) {
         self.url = url
         self.compactAfter = compactAfter
+        self.faults = faults
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -180,10 +198,10 @@ public final class PendingScoresJournal {
         } catch {
             throw Failure(code: EIO)
         }
-        var lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true)
-        // A last line without its newline was being written when the app died.
-        needsNewline = !data.isEmpty && data.last != UInt8(ascii: "\n")
-        if needsNewline, let last = lines.last, Self.decode(last) == nil { lines.removeLast() }
+        var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
+        // A last line without its newline was being written when the app
+        // died (the next append starts on a line of its own).
+        if !data.isEmpty, data.last != UInt8(ascii: "\n"), let last = lines.last, Self.decode(last) == nil { lines.removeLast() }
         // Lines apply by the exact path they name, as the builds that wrote
         // them did: those kept a folder's records under an old and a new
         // mount path apart (a reconnected share), and a removal at one path
@@ -196,7 +214,7 @@ public final class PendingScoresJournal {
             switch Self.decode(line) {
             case .record(let r)?: byPath[exact(r.location)] = r
             case .removed(let l)?: byPath[exact(l)] = nil
-            case nil: foreignLines.append(String(line))   // another version, or damaged: kept
+            case nil: foreignLines.append(Data(line))   // another version, or damaged: kept
             }
         }
         // Then one record per sidecar, oldest first.
@@ -323,7 +341,8 @@ public final class PendingScoresJournal {
         SHA256.hash(data: Data(json.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func decode(_ line: Substring) -> Line? {
+    private static func decode(_ bytes: some Collection<UInt8>) -> Line? {
+        guard let line = String(bytes: bytes, encoding: .utf8) else { return nil }
         let parts = line.split(separator: " ", maxSplits: 2)
         guard parts.count == 3, parts[0] == "v1", parts[1] == checksum(parts[2]) else { return nil }
         return try? JSONDecoder.journal.decode(Line.self, from: Data(parts[2].utf8))
@@ -335,7 +354,16 @@ public final class PendingScoresJournal {
         return "v1 \(checksum(Substring(json))) \(json)\n"
     }
 
+    /// The file steps a test can make fail (`faults`).
+    enum Step: Sendable { case appendWrite, appendFlush, truncate, folderSync, compactWrite, compactRename }
+    /// Tests only: an errno to fail `step` with (nil: go ahead). Called
+    /// just before the step, so a test can also look at the file then.
+    var faults: ((Step) -> Int32?)?
+
+    private func fault(_ step: Step) -> Int32? { faults?(step) }
+
     private func append(_ line: Line) throws(Failure) {
+        if broken { throw Failure(code: EIO, stopped: true) }
         // Compaction rewrites only what's already saved; the new line is
         // then appended like any other.
         // Compact once the file holds about twice what's live; a failed
@@ -355,17 +383,29 @@ public final class PendingScoresJournal {
             lines += foldedAway.map { .removed($0) }
         }
         lines.append(line)
-        var text = needsNewline ? "\n" : ""
+        var text = ""
         for l in lines { text += try Self.encode(l) }
         do {
-            try Self.appendDurably(Data(text.utf8), to: url)
+            try appendDurably(Data(text.utf8), to: url)
         } catch {
-            // `appendDurably` cut the file back; if that failed, a torn
-            // tail may remain: start the next line on a fresh one.
-            if error.truncateFailed { needsNewline = true }
+            if error.truncateFailed {
+                // The refused lines couldn't be cut back off and may be in
+                // the file whole, to come back at the next launch: rewrite it
+                // from what's saved. If even that fails, save nothing more.
+                do {
+                    try compact()
+                    // Until the folder names the rewritten file durably, the
+                    // old one (with the refused lines) may come back.
+                    if folderFlushOwed {
+                        try syncFolder(url.deletingLastPathComponent())
+                        folderFlushOwed = false
+                    }
+                } catch {
+                    broken = true
+                }
+            }
             throw error
         }
-        needsNewline = false
         lineCount += lines.count
         if mustCompact {
             mustCompact = false
@@ -376,18 +416,19 @@ public final class PendingScoresJournal {
     /// Rewrites the file with one line per record (plus kept lines this
     /// build can't read), through a temp file, flush and rename.
     private func compact() throws(Failure) {
-        var text = foreignLines.map { $0 + "\n" }.joined()
+        var data = Data()
+        for line in foreignLines { data += line + Data("\n".utf8) }
         for r in records.values.sorted(by: { $0.location.sidecarName < $1.location.sidecarName }) {
-            text += try Self.encode(.record(r))
+            data += Data(try Self.encode(.record(r)).utf8)
         }
         let temp = url.deletingLastPathComponent().appending(path: "." + url.lastPathComponent + ".compact")
-        try Self.writeNew(Data(text.utf8), to: temp)
+        try writeNew(data, to: temp)
+        if let e = fault(.compactRename) { throw Failure(code: e) }
         guard rename(temp.path, url.path) == 0 else { throw Failure(code: errno) }
-        // Old or new, the file holds every saved record: a failed folder
-        // flush here loses nothing.
-        _ = try? Self.syncFolder(url.deletingLastPathComponent())
+        // Old or new, the file holds every saved record, so a failed folder
+        // flush loses nothing yet; the next append owes it (`folderFlushOwed`).
+        folderFlushOwed = (try? syncFolder(url.deletingLastPathComponent())) == nil
         lineCount = foreignLines.count + records.count
-        needsNewline = false
         mustCompact = false
         foldedAway = []
     }
@@ -418,7 +459,7 @@ public final class PendingScoresJournal {
 
     /// Appends and flushes; on any failure cuts the file back to its old
     /// length, so a refused change leaves nothing behind.
-    private static func appendDurably(_ data: Data, to url: URL) throws(Failure) {
+    private func appendDurably(_ data: Data, to url: URL) throws(Failure) {
         let folder = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let fd = open(url.path, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
@@ -432,18 +473,22 @@ public final class PendingScoresJournal {
         var data = data
         if oldSize > 0 {
             var last: UInt8 = 0
-            if pread(fd, &last, 1, oldSize - 1) == 1, last != UInt8(ascii: "\n"), data.first != UInt8(ascii: "\n") {
-                data = Data("\n".utf8) + data
-            }
+            let n = pread(fd, &last, 1, oldSize - 1)
+            guard n == 1 else { throw Failure(code: n < 0 ? errno : EIO) }
+            if last != UInt8(ascii: "\n") { data = Data("\n".utf8) + data }
         }
-        var failure = writeAll(fd, data)
+        // The file's name must be durable before a change lands in it.
+        if folderFlushOwed {
+            try syncFolder(folder)
+            folderFlushOwed = false
+        }
+        var failure = fault(.appendWrite) ?? Self.writeAll(fd, data)
         if failure == nil {
-            let e = flush(fd)
+            let e = fault(.appendFlush) ?? Self.flush(fd)
             if e != 0 { failure = e }
         }
         if let failure {
-            let cut = ftruncate(fd, oldSize) == 0 && flush(fd) == 0
-            throw Failure(code: failure, truncateFailed: !cut)
+            throw Failure(code: failure, truncateFailed: !cutBack(fd, to: oldSize))
         }
         // A new file is durable only once its folder entry is; if that
         // flush fails, take the line back out so a refused change can't
@@ -452,27 +497,32 @@ public final class PendingScoresJournal {
             do {
                 try syncFolder(folder)
             } catch {
-                let cut = ftruncate(fd, 0) == 0 && flush(fd) == 0
-                throw Failure(code: error.code, truncateFailed: !cut)
+                throw Failure(code: error.code, truncateFailed: !cutBack(fd, to: 0))
             }
         }
     }
 
+    /// Cuts a failed append back off the file; false if that failed.
+    private func cutBack(_ fd: Int32, to size: off_t) -> Bool {
+        fault(.truncate) == nil && ftruncate(fd, size) == 0 && Self.flush(fd) == 0
+    }
+
     /// Writes a fresh file (replacing any stale one) and flushes it.
-    private static func writeNew(_ data: Data, to url: URL) throws(Failure) {
+    private func writeNew(_ data: Data, to url: URL) throws(Failure) {
         let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Failure(code: errno) }
         defer { close(fd) }
-        if let e = writeAll(fd, data) { throw Failure(code: e) }
-        let e = flush(fd)
+        if let e = fault(.compactWrite) ?? Self.writeAll(fd, data) { throw Failure(code: e) }
+        let e = Self.flush(fd)
         if e != 0 { throw Failure(code: e) }
     }
 
-    private static func syncFolder(_ folder: URL) throws(Failure) {
+    private func syncFolder(_ folder: URL) throws(Failure) {
+        if let e = fault(.folderSync) { throw Failure(code: e) }
         let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw Failure(code: errno) }
         defer { close(fd) }
-        let e = flush(fd)
+        let e = Self.flush(fd)
         if e != 0 { throw Failure(code: e) }
     }
 }
