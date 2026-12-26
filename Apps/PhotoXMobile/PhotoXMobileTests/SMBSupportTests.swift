@@ -263,7 +263,7 @@ struct SMBServerTests {
         do {
             _ = try folder.createNew("DSC00001.xmp", contents: Data("b".utf8))
             Issue.record("created over an existing sidecar")
-        } catch let error as FileSystemError {
+        } catch {
             #expect(error.operation == .create && error.code == EEXIST)
         }
         _ = try folder.createNew(".DSC00001.xmp.photox-next", contents: Data("b".utf8))
