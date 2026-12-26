@@ -4,6 +4,7 @@ import ImageIO
 import PhotoXExport
 import PhotoXFiles
 import PhotoXModel
+import PhotoXSidecar
 import UIKit
 import UniformTypeIdentifiers
 
@@ -37,6 +38,10 @@ import UniformTypeIdentifiers
 /// - `-PhotoXFilterBar YES`: the filter bar starts open.
 /// - `-PhotoXUnsavedList YES`: the grid opens the unsaved-scores list (its
 ///   bar's buttons are checked in every pose).
+/// - `-PhotoXEarlierChanges YES`: with a synthetic fixture, the fresh
+///   journal starts with three changes from "earlier": two for photos not
+///   in the folder (DSC09001, DSC09002) and one for DSC00001 made when its
+///   capture time couldn't be read (can't be matched for certain).
 /// - `-PhotoXExportTarget empty|existing|source`: the Export page starts
 ///   with a target chosen (no picker): a fresh empty folder in the app's
 ///   temp directory; one holding a copy of DSC00001.HIF (identical), a
@@ -87,6 +92,7 @@ enum TestLaunch {
         var filterDays: [String] = []
         var filterBar = false
         var unsavedList = false
+        var earlierChanges = false
         var exportTarget: String?
         var exportScoreLands: String?
         var exportReaskDelayMs = 0
@@ -139,6 +145,8 @@ enum TestLaunch {
                 options.filterBar = value == "YES" || value == "1" || value == "true"
             case "-PhotoXUnsavedList":
                 options.unsavedList = value == "YES" || value == "1" || value == "true"
+            case "-PhotoXEarlierChanges":
+                options.earlierChanges = value == "YES" || value == "1" || value == "true"
             case "-PhotoXServer":
                 options.server = value
             case "-PhotoXServerID":
@@ -268,8 +276,34 @@ enum TestLaunch {
         guard current.uiTest else { return AppModel.defaultJournalURL }
         let url = FileManager.default.temporaryDirectory.appending(path: "PhotoXUITest-pending-scores.log")
         try? FileManager.default.removeItem(at: url)
+        if current.earlierChanges, case .synthetic? = current.fixture { seedEarlierChanges(in: url) }
         return url
     }()
+
+    /// `-PhotoXEarlierChanges`: journal records for the synthetic fixture's
+    /// folder (the same path each launch), as an earlier session left them.
+    @MainActor private static func seedEarlierChanges(in url: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PhotoXFixture-synthetic", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let volume = try? LocalFileSystem().volumeIdentity(of: dir), let journal = try? PendingScoresJournal(url: url) else {
+            assertionFailure("earlier changes: no journal")
+            return
+        }
+        let four = SidecarIntent.rating(of: Score(rating: Rating(4)!))
+        let arw = Int64("PhotoX test ARW".utf8.count)
+        let records: [(String, PhotoCheck)] = [
+            ("DSC09001.xmp", PhotoCheck(captureTime: nil, imageSize: 999)),
+            ("DSC09002.xmp", PhotoCheck(captureTime: nil, imageSize: 999)),
+            ("DSC00001.xmp", PhotoCheck(captureTime: nil, imageSize: arw)),
+        ]
+        for (name, check) in records {
+            do {
+                try journal.record(four, at: SidecarLocation(folder: dir, volume: volume, sidecarName: name), photo: check, baseline: .empty)
+            } catch {
+                assertionFailure("earlier changes: \(error)")
+            }
+        }
+    }
 
     /// Labs' saved results: fresh in UI tests (the history is capped, so a
     /// simulator that has run many tests would otherwise stop counting).

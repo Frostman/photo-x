@@ -1,0 +1,92 @@
+import XCTest
+
+/// Unsaved changes from an earlier session that are never written by
+/// themselves (their photo is gone, or can't be matched for certain): the
+/// unsaved-scores list shows each with its score, and "Discard them all"
+/// asks first. Checks the model (test snapshot) and the visible list.
+final class EarlierChangesTests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    private struct Snapshot: Decodable {
+        var screen: String
+        var unsaved: Int?
+    }
+
+    @MainActor
+    private func snapshot(_ app: XCUIApplication) throws -> Snapshot {
+        let element = app.descendants(matching: .any)["test.snapshot"]
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "test snapshot missing")
+        let json = try XCTUnwrap(element.value as? String)
+        return try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+    }
+
+    @MainActor
+    private func waitFor(_ app: XCUIApplication, _ what: String, timeout: TimeInterval = 10,
+                         _ check: (Snapshot) -> Bool) throws -> Snapshot {
+        let end = Date().addingTimeInterval(timeout)
+        var s = try snapshot(app)
+        while !check(s), Date() < end {
+            Thread.sleep(forTimeInterval: 0.1)
+            s = try snapshot(app)
+        }
+        XCTAssertTrue(check(s), "\(what): \(s)")
+        return s
+    }
+
+    @MainActor
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id].firstMatch
+    }
+
+    @MainActor
+    private func screenshot(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.name
+        shot.name = "\(name)-\(device)"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    /// Two changes for photos not in the folder and one that can't be
+    /// matched: each list's "Discard them all" discards nothing until it's
+    /// confirmed, then only that list.
+    @MainActor
+    func testDiscardThemAllAsksFirst() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:4", "-PhotoXUnsavedList", "YES",
+                               "-PhotoXEarlierChanges", "YES"]
+        app.launch()
+        _ = try waitFor(app, "three earlier changes listed", timeout: 20) { $0.unsaved == 3 }
+        for name in ["DSC09001", "DSC09002", "DSC00001"] {
+            XCTAssertTrue(element(app, "unsaved.earlier.\(name)").waitForExistence(timeout: 5), "\(name) listed")
+        }
+        screenshot(app, "earlier-changes")
+
+        // Gone from the folder: asks first, with the count.
+        let stray = element(app, "unsaved.earlier.discardAll.stray")
+        XCTAssertTrue(stray.waitForExistence(timeout: 5))
+        stray.tap()
+        let confirm = element(app, "unsaved.earlier.discardAll.confirm")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "asks before discarding")
+        XCTAssertTrue(app.staticTexts["Discard 2 unsaved scores?"].exists, "says how many")
+        screenshot(app, "earlier-changes-confirm")
+        XCTAssertEqual(try snapshot(app).unsaved, 3, "nothing discarded before it's confirmed")
+        confirm.tap()
+        _ = try waitFor(app, "the two discarded") { $0.unsaved == 1 }
+        XCTAssertFalse(element(app, "unsaved.earlier.DSC09001").exists)
+        XCTAssertFalse(element(app, "unsaved.earlier.DSC09002").exists)
+        XCTAssertTrue(element(app, "unsaved.earlier.DSC00001").exists, "the other list's change stays")
+
+        // Can't be matched for certain: never applied, only discarded.
+        XCTAssertFalse(element(app, "unsaved.earlier.apply.DSC00001").exists, "no Apply")
+        let unidentified = element(app, "unsaved.earlier.discardAll.unidentified")
+        XCTAssertTrue(unidentified.waitForExistence(timeout: 5))
+        unidentified.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Discard 1 unsaved score?"].exists)
+        XCTAssertEqual(try snapshot(app).unsaved, 1)
+        confirm.tap()
+        _ = try waitFor(app, "all discarded") { $0.unsaved == 0 }
+        XCTAssertFalse(element(app, "unsaved.earlier.DSC00001").exists)
+    }
+}
