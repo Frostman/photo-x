@@ -79,8 +79,9 @@ struct QueueRegressionTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let took = ContinuousClock.now - start
-        // Well under the delay (a busy test machine is slow, never 6 s slow).
-        #expect(took < .seconds(2), "second photo waited \(took)")
+        // Well under the 6 s delay: a busy simulator, with the model tests
+        // running alongside, has taken 2.1 s; the bug waits the whole 6.
+        #expect(took < .seconds(4), "second photo waited \(took)")
         await q.idle()
     }
 
