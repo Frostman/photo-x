@@ -81,8 +81,27 @@ public struct LeftoverTemp: Sendable, Equatable {
     /// What the interrupted write would have stored; nil when the temp file
     /// is empty or doesn't parse (the write died before it was complete).
     public var intended: SidecarFields?
-    /// What the sidecar holds now; nil when it can't be read or parsed.
+    /// What the sidecar holds now; nil when it can't be read or parsed
+    /// (empty when there is none: see `sidecarMissing`).
     public var onDisk: SidecarFields?
+    /// There's no sidecar at all.
+    public var sidecarMissing = false
+
+    /// The temp file is a whole sidecar and there's no sidecar: it may be
+    /// the sidecar's only copy (a rename-over that removed the old one
+    /// first, cut off), or a first save cut off before its rename. It's
+    /// restored, not applied (`SidecarWriter.restoreLeftover`), and a
+    /// Discard says what it removes.
+    public var isOnlyCopy: Bool { sidecarMissing && intended != nil }
+}
+
+/// What `SidecarWriter.restoreLeftover` did.
+public enum LeftoverRestore: Sendable, Equatable {
+    /// The temp file is the sidecar now, holding these fields (read back).
+    case restored(SidecarFields)
+    /// Not done: the temp file isn't the one the user was shown, a sidecar
+    /// appeared, or it's gone (nil). Nothing changed.
+    case notAsShown(LeftoverTemp?)
 }
 
 public enum SidecarWriteResult: Sendable, Equatable {
@@ -148,6 +167,8 @@ public enum SidecarWriteError: Error, Sendable, Equatable, CustomStringConvertib
 /// temp file only when it created it in the same call, when it's empty and
 /// this write's own earlier attempt created it (`removeEmptyTemp`), or when
 /// the user chose Apply or Discard for a leftover one (`SidecarWriteQueue`).
+/// A leftover that's the sidecar's only copy is renamed into place when the
+/// user chooses Restore (`restoreLeftover`), never over a sidecar.
 ///
 /// One write: open the folder and check its volume; refuse if an earlier
 /// write's temp file is there (unless it's that empty one); read the
@@ -263,6 +284,44 @@ public enum SidecarWriter {
         }
     }
 
+    /// The user chose to restore a leftover that's the sidecar's only copy
+    /// (`LeftoverTemp.isOnlyCopy`), as shown (`shown`, its fields): renames
+    /// it into place as the sidecar, only while there's still no sidecar
+    /// (never replacing one; checked first where the volume can't rename
+    /// exclusively), flushes the folder and reads it back. `mainFile`: as
+    /// `write`'s, the photo must still be the one the folder showed.
+    public static func restoreLeftover(at location: SidecarLocation, shown: SidecarFields,
+                                       using fs: some SidecarFileSystem,
+                                       mainFile: FileFingerprint? = nil) throws -> LeftoverRestore {
+        guard SidecarName.isSidecar(location.sidecarName) else { throw SidecarWriteError.refused("not a sidecar name") }
+        return try inFolder(location, fs) { folder in
+            if let mainFile {
+                let now = try folder.fingerprint(of: mainFile.name)
+                guard let now, now.sameContents(as: mainFile) else { throw SidecarWriteError.notTheSamePhoto }
+            }
+            guard try folder.exists(location.tempName) else { return .notAsShown(nil) }
+            let now = try leftover(folder, location)
+            guard now.isOnlyCopy, now.intended == shown else { return .notAsShown(now) }
+            if try renameNew(folder, location.tempName, location.sidecarName) != nil {
+                // A sidecar appeared meanwhile: left as it is, the temp too.
+                return .notAsShown(try leftover(folder, location))
+            }
+            // Renamed: from here a failure may leave it in place (the
+            // queue treats finding it later as its own restore).
+            let data: Data?
+            do {
+                _ = try folder.sync()
+                data = try folder.read(location.sidecarName)
+            } catch let e as FileSystemError {
+                throw SidecarWriteError.notConfirmed(e)
+            }
+            guard let data, let back = try? SidecarEditor.read(data), back == shown else {
+                throw SidecarWriteError.readBackMismatch
+            }
+            return .restored(back)
+        }
+    }
+
     /// The user chose Discard: removes the leftover temp file, nothing else.
     public static func discardLeftover(at location: SidecarLocation, using fs: some SidecarFileSystem) throws {
         try inFolder(location, fs) { folder in
@@ -312,7 +371,8 @@ public enum SidecarWriter {
         return LeftoverTemp(
             tempName: location.tempName,
             intended: tempData.flatMap { try? SidecarEditor.read($0) },
-            onDisk: sidecar.map { try? SidecarEditor.read($0) } ?? .empty)
+            onDisk: sidecar.map { try? SidecarEditor.read($0) } ?? .empty,
+            sidecarMissing: sidecar == nil)
     }
 
     /// Removes the temp file this same write created, after a failed step.

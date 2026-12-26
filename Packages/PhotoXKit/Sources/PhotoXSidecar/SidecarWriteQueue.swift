@@ -102,6 +102,10 @@ public actor SidecarWriteQueue {
         /// Leftover: queue what the interrupted write intended (merged under
         /// any newer changes), remove the temp file, then write.
         case applyLeftover
+        /// Leftover that's the sidecar's only copy (`LeftoverTemp.isOnlyCopy`):
+        /// rename it into place as the sidecar (never over one that
+        /// appeared), then write the pending changes over it as usual.
+        case restoreLeftover
     }
 
     /// The photo's image file as the folder showed it, checked before each
@@ -167,7 +171,7 @@ public actor SidecarWriteQueue {
         /// fields out of this: the user's value stays even if it's the
         /// leftover's.
         var applying = SidecarIntent()
-        /// The leftover the user decided on (Apply or Discard), as shown:
+        /// The leftover the user decided on (Apply, Discard or Restore), as shown:
         /// a different one found when the worker gets to it (another
         /// device's interrupted write replaced it) is shown again instead.
         var leftoverShown: LeftoverTemp?
@@ -337,8 +341,12 @@ public actor SidecarWriteQueue {
             state.baseline = onDisk
             state.blocked = nil
             state.slow = false
-        case .discardLeftover, .applyLeftover:
+        case .discardLeftover, .applyLeftover, .restoreLeftover:
             guard case .leftover(let shown) = state.blocked else { return false }
+            // Restored only when it's the only copy; never applied then (that
+            // would remove it).
+            if resolution == .restoreLeftover, !shown.isOnlyCopy { return false }
+            if resolution == .applyLeftover, shown.isOnlyCopy { return false }
             state.leftoverShown = shown
             if resolution == .discardLeftover, !state.fromLeftover.isEmpty {
                 // An earlier Apply's fields that couldn't be undone: out
@@ -726,6 +734,86 @@ public actor SidecarWriteQueue {
             }
             photos[location] = state
             emit(location)
+        } else if action == .restoreLeftover {
+            // The leftover that's the sidecar's only copy, as shown, renamed
+            // into place; then any pending change is written over it below.
+            let shown = state.leftoverShown?.intended ?? nil
+            state.leftoverShown = nil
+            // Only beside the photo the folder showed, as any write.
+            let file: FileFingerprint?
+            switch state.mainFile {
+            case .unchecked: file = nil
+            case .file(let f): file = f
+            case .unknown:
+                state.inFlight = false
+                state.blocked = .failed(.notTheSamePhoto)
+                state.recheck = true
+                state.slow = false
+                photos[location] = state
+                emit(location)
+                return
+            }
+            photos[location] = state
+            let outcome: Result<LeftoverRestore, any Error> = await BlockingIO.run(on: io) {
+                Result {
+                    guard let shown else { return .notAsShown(try SidecarWriter.leftover(at: target, using: fs)) }
+                    return try SidecarWriter.restoreLeftover(at: target, shown: shown, using: fs, mainFile: file)
+                }
+            }
+            state = photos[location]!
+            switch outcome {
+            case .success(.restored(let fields)):
+                // What the sidecar holds now: the next write's base.
+                state.baseline = fields
+                state.mayHaveLanded = nil
+                state.fromLeftover = SidecarIntent()
+            case .success(.notAsShown(let temp?)):
+                // Changed since it was shown (or a sidecar appeared): shown
+                // again as it is now; nothing done.
+                state.inFlight = false
+                state.slow = false
+                state.blocked = .leftover(temp)
+                photos[location] = state
+                emit(location)
+                return
+            case .success(.notAsShown(nil)):
+                // Gone: nothing to restore. Any pending change is written
+                // below, checked against the disk as always.
+                break
+            case .failure(let error):
+                let writeError = error as? SidecarWriteError
+                    ?? .io(FileSystemError(.rename, name: location.sidecarName, code: EIO))
+                switch writeError {
+                case .notConfirmed, .readBackMismatch:
+                    // Renamed, then unconfirmed: finding it there later is
+                    // our own restore, not another app's change.
+                    state.mayHaveLanded = shown
+                case .io(let e) where e.operation == .rename:
+                    // The rename's reply was lost: it may have happened.
+                    state.mayHaveLanded = shown
+                case .notTheSamePhoto:
+                    // Another photo under the name: only a reopen checks again.
+                    state.recheck = true
+                default:
+                    break
+                }
+                state.inFlight = false
+                state.slow = false
+                state.blocked = .failed(writeError)
+                photos[location] = state
+                emit(location)
+                return
+            }
+            if pending(location).isEmpty {
+                state.inFlight = false
+                state.slow = false
+                photos[location] = state
+                emit(location)
+                forgetIfDone(location)
+                return
+            }
+            photos[location] = state
+            emit(location)
         } else if let action {
             // A leftover decision first, through the same serial path.
             // Read the leftover; for Apply, journal what it meant (under
@@ -736,7 +824,8 @@ public actor SidecarWriteQueue {
             state = photos[location]!
             let shown = state.leftoverShown
             state.leftoverShown = nil
-            if case .success(let temp?) = found, let shown, temp.intended != shown.intended {
+            if case .success(let temp?) = found, let shown,
+               temp.intended != shown.intended || temp.isOnlyCopy != shown.isOnlyCopy {
                 // Not the leftover the user decided on: shown again, and
                 // nothing of it is applied or removed.
                 state.inFlight = false

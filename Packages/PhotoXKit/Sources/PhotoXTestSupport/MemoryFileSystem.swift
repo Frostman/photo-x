@@ -140,6 +140,16 @@ public final class MemoryFileSystem: SidecarFileSystem, @unchecked Sendable {
         }
     }
 
+    /// Removes a file, durably (another app or a card's own rename deleting it).
+    public func delete(_ path: String) {
+        state.withLock {
+            let p = Self.normalized(path)
+            $0.files[p] = nil
+            $0.durable[p] = nil
+            $0.synced.remove(p)
+        }
+    }
+
     /// Makes every call on `path` (a file or a folder) throw `error`.
     public func fail(_ path: String, with error: FileSystemError) {
         state.withLock { $0.failures[Self.normalized(path)] = error }
