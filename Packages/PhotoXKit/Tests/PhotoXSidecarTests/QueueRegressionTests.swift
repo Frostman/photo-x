@@ -68,18 +68,19 @@ struct QueueRegressionTests {
         let fs = W.card()
         fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
         fs.failNext(.write, name: ".DSC00001.xmp.photox-next", code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.seconds(3)])
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.seconds(6)])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         while !fs.counts.writeSteps.contains("write .DSC00001.xmp.photox-next") { try await Task.sleep(for: .milliseconds(5)) }
         try await Task.sleep(for: .milliseconds(100))   // the worker is now in its retry sleep
         let start = ContinuousClock.now
         try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: Self.green4)
         while try W.fields(fs, "DSC00002.xmp") != SidecarFields(rating: "5", label: "Green"),
-              ContinuousClock.now - start < .seconds(5) {
+              ContinuousClock.now - start < .seconds(8) {
             try await Task.sleep(for: .milliseconds(10))
         }
         let took = ContinuousClock.now - start
-        #expect(took < .milliseconds(500), "second photo waited \(took)")
+        // Well under the delay (a busy test machine is slow, never 6 s slow).
+        #expect(took < .seconds(2), "second photo waited \(took)")
         await q.idle()
     }
 

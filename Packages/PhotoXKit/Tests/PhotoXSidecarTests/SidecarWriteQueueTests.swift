@@ -285,11 +285,13 @@ struct SidecarWriteQueueTests {
         let fs = W.card()
         fs.add(W.folder.appending(path: "DSC00002.xmp").path, data: W.oldSidecar)
         fs.failNext(.write, name: ".DSC00001.xmp.photox-next", code: EIO)
-        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.milliseconds(300)])
+        // A delay well past the wait below, so a busy test machine can't
+        // let the first photo's retry land before the check.
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), retryDelays: [.seconds(3)])
         try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
         try await q.enqueue(W.five, at: W.location("DSC00002.xmp"), shownOnDisk: Self.green4)
         // The second photo lands while the first waits out its delay.
-        for _ in 0 ..< 100 where try W.fields(fs, "DSC00002.xmp") != Self.five {
+        for _ in 0 ..< 150 where try W.fields(fs, "DSC00002.xmp") != Self.five {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(try W.fields(fs, "DSC00002.xmp") == Self.five)
@@ -521,10 +523,15 @@ struct SidecarWriteQueueTests {
         #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar)
     }
 
-    @Test func remainingKeepsFieldsChangedDuringTheWrite() {
-        let written = SidecarIntent(rating: .some("5"))
+    /// After a verified write, a field stays pending only while the disk
+    /// doesn't hold its value: one changed during the write to what's there
+    /// anyway (clearing a label the file doesn't have) is settled, as the
+    /// journal's confirm settles it.
+    @Test func aFieldTheDiskAlreadyHoldsIsSettled() {
         let pending = SidecarIntent(rating: .some("2"), label: .some("Red"))
-        #expect(SidecarWriteQueue.remaining(pending, after: written, onDisk: SidecarFields(rating: "5")) == pending)
-        #expect(SidecarWriteQueue.remaining(written, after: written, onDisk: SidecarFields(rating: "5")) == SidecarIntent())
+        #expect(pending.notYet(on: SidecarFields(rating: "5")) == pending)
+        #expect(SidecarIntent(rating: .some("5")).notYet(on: SidecarFields(rating: "5")) == SidecarIntent())
+        let cleared = SidecarIntent(rating: .some("1"), label: .some(nil))
+        #expect(cleared.notYet(on: SidecarFields(rating: "3")) == SidecarIntent(rating: .some("1")))
     }
 }

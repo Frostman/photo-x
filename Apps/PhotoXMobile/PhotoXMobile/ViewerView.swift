@@ -1845,6 +1845,11 @@ struct UnsavedBanner: View {
 struct UnsavedList: View {
     @Environment(WindowModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    /// Which list's "Discard them all" waits for its confirmation.
+    @State private var confirmingDiscard: EarlierList?
+
+    /// The lists of earlier changes that can be discarded all at once.
+    enum EarlierList { case stray, unidentified }
 
     var body: some View {
         NavigationStack {
@@ -1859,7 +1864,7 @@ struct UnsavedList: View {
                             Text("\(shoot.strayChanges.count) unsaved change(s) from earlier belong to photos that are gone from this folder or have changed (for example, another photo now has the same name). They won’t be written.")
                                 .font(.footnote)
                             ForEach(shoot.strayChanges, id: \.location) { earlierRow($0) }
-                            Button("Discard them all", role: .destructive) { app.discardStrayChanges() }
+                            discardAllButton(.stray)
                         }
                     }
                     let elsewhere = app.unsavedElsewhere.filter(\.stuck)
@@ -1876,20 +1881,17 @@ struct UnsavedList: View {
                     }
                     if !shoot.waitingForUnreadable.isEmpty {
                         Section {
-                            Text("\(shoot.waitingForUnreadable.count) unsaved change(s) from earlier wait for a sidecar that can’t be read: \(shoot.waitingForUnreadable.map { String($0.location.sidecarName.dropLast(4)) }.joined(separator: ", ")). They stay on this device until it can be read.")
+                            Text("\(shoot.waitingForUnreadable.count) unsaved change(s) from earlier wait for a sidecar that can’t be read. They stay on this device until it can be read (open the folder again then), unless you discard them.")
                                 .font(.footnote)
+                            ForEach(shoot.waitingForUnreadable, id: \.location) { earlierRow($0) }
                         }
                     }
                     if !shoot.unidentifiedChanges.isEmpty {
                         Section {
-                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain (its file or capture time couldn’t be read, now or when the change was made), so PhotoX doesn’t write them by itself. Apply one if it’s that photo’s change: it’s written only if the sidecar still holds what it did then, otherwise you’re asked again. Discard the others.")
+                            Text("\(shoot.unidentifiedChanges.count) unsaved change(s) from earlier can’t be matched to their photo for certain (its file or capture time couldn’t be read, now or when the change was made). The file may have changed or be another photo, so they aren’t written. If a photo should keep one of these scores, discard the change and score the photo again.")
                                 .font(.footnote)
-                            // Changes of two photos merged under one name (an earlier
-                            // build's journal) are only discarded, never applied.
-                            ForEach(shoot.unidentifiedChanges, id: \.location) {
-                                earlierRow($0, canApply: $0.photo != PendingScoresJournal.unmatchable)
-                            }
-                            Button("Discard them all", role: .destructive) { app.discardUnidentifiedChanges() }
+                            ForEach(shoot.unidentifiedChanges, id: \.location) { earlierRow($0) }
+                            discardAllButton(.unidentified)
                         }
                     }
                 }
@@ -1907,20 +1909,42 @@ struct UnsavedList: View {
         }
     }
 
+    /// A list's "Discard them all": asks first, from the button itself (on
+    /// iPad the question points at it).
+    private func discardAllButton(_ list: EarlierList) -> some View {
+        Button("Discard them all", role: .destructive) { confirmingDiscard = list }
+            .accessibilityIdentifier("unsaved.earlier.discardAll.\(list == .stray ? "stray" : "unidentified")")
+            .confirmationDialog(discardTitle(list), isPresented: Binding(
+                get: { confirmingDiscard == list }, set: { if !$0 { confirmingDiscard = nil } }
+            ), titleVisibility: .visible) {
+                Button("Discard them all", role: .destructive) {
+                    switch list {
+                    case .stray: app.discardStrayChanges()
+                    case .unidentified: app.discardUnidentifiedChanges()
+                    }
+                }
+                .accessibilityIdentifier("unsaved.earlier.discardAll.confirm")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("They’re never written to the photos, and this can’t be undone.")
+            }
+    }
+
+    /// "Discard N unsaved scores?" for `list`.
+    private func discardTitle(_ list: EarlierList) -> String {
+        guard case .shoot(let shoot) = app.screen else { return "" }
+        let count = list == .stray ? shoot.strayChanges.count : shoot.unidentifiedChanges.count
+        return "Discard \(count) unsaved \(count == 1 ? "score" : "scores")?"
+    }
+
     /// An earlier session's change left for the user: its photo's name,
-    /// the score it would set, and Discard for it alone (and Apply, for one
-    /// that only couldn't be matched for certain).
-    private func earlierRow(_ record: PendingScore, canApply: Bool = false) -> some View {
+    /// the score it would set, and Discard for it alone.
+    private func earlierRow(_ record: PendingScore) -> some View {
         let name = String(record.location.sidecarName.dropLast(4))
         return HStack {
             Text("\(name): \(Tile.accessibilityText(score: record.intent.applied(to: record.baseline).score))")
                 .font(.footnote)
             Spacer()
-            if canApply {
-                Button("Apply") { app.applyEarlierChange(record) }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("unsaved.earlier.apply.\(name)")
-            }
             Button("Discard", role: .destructive) { app.discardEarlierChange(record) }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("unsaved.earlier.discard.\(name)")
@@ -1962,7 +1986,7 @@ struct UnsavedList: View {
                 Text(error.description).font(.caption).foregroundStyle(.secondary)
                 if error == .notTheSamePhoto {
                     // Retry all leaves it: only a reopen checks the photo again.
-                    Text("Open the folder again to save the change (Retry all can’t). If the photo there can’t be matched to it for certain, you’re asked; if another photo now has this name, the change is listed for you to discard.")
+                    Text("Open the folder again to save the change (Retry all can’t). If the photo there can’t be matched to it for certain, or another photo now has this name, the change is listed for you to discard.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button("Discard my change", role: .destructive) { app.resolve(id, .discardChange) }

@@ -72,8 +72,9 @@ public struct PendingScore: Sendable, Equatable, Codable {
         /// Another photo now has this name: never written; ask the user.
         case differentPhoto
         /// Whether the photo now at this name is the one the change was made
-        /// on isn't certain (`PhotoCheck.sameAs`): never written by itself;
-        /// kept until a later open can tell, or the user applies or discards it.
+        /// on isn't certain (`PhotoCheck.sameAs`): the file may have changed
+        /// or be another photo's, so it's never written; kept until a later
+        /// open can tell, or the user discards it.
         case unidentified
     }
 
@@ -133,9 +134,11 @@ extension SidecarIntent: Codable {
 ///
 /// File format: one line per change, `v1 <checksum> <json>`, where the JSON
 /// is the photo's whole record (or a removal). The last line per photo
-/// wins. A torn last line (the app died mid-append, no newline) is skipped.
-/// Every other line this build can't read (another version, damage) is
-/// kept as it is, never dropped. The file is compacted by an atomic
+/// wins. A torn last line (the app died mid-append: no newline, and it
+/// doesn't read) is cut off the file when it opens. Every other line this
+/// build can't read (another version, damage) is kept as it is, never
+/// dropped, and makes every record before it uncertain (never written by
+/// itself). The file is compacted by an atomic
 /// replace once it grows.
 public final class PendingScoresJournal {
     public struct Failure: Error, Sendable, Equatable, CustomStringConvertible {
@@ -164,8 +167,15 @@ public final class PendingScoresJournal {
 
     public let url: URL
     public private(set) var records: [SidecarLocation: PendingScore] = [:]
-    /// Lines this build can't read, byte for byte; carried over on compaction.
-    private var foreignLines: [Data] = []
+    /// Lines this build can't read, byte for byte, with their place in the
+    /// file's order; carried over on compaction, in place.
+    private var foreignLines: [(position: Int, data: Data)] = []
+    /// Each record's place in the file's order (its last line's). Compaction
+    /// keeps the order of records and unreadable lines, so whatever an
+    /// unreadable line did to a record (removed it, in a newer build) still
+    /// comes after it.
+    private var position: [SidecarLocation: Int] = [:]
+    private var nextPosition = 0
     private var lineCount = 0
     private let compactAfter: Int
     /// A compaction's rename may not be durable yet (its folder flush
@@ -204,72 +214,91 @@ public final class PendingScoresJournal {
         }
         var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
         // A last line without its newline was being written when the app
-        // died (the next append starts on a line of its own).
-        if !data.isEmpty, data.last != UInt8(ascii: "\n"), let last = lines.last, Self.decode(last) == nil { lines.removeLast() }
+        // died: never saved, so it's cut off the file now, before the next
+        // append could make it a whole line (an unreadable one, which would
+        // make every record before it uncertain). If it can't be cut off,
+        // the journal doesn't open (rating is off; tried again next launch).
+        if !data.isEmpty, data.last != UInt8(ascii: "\n"), let last = lines.last, Self.decode(last) == nil {
+            lines.removeLast()
+            let keep = data.lastIndex(of: UInt8(ascii: "\n")).map { $0 - data.startIndex + 1 } ?? 0
+            try cutTornTail(to: off_t(keep))
+        }
         // Lines apply by the exact path they name, as the builds that wrote
         // them did: those kept a folder's records under an old and a new
         // mount path apart (a reconnected share), and a removal at one path
         // never meant the other's.
         struct Exact: Hashable { var volume: VolumeIdentity, folder: URL, name: String }
         func exact(_ l: SidecarLocation) -> Exact { Exact(volume: l.volume, folder: l.folder, name: l.sidecarName) }
-        var byPath: [Exact: PendingScore] = [:]
-        for line in lines {
+        var byPath: [Exact: (record: PendingScore, position: Int)] = [:]
+        for (i, line) in lines.enumerated() {
             lineCount += 1
             switch Self.decode(line) {
-            case .record(let r)?: byPath[exact(r.location)] = r
+            case .record(let r)?: byPath[exact(r.location)] = (r, i)
             case .removed(let l)?: byPath[exact(l)] = nil
-            case nil: foreignLines.append(Data(line))   // another version, or damaged: kept
+            case nil: foreignLines.append((i, Data(line)))   // another version, or damaged: kept
             }
         }
-        // Then one record per sidecar, oldest first.
-        for r in byPath.values.sorted(by: { ($0.updated, $0.location.folder.absoluteString) < ($1.updated, $1.location.folder.absoluteString) }) {
-            guard let older = records[r.location] else { records[r.location] = r; continue }
-            let folded: PendingScore
+        nextPosition = lines.count
+        // A record followed by a line this build can't read isn't certain:
+        // that line may have changed or removed it (a newer build's line,
+        // read by an older one). Its change is left for the user. Marked
+        // before the fold below, so a fold with any such part is uncertain
+        // too, wherever its newer part is.
+        if let last = foreignLines.last?.position {
+            for (key, entry) in byPath where entry.position < last {
+                var r = entry.record
+                r.photo = Self.unmatchable
+                byPath[key] = (r, entry.position)
+            }
+        }
+        // Then one record per sidecar, in the file's order (not by the
+        // clock, which may have been set back between them).
+        for (r, at) in byPath.values.sorted(by: { $0.position < $1.position }) {
+            guard let older = records[r.location] else {
+                records[r.location] = r
+                position[r.location] = at
+                continue
+            }
             // Equal checks are one photo's, even two that can't be told apart
-            // (no size, no capture time): merged, still unidentified.
-            switch older.photo == r.photo ? true : older.photo.sameAs(r.photo) {
-            case true?:
-                // The same photo: each field's newer change over the older
-                // one, from the oldest baseline (what the first change was
-                // made over), identified as fully as either record could.
-                folded = PendingScore(location: older.location, photo: older.photo,
+            // (no size, no capture time): merged, still unidentified. Another
+            // photo under the name, or can't tell: neither change is dropped;
+            // both are kept under no photo, never written, left for the user
+            // to discard.
+            let same = older.photo == r.photo || older.photo.sameAs(r.photo) == true
+            // Each field's newer change over the older one, from the oldest
+            // baseline (what the first change was made over), at the newer
+            // line's path. So the rewrite below (or the next append's saved
+            // copy, if that rewrite fails) lands where a crash that keeps only
+            // part of it still loads as this record: after the older line,
+            // at the path that's folded onto, with the same baseline.
+            let folded = PendingScore(location: r.location, photo: same ? older.photo : Self.unmatchable,
                                       intent: older.intent.merged(with: r.intent),
                                       baseline: older.baseline, updated: r.updated)
-            case false?:
-                // Another photo under the name (a reshoot), which can't be
-                // kept beside it: the newest.
-                folded = r
-            case nil:
-                // Can't tell. If the newer change sets every field the older
-                // one does, keep it: nothing is lost if it's the same photo,
-                // and if not, the newest wins as for another photo. Otherwise
-                // keep both changes under no photo: never written by itself,
-                // left for the user to discard (not to apply: it may hold two
-                // photos' changes).
-                let covered = (older.intent.rating == nil || r.intent.rating != nil)
-                    && (older.intent.label == nil || r.intent.label != nil)
-                folded = covered ? r : PendingScore(location: older.location, photo: Self.unmatchable,
-                                                    intent: older.intent.merged(with: r.intent),
-                                                    baseline: older.baseline, updated: r.updated)
-            }
             // Keyed by the path the record names.
-            records[r.location] = nil
+            records[older.location] = nil
             records[folded.location] = folded
+            position[folded.location] = at
         }
+        // Never in a backup: restored onto this device or another, its old
+        // records would come back (CLAUDE.md invariant 2: device-local).
+        // Files an earlier build made are marked now.
+        if !data.isEmpty { Self.excludeFromBackup(url) }
         // Lines at a path no record names any more: the compaction below
         // drops them; if it can't, the next append cancels them.
-        foldedAway = byPath.values.map(\.location).filter { l in records[l].map { exact($0.location) != exact(l) } ?? false }
+        // Newest first: the next append cancels them in this order, so a
+        // crash partway leaves the oldest, whose baseline the fold keeps.
+        foldedAway = byPath.values.sorted { $0.position > $1.position }.map(\.record.location)
+            .filter { l in records[l].map { exact($0.location) != exact(l) } ?? false }
         if !foldedAway.isEmpty {
             mustCompact = true
             try? compact()
         }
     }
 
-    /// The check of a record that may hold two photos' changes (merged at
-    /// load): it never matches a photo (`PhotoCheck.sameAs` is nil), and
-    /// unlike a photo that only couldn't be read (`unknownSize`), it's only
-    /// ever discarded, never applied.
-    public static let unmatchable = PhotoCheck(captureTime: nil, imageSize: -2)
+    /// The check of a record nothing certain is known about (two photos'
+    /// changes merged at load, or a record an unreadable line follows): it
+    /// never matches a photo (`PhotoCheck.sameAs` is nil).
+    static let unmatchable = PhotoCheck(captureTime: nil, imageSize: PhotoCheck.unknownSize)
 
     // MARK: Changes
 
@@ -293,8 +322,7 @@ public final class PendingScoresJournal {
     /// are confirmed; the record goes once nothing is left.
     public func confirm(_ location: SidecarLocation, onDisk: SidecarFields, now: Date = .now) throws(Failure) {
         guard var record = records[location] else { return }
-        if let r = record.intent.rating, r == onDisk.rating { record.intent.rating = nil }
-        if let l = record.intent.label, l == onDisk.label { record.intent.label = nil }
+        record.intent = record.intent.notYet(on: onDisk)
         record.baseline = onDisk
         record.updated = Self.saved(now)
         if record.intent.isEmpty {
@@ -315,19 +343,6 @@ public final class PendingScoresJournal {
         let earlier = records[location]
         let record = PendingScore(location: earlier?.location ?? location, photo: earlier?.photo ?? photo, intent: intent,
                                   baseline: earlier?.baseline ?? baseline, updated: Self.saved(now))
-        try append(.record(record))
-        records[location] = record
-    }
-
-    /// The user says the record's change is `photo`'s (one that couldn't be
-    /// matched for certain): from now on it's that photo's, with what's known
-    /// of it from either check.
-    public func reassign(_ location: SidecarLocation, to photo: PhotoCheck) throws(Failure) {
-        guard var record = records[location] else { return }
-        let known = PhotoCheck(captureTime: photo.captureTime ?? record.photo.captureTime,
-                               imageSize: photo.isKnown ? photo.imageSize : record.photo.imageSize)
-        guard known != record.photo else { return }
-        record.photo = known
         try append(.record(record))
         records[location] = record
     }
@@ -395,12 +410,16 @@ public final class PendingScoresJournal {
         // lines are cancelled. In that order, any part of the write that
         // survives (a torn append) loads as the same records.
         var lines: [Line] = []
+        // The folded-away paths' cancellations: they don't remove the
+        // record (it's kept at another path), so its place stays.
+        var cancellations = 0
         if mustCompact {
             var saved: Set<SidecarLocation> = []
             for l in foldedAway {
                 if let kept = records[l], saved.insert(kept.location).inserted { lines.append(.record(kept)) }
             }
             lines += foldedAway.map { .removed($0) }
+            cancellations = foldedAway.count
         }
         lines.append(line)
         var text = ""
@@ -427,6 +446,14 @@ public final class PendingScoresJournal {
             throw error
         }
         lineCount += lines.count
+        let firstCancellation = lines.count - 1 - cancellations
+        for (i, l) in lines.enumerated() {
+            switch l {
+            case .record(let r): position[r.location] = nextPosition
+            case .removed(let l): if !(firstCancellation ..< lines.count - 1).contains(i) { position[l] = nil }
+            }
+            nextPosition += 1
+        }
         if mustCompact {
             mustCompact = false
             foldedAway = []
@@ -436,13 +463,17 @@ public final class PendingScoresJournal {
     /// Rewrites the file with one line per record (plus kept lines this
     /// build can't read), through a temp file, flush and rename.
     private func compact() throws(Failure) {
-        var data = Data()
-        for line in foreignLines { data += line + Data("\n".utf8) }
-        for r in records.values.sorted(by: { $0.location.sidecarName < $1.location.sidecarName }) {
-            data += Data(try Self.encode(.record(r)).utf8)
+        // In the file's order: records and unreadable lines keep their places.
+        var items: [(position: Int, data: Data)] = foreignLines.map { ($0.position, $0.data + Data("\n".utf8)) }
+        for r in records.values {
+            items.append((position[r.location] ?? nextPosition, Data(try Self.encode(.record(r)).utf8)))
         }
+        var data = Data()
+        for item in items.sorted(by: { $0.position < $1.position }) { data += item.data }
         let temp = url.deletingLastPathComponent().appending(path: "." + url.lastPathComponent + ".compact")
         try writeNew(data, to: temp)
+        // Marked before it replaces the file, so the journal is never unmarked.
+        Self.excludeFromBackup(temp)
         if let e = fault(.compactRename) { throw Failure(code: e) }
         guard rename(temp.path, url.path) == 0 else { throw Failure(code: errno) }
         // Old or new, the file holds every saved record, so a failed folder
@@ -488,6 +519,8 @@ public final class PendingScoresJournal {
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw Failure(code: errno) }
         let oldSize = info.st_size
+        // A new file is marked before anything is saved in it.
+        if oldSize == 0 { Self.excludeFromBackup(url) }
         // Whatever left the file mid-line (a torn append, any cause), the
         // new line starts on a line of its own.
         var data = data
@@ -522,9 +555,26 @@ public final class PendingScoresJournal {
         }
     }
 
+    /// Cuts the file to `size` (a torn last line off) and flushes it.
+    private func cutTornTail(to size: off_t) throws(Failure) {
+        let fd = open(url.path, O_RDWR | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure(code: errno) }
+        defer { close(fd) }
+        guard cutBack(fd, to: size) else { throw Failure(code: EIO) }
+    }
+
     /// Cuts a failed append back off the file; false if that failed.
     private func cutBack(_ fd: Int32, to size: off_t) -> Bool {
         fault(.truncate) == nil && ftruncate(fd, size) == 0 && Self.flush(fd) == 0
+    }
+
+    /// Marks the journal file to be left out of backups (best effort: a
+    /// file that can't be marked is still the device's own journal).
+    static func excludeFromBackup(_ url: URL) {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
     }
 
     /// Writes a fresh file (replacing any stale one) and flushes it.

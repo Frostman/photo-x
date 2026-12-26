@@ -69,69 +69,6 @@ struct JournalReplayTests {
         #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == changed)
     }
 
-    /// The user's Apply for a change that couldn't be matched for certain
-    /// still goes through every check: a sidecar changed since asks again,
-    /// a main file that can't be read now is never written, and a record
-    /// the queue already holds isn't taken twice.
-    @Test func anAppliedEarlierChangeIsStillChecked() async throws {
-        let made = PhotoCheck(captureTime: Self.shot, imageSize: PhotoCheck.unknownSize)
-        // The sidecar changed since: a conflict, nothing written.
-        do {
-            let url = try journalURL()
-            let fs = W.card()
-            try await leaveUnwritten(url, fs, photo: made)
-            let changed = Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">1<").utf8)
-            fs.add(W.folder.appending(path: "DSC00001.xmp").path, data: changed)
-            let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
-            let onDisk = SidecarFields(rating: "1", label: "Green")
-            let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (Self.photo, onDisk)])
-            #expect(kept.unidentified.map(\.location) == [W.location()])
-            #expect(try await q.applyEarlier(W.location(), photo: Self.photo, mainFile: .unchecked))
-            #expect(try await !q.applyEarlier(W.location(), photo: Self.photo, mainFile: .unchecked), "already taken on")
-            await q.idle()
-            #expect(await q.statuses[W.location()] == .changedElsewhere(onDisk: onDisk, intended: SidecarFields(rating: "5", label: "Green")))
-            #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == changed)
-            #expect(try PendingScoresJournal(url: url).records[W.location()]?.intent == W.five, "kept until the user decides")
-        }
-        // The photo's file can't be read now: never written.
-        do {
-            let url = try journalURL()
-            let fs = W.card()
-            try await leaveUnwritten(url, fs, photo: made)
-            let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
-            await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (made, Self.green4)], mainFiles: [:])
-            #expect(try await q.applyEarlier(W.location(), photo: made, mainFile: .unknown))
-            await q.idle()
-            guard case .failed(.notTheSamePhoto, _)? = await q.statuses[W.location()] else {
-                Issue.record("expected a failure that waits for the file"); return
-            }
-            #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
-            #expect(try PendingScoresJournal(url: url).records[W.location()]?.intent == W.five)
-        }
-        // Certainly another photo's (another capture time): never taken on.
-        do {
-            let url = try journalURL()
-            let fs = W.card()
-            try await leaveUnwritten(url, fs, photo: made)
-            let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
-            let other = PhotoCheck(captureTime: CaptureTime(year: 2027, month: 1, day: 1, hour: 0, minute: 0, second: 0), imageSize: 100)
-            #expect(try await !q.applyEarlier(W.location(), photo: other, mainFile: .unchecked))
-            #expect(try PendingScoresJournal(url: url).records[W.location()]?.photo == made)
-        }
-        // Two photos' changes merged at load: only discarded, never applied.
-        do {
-            let url = try journalURL()
-            let fs = W.card()
-            try await leaveUnwritten(url, fs, photo: PendingScoresJournal.unmatchable)
-            let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
-            #expect(try await !q.applyEarlier(W.location(), photo: Self.photo, mainFile: .unchecked))
-        }
-        // No such record: nothing taken on.
-        let q = SidecarWriteQueue(fs: W.card(), host: RecordingHost(), journal: try PendingScoresJournal(url: try journalURL()), retryDelays: [])
-        #expect(try await !q.applyEarlier(W.location(), photo: Self.photo, mainFile: .unchecked))
-        #expect(await q.statuses.isEmpty)
-    }
-
     /// The demo's End: its folder's changes go, queued or journaled, and
     /// nothing is written there afterwards; other folders keep theirs.
     @Test func discardingAFolderDropsItsChangesOnly() async throws {
@@ -358,9 +295,9 @@ struct JournalReplayTests {
     }
 
     /// Size unknown when the change was made, capture time known: not
-    /// certain, so it's left for the user, and a tap can't drop it. Applied
-    /// by the user, it's that photo's and written; a tap then merges into it.
-    @Test func aChangeMadeWithoutTheSizeIsWrittenOnlyOnceTheUserApplies() async throws {
+    /// certain, so it's never written and a tap can't drop it. Discarded by
+    /// the user, the photo can be scored again.
+    @Test func aChangeMadeWithoutTheSizeIsNeverWritten() async throws {
         let t = CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 1)
         let url = try journalURL()
         let fs = W.card()
@@ -374,18 +311,16 @@ struct JournalReplayTests {
         await #expect(throws: PendingScoresJournal.Failure.self) {
             try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: now)
         }
-        #expect(try await q.applyEarlier(W.location(), photo: now, mainFile: .unchecked))
-        #expect(try PendingScoresJournal(url: url).records[W.location()]?.photo == now, "it's that photo's now")
+        try await q.discardJournalRecords([W.location()])
         try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: now)
         await q.idle()
-        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
+        #expect(try W.fields(fs) == SidecarFields(rating: "4", label: "Red"), "only the new change")
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 
-    /// An earlier build's record with size 0 (its lookup had failed): left
-    /// for the user; once applied, the next tap on the photo (now with its
-    /// real size) joins it, and both are written.
-    @Test func aSizeZeroRecordIsWrittenOnceTheUserAppliesIt() async throws {
+    /// An earlier build's record with size 0 (its lookup had failed): not
+    /// certain, so never written; left for the user.
+    @Test func aSizeZeroRecordIsNeverWritten() async throws {
         let t = CaptureTime(year: 2026, month: 12, day: 5, hour: 10, minute: 0, second: 1)
         let url = try journalURL()
         let fs = W.card()
@@ -394,11 +329,8 @@ struct JournalReplayTests {
         let now = PhotoCheck(captureTime: t, imageSize: 100)
         let kept = await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (now, Self.green4)])
         #expect(kept.unidentified.map(\.location) == [W.location()])
-        #expect(try await q.applyEarlier(W.location(), photo: now, mainFile: .unchecked))
-        try await q.enqueue(.label(.red), at: W.location(), shownOnDisk: Self.green4, photo: now)
         await q.idle()
-        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
-        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+        #expect(fs.contents(W.folder.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "nothing written")
         #expect(!PhotoCheck(captureTime: t, imageSize: 0).isKnown, "a size of 0 is never a known size")
     }
 

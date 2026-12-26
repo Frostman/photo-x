@@ -829,7 +829,7 @@ final class WindowModel {
 
     /// Why a photo can't be scored while an unsaved change under its name
     /// may be another photo's.
-    static let earlierChangeBlocks = "An unsaved change under this photo’s name may belong to another photo, so this one can’t be scored yet. Choose what to do with that change in Unsaved scores."
+    static let earlierChangeBlocks = "An unsaved change under this photo’s name may belong to another photo, so this one can’t be scored yet. Discard that change in Unsaved scores first."
 
     /// A change by Labs' card test: only on this photo (by its check) in
     /// this folder, and only over a sidecar that's there already.
@@ -1130,49 +1130,17 @@ final class WindowModel {
     /// Forgets one earlier session's change that was left for the user.
     func discardEarlierChange(_ record: PendingScore) { discardEarlierChanges([record.location]) }
 
-    /// The user says an earlier change that couldn't be matched to its
-    /// photo for certain is the change of the photo now under its name:
-    /// it's queued for that photo, against the sidecar it was made over, so
-    /// a sidecar changed since asks again, and the photo's file is checked
-    /// before the write as for any other.
-    func applyEarlierChange(_ record: PendingScore) {
-        guard case .shoot(let shoot) = screen, let volume = shoot.volume,
-              let photo = shoot.index.photos.first(where: { $0.photo.sidecarName == record.location.sidecarName }) else { return }
-        // As for a tap: nothing is saved where saving is off, nor on a photo
-        // a Labs card test holds.
-        if let reason = savingBlocked(shoot) { lastError = reason; return }
-        if let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),
-           test.holds(sidecarName: photo.photo.sidecarName, photo: Self.check(photo)) {
-            lastError = "This photo is in a Labs card test. Restore its rating in Settings → Labs first."
-            return
-        }
-        let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: record.location.sidecarName)
-        Task {
-            do {
-                if try await queue.applyEarlier(location, photo: Self.check(photo), mainFile: Self.mainFile(photo)) {
-                    if case .shoot(var current) = screen, current.folder == shoot.folder {
-                        current.unidentifiedChanges.removeAll { $0.location == record.location }
-                        screen = .shoot(current)
-                    }
-                } else {
-                    lastError = "That change couldn’t be applied: it’s being saved already, or it belongs to another photo (then it can only be discarded)."
-                }
-            } catch {
-                lastError = "Couldn’t apply it: the change couldn’t be saved on this device (\(error))."
-            }
-        }
-    }
-
     private func discardEarlierChanges(_ locations: [SidecarLocation]) {
         guard case .shoot(let shoot) = screen else { return }
         Task {
             do {
-                try await queue.discardJournalRecords(locations)
-                // Only these: others may have been listed meanwhile.
+                // Only those discarded: others may have been listed meanwhile,
+                // and one the queue holds again shows as its photo's.
+                let gone = Set(try await queue.discardJournalRecords(locations))
                 if case .shoot(var current) = screen, current.folder == shoot.folder {
-                    let gone = Set(locations)
                     current.strayChanges.removeAll { gone.contains($0.location) }
                     current.unidentifiedChanges.removeAll { gone.contains($0.location) }
+                    current.waitingForUnreadable.removeAll { gone.contains($0.location) }
                     screen = .shoot(current)
                 }
             } catch {

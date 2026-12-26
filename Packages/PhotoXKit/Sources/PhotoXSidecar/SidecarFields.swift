@@ -102,4 +102,14 @@ public struct SidecarIntent: Sendable, Hashable {
     public func merged(with later: SidecarIntent) -> SidecarIntent {
         SidecarIntent(rating: later.rating ?? rating, label: later.label ?? label)
     }
+
+    /// The fields `onDisk` doesn't hold yet. A field already holding the
+    /// value it's set to needs no write, whatever started it: the journal's
+    /// confirm and the write queue both settle a verified write by this.
+    public func notYet(on onDisk: SidecarFields) -> SidecarIntent {
+        var out = self
+        if let r = rating, r == onDisk.rating { out.rating = nil }
+        if let l = label, l == onDisk.label { out.label = nil }
+        return out
+    }
 }

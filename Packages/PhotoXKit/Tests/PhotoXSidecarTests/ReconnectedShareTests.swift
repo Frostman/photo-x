@@ -2,6 +2,7 @@ import Foundation
 import PhotoXFiles
 import PhotoXModel
 import PhotoXTestSupport
+import Synchronization
 import Testing
 @testable import PhotoXSidecar
 
@@ -132,21 +133,31 @@ struct ReconnectedShareTests {
             let record = try #require(j.records.values.first)
             #expect(record.photo == PendingScoresJournal.unmatchable)
             #expect(record.intent == Self.five.merged(with: red))
-            #expect(record.photo != PhotoCheck(captureTime: nil, imageSize: PhotoCheck.unknownSize),
-                    "told apart from a change made on a photo that couldn't be read")
         }
     }
 
-    /// Whether the two records are of one photo can't be told; the newer
-    /// sets every field the older one did: the newer is kept as it is.
-    @Test func aFoldThatCantTellKeepsANewerChangeThatCoversTheOlder() throws {
-        let (j, _) = try loaded(try line(Self.five, at: Self.before, photo: PendingScoresJournal.unmatchable, time: 1_000)
-                                + line(Self.two, at: Self.after, photo: J.photo, time: 2_000))
-        #expect(j.records.count == 1)
-        let record = try #require(j.records.values.first)
-        #expect(record.intent == Self.two)
-        #expect(record.photo == J.photo)
-        #expect(record.location.folder == Self.after)
+    /// Whether the two records are of one photo can't be told, or they're
+    /// certainly two photos': even when the newer sets every field the older
+    /// one did, neither is dropped. Both are kept, left for the user.
+    @Test func aFoldNeverDropsAChange() throws {
+        let reshot = PhotoCheck(captureTime: Self.shot, imageSize: 999)
+        for older in [PendingScoresJournal.unmatchable, reshot] {
+            let (j, _) = try loaded(try line(Self.five, at: Self.before, photo: older, time: 1_000)
+                                    + line(Self.two, at: Self.after, photo: J.photo, time: 2_000))
+            #expect(j.records.count == 1)
+            let record = try #require(j.records.values.first)
+            #expect(record.photo == PendingScoresJournal.unmatchable)
+            #expect(record.intent == Self.five.merged(with: Self.two))
+            #expect(record.replay(photo: J.photo, onDisk: Self.green4) == .unidentified)
+        }
+    }
+
+    /// Twin records fold in the file's order, not by their times (the clock
+    /// may have been set back between them): the later line's change wins.
+    @Test func aFoldFollowsTheFileNotTheClock() throws {
+        let (j, _) = try loaded(try line(Self.five, at: Self.before, photo: J.photo, time: 2_000)
+                                + line(Self.two, at: Self.after, photo: J.photo, time: 1_000))
+        #expect(j.records.values.first?.intent == Self.two)
     }
 
     /// Can't tell, and each record changed something the other didn't: both
@@ -378,6 +389,79 @@ struct ReconnectedShareTests {
         #expect(fs.contents(temp) == nil)
         let fields = try fs.contents(Self.after.appending(path: "DSC00001.xmp").path).map { try SidecarEditor.read($0) }
         #expect(fields == SidecarFields(rating: "4", label: "Red"))
+        #expect(try PendingScoresJournal(url: url).records.isEmpty)
+    }
+
+    /// After an Apply that failed and couldn't be undone: nothing more,
+    /// the Apply chosen again (failing again), or the user setting the
+    /// leftover's 3★ themselves.
+    enum AfterFailedApply: CaseIterable, Sendable { case nothing, appliedAgain, userSetsThree }
+
+    /// The Apply fails (the temp file stays) and so does taking it back out
+    /// of the journal: a later Discard of the leftover still writes only
+    /// the user's own change, never the leftover's (but a 3★ the user set
+    /// themselves stays).
+    @Test(arguments: AfterFailedApply.allCases)
+    func aFailedApplyThatCantBeUndoneIsTakenOutByADiscard(then: AfterFailedApply) async throws {
+        let url = try journalURL()
+        let fs = Self.mounted()
+        let temp = Self.after.appending(path: ".DSC00001.xmp.photox-next").path
+        fs.add(temp, data: Data(SidecarCorpus.mac.replacingOccurrences(of: ">4<", with: ">3<").utf8))
+        let red = SidecarIntent.label(.red)
+        // Appends so far, and the one to fail (0: none).
+        let appends = Mutex((count: 0, fail: 0))
+        let journal = try PendingScoresJournal(url: url, faults: { step in
+            guard step == .appendWrite else { return nil }
+            return appends.withLock { a in
+                a.count += 1
+                return a.count == a.fail ? EIO : nil
+            }
+        })
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: journal, retryDelays: [])
+        try await q.enqueue(red, at: Self.location(Self.after), shownOnDisk: Self.green4, photo: J.photo)   // append 1
+        await q.idle()
+        guard case .leftover? = await q.statuses[Self.location(Self.after)] else {
+            Issue.record("expected the leftover: \(String(describing: await q.statuses))"); return
+        }
+        // Append 2 journals the Apply; append 3, its undo, fails.
+        appends.withLock { $0.fail = 3 }
+        fs.failNext(.remove, name: ".DSC00001.xmp.photox-next", code: EIO)
+        #expect(await q.resolve(Self.location(Self.after), .applyLeftover))
+        await q.idle()
+        guard case .failed? = await q.statuses[Self.location(Self.after)] else {
+            Issue.record("expected the Apply to fail: \(String(describing: await q.statuses))"); return
+        }
+        #expect(try PendingScoresJournal(url: url).records.values.first?.intent.rating == .some("3"), "the journal still holds the Apply")
+        switch then {
+        case .nothing:
+            break
+        case .appliedAgain:
+            await q.retryWaiting()
+            await q.idle()
+            guard case .leftover? = await q.statuses[Self.location(Self.after)] else {
+                Issue.record("expected the leftover: \(String(describing: await q.statuses))"); return
+            }
+            fs.failNext(.remove, name: ".DSC00001.xmp.photox-next", code: EIO)
+            #expect(await q.resolve(Self.location(Self.after), .applyLeftover))
+            await q.idle()
+            guard case .failed? = await q.statuses[Self.location(Self.after)] else {
+                Issue.record("expected the Apply to fail again: \(String(describing: await q.statuses))"); return
+            }
+        case .userSetsThree:
+            try await q.enqueue(.rating(of: Score(rating: Rating(3)!)), at: Self.location(Self.after), shownOnDisk: Self.green4,
+                                photo: J.photo)
+        }
+        // Tried again, the leftover is found again; the user discards it.
+        await q.retryWaiting()
+        await q.idle()
+        guard case .leftover? = await q.statuses[Self.location(Self.after)] else {
+            Issue.record("expected the leftover again: \(String(describing: await q.statuses))"); return
+        }
+        #expect(await q.resolve(Self.location(Self.after), .discardLeftover))
+        await q.idle()
+        #expect(fs.contents(temp) == nil)
+        let fields = try fs.contents(Self.after.appending(path: "DSC00001.xmp").path).map { try SidecarEditor.read($0) }
+        #expect(fields == SidecarFields(rating: then == .userSetsThree ? "3" : "4", label: "Red"), "only the user's change")
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 

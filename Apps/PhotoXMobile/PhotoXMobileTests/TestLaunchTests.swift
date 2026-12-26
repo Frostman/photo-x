@@ -215,10 +215,9 @@ struct WindowModelTests {
     }
 
     /// Made on a photo without a capture time (only its size known): not the
-    /// same photo for certain after a relaunch, so it's asked about, never
-    /// written by itself. The user's Apply writes it (over the sidecar as it
-    /// was), and the photo can be scored again.
-    @Test func anEarlierChangeThatIsntCertainIsWrittenOnlyOnApply() async throws {
+    /// same photo for certain after a relaunch, so it's never written (the
+    /// file may have changed or be another photo); listed for the user.
+    @Test func anEarlierChangeThatIsntCertainIsNeverWritten() async throws {
         let size = Int64("PhotoX test ARW".utf8.count)
         let (model, dir, journalURL, record) = try await reopen(made: PhotoCheck(captureTime: nil, imageSize: size), lookupFails: false)
         defer {
@@ -226,14 +225,9 @@ struct WindowModelTests {
             try? FileManager.default.removeItem(at: journalURL)
         }
         #expect(try #require(openShoot(model)).unidentifiedChanges == [record])
-        #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "DSC00002.xmp").path), "nothing written by itself")
-        model.applyEarlierChange(record)
-        try await waitUntil { openShoot(model)?.unidentifiedChanges.isEmpty == true }
         await model.queue.idle()
-        let text = try String(contentsOf: dir.appending(path: "DSC00002.xmp"), encoding: .utf8)
-        #expect(text.contains("<xmp:Rating>4</xmp:Rating>"))
-        #expect(try PendingScoresJournal(url: journalURL).records.isEmpty)
-        #expect(await model.score(.setRating(Rating(2)!), photo: "dsc00002"))
+        #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "DSC00002.xmp").path), "nothing written")
+        #expect(try PendingScoresJournal(url: journalURL).records.values.map(\.self) == [record], "kept until discarded")
     }
 
     /// Discarding one earlier change leaves the others, listed and kept.

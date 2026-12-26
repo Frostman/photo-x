@@ -293,6 +293,28 @@ struct JournalModelTests {
         #expect(Self.project(try PendingScoresJournal(url: url).records) == Self.project(j.records))
     }
 
+    /// The journal is never in a backup: a new file, one an earlier build
+    /// left unmarked, and each compaction's replacement are all marked.
+    @Test func theJournalIsLeftOutOfBackups() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func excluded(_ url: URL) throws -> Bool {
+            try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true
+        }
+        let url = dir.appending(path: "backup.log")
+        let l = SidecarLocation(folder: Self.local, volume: Self.localVolume, sidecarName: "DSC00003.xmp")
+        let j = try PendingScoresJournal(url: url, compactAfter: 2)
+        try j.record(SidecarIntent(rating: .some("1")), at: l, photo: Self.photo, baseline: .empty)
+        #expect(try excluded(url), "a new file")
+        for r in ["2", "3", "4"] { try j.record(SidecarIntent(rating: .some(r)), at: l, photo: Self.photo, baseline: .empty) }
+        #expect(try excluded(url), "after compactions")
+        // An earlier build's file, unmarked: marked when it's opened.
+        let old = dir.appending(path: "old.log")
+        try Data(contentsOf: url).write(to: old)
+        #expect(try !excluded(old))
+        _ = try PendingScoresJournal(url: old)
+        #expect(try excluded(old))
+    }
+
     /// Lines this build can't read stay byte for byte, invalid UTF-8 too.
     @Test func unreadableLinesSurviveACompactionByteForByte() throws {
         defer { try? FileManager.default.removeItem(at: dir) }
