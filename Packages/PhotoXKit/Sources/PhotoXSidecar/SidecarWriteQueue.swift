@@ -162,6 +162,15 @@ public actor SidecarWriteQueue {
         /// them as the user's change (the Apply was chosen; only its undo
         /// failed), and they're written once the leftover is settled.
         var fromLeftover = SidecarIntent()
+        /// Fields the running Apply added (nothing newer was pending for
+        /// them), taken back out if it fails. A tap meanwhile takes its
+        /// fields out of this: the user's value stays even if it's the
+        /// leftover's.
+        var applying = SidecarIntent()
+        /// The leftover the user decided on (Apply or Discard), as shown:
+        /// a different one found when the worker gets to it (another
+        /// device's interrupted write replaced it) is shown again instead.
+        var leftoverShown: LeftoverTemp?
     }
 
     private let fs: any SidecarFileSystem
@@ -264,8 +273,8 @@ public actor SidecarWriteQueue {
         if state.mainFile == .unchecked { state.mainFile = mainFile }
         // A field the user sets again is theirs: a Discard of the leftover
         // never takes it out.
-        if intent.rating != nil { state.fromLeftover.rating = nil }
-        if intent.label != nil { state.fromLeftover.label = nil }
+        if intent.rating != nil { state.fromLeftover.rating = nil; state.applying.rating = nil }
+        if intent.label != nil { state.fromLeftover.label = nil; state.applying.label = nil }
         photos[location] = state
         if !order.contains(location) { order.append(location) }
         emit(location)
@@ -329,7 +338,8 @@ public actor SidecarWriteQueue {
             state.blocked = nil
             state.slow = false
         case .discardLeftover, .applyLeftover:
-            guard case .leftover = state.blocked else { return false }
+            guard case .leftover(let shown) = state.blocked else { return false }
+            state.leftoverShown = shown
             if resolution == .discardLeftover, !state.fromLeftover.isEmpty {
                 // An earlier Apply's fields that couldn't be undone: out
                 // first, in the journal too, or the Discard waits.
@@ -724,6 +734,18 @@ public actor SidecarWriteQueue {
                 Result { try SidecarWriter.leftover(at: target, using: fs) }
             }
             state = photos[location]!
+            let shown = state.leftoverShown
+            state.leftoverShown = nil
+            if case .success(let temp?) = found, let shown, temp.intended != shown.intended {
+                // Not the leftover the user decided on: shown again, and
+                // nothing of it is applied or removed.
+                state.inFlight = false
+                state.slow = false
+                state.blocked = .leftover(temp)
+                photos[location] = state
+                emit(location)
+                return
+            }
             var failure: SidecarWriteError?
             /// The fields only the leftover supplied (nothing newer was pending for them).
             var leftoverOnly = SidecarIntent()
@@ -731,13 +753,16 @@ public actor SidecarWriteQueue {
             case .success(let temp):
                 if action == .applyLeftover, let intended = temp?.intended {
                     let leftover = SidecarIntent(rating: .some(intended.rating), label: .some(intended.label))
-                    let pending = self.pending(location)
+                    // Less an earlier Apply's fields that couldn't be taken
+                    // back out (`fromLeftover`): this leftover's values win.
+                    let pending = Self.without(state.fromLeftover, from: self.pending(location))
                     if pending.rating == nil { leftoverOnly.rating = leftover.rating }
                     if pending.label == nil { leftoverOnly.label = leftover.label }
                     do {
                         try payConfirmsOwed()
                         try journal.record(leftover.merged(with: pending), at: location, photo: state.photo,
                                            baseline: state.baseline, now: now())
+                        state.applying = leftoverOnly
                     } catch {
                         failure = .refused("the leftover's change couldn't be saved on this device")
                         // Nothing was added: if the temp file goes anyway,
@@ -754,6 +779,8 @@ public actor SidecarWriteQueue {
                     Result { try SidecarWriter.discardLeftover(at: target, using: fs) }
                 }
                 state = photos[location]!
+                // Less any field the user set meanwhile.
+                leftoverOnly = state.applying
                 if case .failure(let error) = removed {
                     failure = error as? SidecarWriteError ?? .io(FileSystemError(.remove, name: location.tempName, code: EIO))
                 }
@@ -765,11 +792,13 @@ public actor SidecarWriteQueue {
                     do { return try SidecarWriter.leftover(at: target, using: fs) != nil } catch { return true }
                 }
                 state = photos[location]!
+                leftoverOnly = state.applying
                 if !stillThere { failure = nil }
             }
             // The temp file is gone: an Apply stands for good, nothing of
             // it (this one's or an earlier one's) is to be taken out later.
             if failure == nil, action == .applyLeftover { state.fromLeftover = SidecarIntent() }
+            state.applying = SidecarIntent()
             if let failure {
                 // Undo only what the Apply added (fields nothing newer has
                 // changed since), in the journal: the choice is made
