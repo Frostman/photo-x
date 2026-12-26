@@ -629,7 +629,11 @@ public actor SidecarWriteQueue {
     }
 
     private func nextRetry() -> ContinuousClock.Instant? {
-        photos.filter { $0.value.blocked == nil && !pending($0.key).isEmpty }.compactMap(\.value.retryAt).min()
+        // Only photos in the work order are ever written (`nextReady`).
+        order.compactMap { location -> ContinuousClock.Instant? in
+            guard let s = photos[location], s.blocked == nil, !pending(location).isEmpty else { return nil }
+            return s.retryAt
+        }.min()
     }
 
     private func drain() async {
@@ -985,9 +989,12 @@ public actor SidecarWriteQueue {
 
     /// Holds access to exactly the folders with work that can run.
     private func updateAccess() {
-        let needed = Set(photos.filter { location, s in
-            s.inFlight || (s.blocked == nil && (!pending(location).isEmpty || s.leftoverAction != nil))
-        }.keys.map { current($0).folder })
+        // From the work order (photos with work: the only ones ever
+        // written), not every photo known this session.
+        let needed = Set(order.filter { location in
+            guard let s = photos[location] else { return false }
+            return s.inFlight || (s.blocked == nil && (!pending(location).isEmpty || s.leftoverAction != nil))
+        }.map { current($0).folder })
         for folder in needed.subtracting(accessed) { host.beginAccess(to: folder) }
         for folder in accessed.subtracting(needed) { host.endAccess(to: folder) }
         accessed = needed
