@@ -194,4 +194,191 @@ struct SaveStatusTests {
         await waitUntil { window.unsavedElsewhere.count == 1 }
         #expect(window.unsavedElsewhere.first?.key != first.key, "only that card's")
     }
+
+    // MARK: Close shoot while saving
+
+    /// A card that holds each write until released, and is then in or out.
+    final class HeldThenPulled: SidecarFileSystem {
+        let held = WindowsTests.HeldWrites()
+        let pulled = Mutex(false)
+        func names(in folder: URL) throws(FileSystemError) -> [String] { try held.names(in: folder) }
+        func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try held.fingerprint(of: file) }
+        func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            try held.read(file, offset: offset, length: length)
+        }
+        func volumeIdentity(of folder: URL) throws(FileSystemError) -> VolumeIdentity? { try held.volumeIdentity(of: folder) }
+        func withFolder<T>(_ folder: URL, on volume: VolumeIdentity, _ body: (any SidecarFolder) throws -> T) throws -> T {
+            try held.withFolder(folder, on: volume) { folderNow in
+                if pulled.withLock({ $0 }) { throw FileSystemError.wrongVolume(folder) }
+                return try body(folderNow)
+            }
+        }
+    }
+
+    /// How far the test has moved the window's clock.
+    final class Offset: Sendable {
+        private let value = Mutex(Duration.zero)
+        func withLock<R>(_ body: (inout Duration) -> R) -> R { value.withLock { body(&$0) } }
+    }
+
+    /// A window on a synthetic folder whose writes `fs` holds, with a clock
+    /// the test moves.
+    func closeSetup(_ fs: some SidecarFileSystem, slowAfter: Duration = .seconds(10)) async throws
+        -> (app: AppModel, window: WindowModel, offset: Offset, remove: () -> Void) {
+        let id = UUID().uuidString
+        let folder = try TestLaunch.makeSyntheticFolder(count: 3, folderName: "ClosePrompt-\(id)")
+        let journal = FileManager.default.temporaryDirectory.appending(path: "journal-\(id).log")
+        let app = AppModel(writeFS: fs, journalURL: journal, labsURL: nil, cardTestURL: nil, slowWritesAfter: slowAfter)
+        let base = ContinuousClock.now
+        let offset = Offset()
+        app.now = { base + offset.withLock { $0 } }
+        let window = app.window(for: "window-1")
+        await window.open(folder)
+        return (app, window, offset, { for url in [folder, journal] { try? FileManager.default.removeItem(at: url) } })
+    }
+
+    func isShoot(_ window: WindowModel) -> Bool { if case .shoot = window.screen { true } else { false } }
+
+    /// A save under a second never asks: Close closes (and the save still lands).
+    @Test func aQuickSaveClosesWithoutAsking() async throws {
+        let writes = WindowsTests.HeldWrites()
+        let s = try await closeSetup(writes)
+        defer { s.remove() }
+        writes.hold()
+        #expect(await s.window.score(.setRating(Rating(5)!), photo: "dsc00001"))
+        s.offset.withLock { $0 = .milliseconds(500) }
+        s.window.refreshSaving()
+        await s.window.requestClose()
+        #expect(s.window.closePrompt == nil)
+        #expect(!isShoot(s.window))
+        writes.release()
+        await s.app.queue.idle()
+        await waitUntil { s.app.unsettled.isEmpty }
+    }
+
+    /// Over a second: Close asks with the count; Close when saved waits,
+    /// then closes by itself once the last one lands.
+    @Test func aSlowSaveAsksThenClosesWhenSaved() async throws {
+        let writes = WindowsTests.HeldWrites()
+        let s = try await closeSetup(writes)
+        defer { s.remove() }
+        writes.hold()
+        #expect(await s.window.score(.setRating(Rating(5)!), photo: "dsc00001"))
+        #expect(await s.window.score(.setRating(Rating(3)!), photo: "dsc00002"))
+        s.offset.withLock { $0 = .milliseconds(1100) }
+        s.window.refreshSaving()
+        await s.window.requestClose()
+        #expect(s.window.closePrompt == .asking(needsYou: 0))
+        #expect(s.window.savesLeft == 2)
+        #expect(isShoot(s.window))
+        s.window.closeWhenSaved()
+        #expect(s.window.closePrompt == .whenSaved(needsYou: 0))
+        #expect(isShoot(s.window), "still saving")
+        writes.release()
+        await waitUntil { !isShoot(s.window) }
+        #expect(s.window.closePrompt == nil)
+        await s.app.queue.idle()
+        #expect(s.app.unsettled.isEmpty)
+    }
+
+    /// Cancel keeps the shoot; Close now closes at once, and the queue
+    /// still saves what was left.
+    @Test func cancelKeepsTheShootAndCloseNowLeavesTheSavesRunning() async throws {
+        let writes = WindowsTests.HeldWrites()
+        let s = try await closeSetup(writes)
+        defer { s.remove() }
+        writes.hold()
+        #expect(await s.window.score(.setRating(Rating(4)!), photo: "dsc00001"))
+        s.offset.withLock { $0 = .milliseconds(1100) }
+        s.window.refreshSaving()
+        await s.window.requestClose()
+        s.window.cancelClose()
+        #expect(s.window.closePrompt == nil)
+        #expect(isShoot(s.window))
+        await s.window.requestClose()
+        s.window.closeNow()
+        #expect(!isShoot(s.window))
+        #expect(s.window.closePrompt == nil)
+        writes.release()
+        await s.app.queue.idle()
+        await waitUntil { s.app.unsettled.isEmpty }
+    }
+
+    /// A save that fails while waiting to close keeps the shoot open (its
+    /// banner red) instead of closing over it.
+    @Test func aFailureWhileWaitingKeepsTheShootOpen() async throws {
+        let fs = HeldThenPulled()
+        let s = try await closeSetup(fs)
+        defer { s.remove() }
+        fs.held.hold()
+        #expect(await s.window.score(.setRating(Rating(2)!), photo: "dsc00001"))
+        s.offset.withLock { $0 = .milliseconds(1100) }
+        s.window.refreshSaving()
+        await s.window.requestClose()
+        s.window.closeWhenSaved()
+        fs.pulled.withLock { $0 = true }
+        fs.held.release()
+        await waitUntil { s.window.closePrompt == nil }
+        #expect(isShoot(s.window))
+        #expect(s.window.unsavedBanner?.state == .needsYou)
+    }
+
+    /// Only red ("needs you") left: Close closes without asking (the banner
+    /// and the start screen show it already).
+    @Test func needsYouAloneDoesntAsk() async throws {
+        let fs = HeldThenPulled()
+        let s = try await closeSetup(fs)
+        defer { s.remove() }
+        fs.pulled.withLock { $0 = true }
+        #expect(await s.window.score(.setRating(Rating(1)!), photo: "dsc00001"))
+        await waitUntil { s.window.saveCounts.needsYou == 1 }
+        s.offset.withLock { $0 = .seconds(5) }
+        await s.window.requestClose()
+        #expect(s.window.closePrompt == nil)
+        #expect(!isShoot(s.window))
+    }
+
+    /// A save waiting for a card that isn't answering asks at once, before
+    /// a second has passed; the card names it waiting.
+    @Test func aWaitingSaveAsksUnderASecond() async throws {
+        let writes = WindowsTests.HeldWrites()
+        let s = try await closeSetup(writes, slowAfter: .milliseconds(100))
+        defer { s.remove() }
+        writes.hold()
+        #expect(await s.window.score(.setRating(Rating(5)!), photo: "dsc00001"))
+        await waitUntil { if case .slow? = s.window.status("dsc00001") { true } else { false } }
+        await s.window.requestClose()
+        #expect(s.window.closePrompt == .asking(needsYou: 0))
+        #expect(s.window.saveCounts.waiting == 1)
+        #expect(ClosePromptCard.title(left: 1, state: .waiting, waiting: false) == "1 score waiting to be saved")
+        writes.release()
+        await waitUntil { !isShoot(s.window) }
+        #expect(s.window.closePrompt == nil, "nothing left: it closed")
+    }
+
+    /// While Close asks, a tile doesn't open the viewer (nor Export); and a
+    /// Close whose answer comes after the viewer opened does nothing.
+    @Test func theViewerWaitsWhileCloseAsks() async throws {
+        let writes = WindowsTests.HeldWrites()
+        let s = try await closeSetup(writes)
+        defer { s.remove() }
+        writes.hold()
+        #expect(await s.window.score(.setRating(Rating(5)!), photo: "dsc00001"))
+        s.offset.withLock { $0 = .milliseconds(1100) }
+        s.window.refreshSaving()
+        await s.window.requestClose()
+        #expect(s.window.closePrompt != nil)
+        s.window.openViewer(at: "dsc00002", screenPixels: 1000)
+        #expect(s.window.viewer == nil)
+        s.window.openExport()
+        #expect(s.window.export == nil)
+        s.window.cancelClose()
+        s.window.openViewer(at: "dsc00002", screenPixels: 1000)
+        #expect(s.window.viewer != nil)
+        await s.window.requestClose()
+        #expect(s.window.closePrompt == nil, "the viewer is open: Close isn't the grid's now")
+        #expect(isShoot(s.window))
+        writes.release()
+        await s.app.queue.idle()
+    }
 }

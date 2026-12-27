@@ -192,10 +192,16 @@ struct GridView: View {
             }
             .background { ScreenSizeReader { screen, window in model.gridPlace = GridColumns.place(screen: screen, window: window) } }
         }
+        // Close shoot while scores are still saving: over everything, the grid dimmed.
+        .overlay { if model.closePrompt != nil { ClosePromptCard() } }
         .occlusionInsets(column) { occlusion = $0 }
         .toolbar { columnItems }
         .columnBarVisibility(column)
     }
+
+    /// Close asks (its card dims the grid): the Duo column's buttons, outside
+    /// the card's dimming, wait meanwhile.
+    private var asking: Bool { model.closePrompt != nil }
 
     /// The header's buttons in the iPhone Duo's column, where it shows one
     /// (the same IDs as in the header elsewhere): Close on top, where it
@@ -204,21 +210,24 @@ struct GridView: View {
     @ToolbarContentBuilder private var columnItems: some ToolbarContent {
         if column != nil {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Close shoot", systemImage: "xmark") { model.close() }
+                Button("Close shoot", systemImage: "xmark") { Task { await model.requestClose() } }
                     .accessibilityIdentifier("shoot.close")
+                    .disabled(asking)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Settings", systemImage: "gearshape") { showingSettings = true }
                     .accessibilityIdentifier("grid.settings")
+                    .disabled(asking)
             }
             .visibilityPriority(.low)
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
-                    .disabled(shoot.shown.isEmpty)
+                    .disabled(shoot.shown.isEmpty || asking)
                     .accessibilityIdentifier("grid.export")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 TVButton(tv: model.tv, inColumn: true, showHelp: { showingTVHelp = true })
+                    .disabled(asking)
             }
                 .visibilityPriority(.low)
             if !shoot.bursts.isEmpty {
@@ -230,10 +239,11 @@ struct GridView: View {
                     .tint(model.burstsCollapsed ? .accentColor : nil)
                     .accessibilityValue(model.burstsCollapsed ? "collapsed" : "expanded")
                     .accessibilityIdentifier("grid.bursts")
+                    .disabled(asking)
                 }
                 .visibilityPriority(.high)
             }
-            ToolbarItem(placement: .bottomBar) { FilterButton(shoot: shoot, inColumn: true) }
+            ToolbarItem(placement: .bottomBar) { FilterButton(shoot: shoot, inColumn: true).disabled(asking) }
                 .visibilityPriority(.high)
         }
     }
@@ -285,7 +295,7 @@ struct GridView: View {
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("grid.settings")
-            Button("Close shoot", systemImage: "xmark") { model.close() }
+            Button("Close shoot", systemImage: "xmark") { Task { await model.requestClose() } }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("shoot.close")

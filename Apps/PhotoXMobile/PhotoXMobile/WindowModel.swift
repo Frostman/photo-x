@@ -334,6 +334,7 @@ final class WindowModel {
     /// `displayName`: shown instead of the folder's name (the demo's).
     func open(_ url: URL, dngIsRAW: Bool = false, displayName: String? = nil) async {
         if export?.isRunning == true { return }
+        closePrompt = nil
         // Opening a folder (or the demo) retires the start screen's demo card.
         app.demoCardDone = true
         pickFolderOnStart = false
@@ -568,7 +569,8 @@ final class WindowModel {
 
     /// Opens the viewer at `id`.
     func openViewer(at id: String, screenPixels: Int) {
-        guard case .shoot(let shoot) = screen else { return }
+        // Not while Close asks (it's about the grid's shoot, and may close it).
+        guard case .shoot(let shoot) = screen, closePrompt == nil else { return }
         lastViewed = id
         tv.willShow(id)
         // A TV picture bigger than this screen: photos decoded for it.
@@ -584,7 +586,7 @@ final class WindowModel {
 
     /// Opens the Export page for the photos the grid shows now.
     func openExport() {
-        guard case .shoot(let shoot) = screen, export == nil else { return }
+        guard case .shoot(let shoot) = screen, export == nil, closePrompt == nil else { return }
         let photos = shoot.shownPhotos
         let state = Self.exportScores(photos, in: shoot)
         export = ExportModel(folder: shoot.folder, photos: photos, filter: shoot.filter,
@@ -700,6 +702,7 @@ final class WindowModel {
         stop()
         endDemo()
         generation += 1
+        closePrompt = nil
         opening = nil
         lastViewed = nil
         viewer?.close()
@@ -1409,8 +1412,107 @@ final class WindowModel {
     /// Photos elsewhere that are stuck (waiting or needing the user).
     var stuckElsewhere: Int { unsavedElsewhere.filter(\.stuck).reduce(0) { $0 + $1.count } }
 
+    // MARK: Closing while saving
+
+    /// Close shoot while its scores are still saving (owner, 2026-12-26):
+    /// `asking` shows the count with Close when saved / Close now / Cancel;
+    /// `whenSaved` closes by itself once nothing is left. `needsYou`: how
+    /// many needed the user when it was asked, so a new failure keeps the
+    /// shoot open (its banner turns red) instead of closing over it.
+    enum ClosePrompt: Equatable {
+        case asking(needsYou: Int)
+        case whenSaved(needsYou: Int)
+
+        var needsYou: Int {
+            switch self { case .asking(let n), .whenSaved(let n): n }
+        }
+    }
+
+    private(set) var closePrompt: ClosePrompt?
+
+    /// This shoot's photos by save state (each photo once; earlier
+    /// sessions' changes count as needing the user).
+    var saveCounts: (saving: Int, waiting: Int, needsYou: Int) {
+        guard case .shoot(let shoot) = screen else { return (0, 0, 0) }
+        let stalled = writesStalled
+        var counts = (saving: 0, waiting: 0,
+                      needsYou: shoot.strayChanges.count + shoot.unidentifiedChanges.count + shoot.waitingForUnreadable.count)
+        for (id, status) in shoot.statuses {
+            switch SaveState.of(status, stalled: stalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id])) {
+            case .saving: counts.saving += 1
+            case .waiting: counts.waiting += 1
+            case .needsYou: counts.needsYou += 1
+            case .saved: break
+            }
+        }
+        return counts
+    }
+
+    /// Scores of this shoot still to be saved by themselves: saving or
+    /// waiting for a card, drive or server to answer (the close prompt's count).
+    var savesLeft: Int {
+        let counts = saveCounts
+        return counts.saving + counts.waiting
+    }
+
+    /// The Close shoot button. Asks first while a score has been saving for
+    /// over a second (as "Saving" shows; a quick save never asks) or waits
+    /// for a card, drive or server. Closing never drops a save: the queue
+    /// finishes it, and anything left is listed on the start screen.
+    func requestClose() async {
+        guard closePrompt == nil else { return }
+        let mine = generation
+        // A tap already made is saved on the device first (its write is
+        // counted once the queue reports it, a moment later).
+        _ = await scoringTail?.value
+        // Meanwhile the shoot closed, or the viewer or Export opened (a tile
+        // tapped right after Close): nothing to close from here.
+        guard generation == mine, case .shoot = screen, viewer == nil, export == nil, closePrompt == nil else { return }
+        refreshSaving()
+        let counts = saveCounts
+        guard showsSaveStatus, !savingPhotos.isEmpty || counts.waiting > 0 else { return close() }
+        closePrompt = .asking(needsYou: counts.needsYou)
+    }
+
+    /// Close when saved: the prompt stays, counting down, and the shoot
+    /// closes by itself once nothing is left.
+    func closeWhenSaved() {
+        guard let prompt = closePrompt else { return }
+        closePrompt = .whenSaved(needsYou: prompt.needsYou)
+        closeIfSaved()
+    }
+
+    func closeNow() {
+        closePrompt = nil
+        close()
+    }
+
+    func cancelClose() { closePrompt = nil }
+
+    /// While the prompt shows: closes once nothing is left to save; stays
+    /// open (prompt gone, the banner red) if a save failed meanwhile.
+    /// After each queue event, and when the count changes otherwise (a
+    /// server's retries end).
+    func closeIfSaved() {
+        guard let prompt = closePrompt else { return }
+        let counts = saveCounts
+        if counts.needsYou > prompt.needsYou {
+            closePrompt = nil
+        } else if counts.saving + counts.waiting == 0 {
+            closeNow()
+        } else if counts.needsYou < prompt.needsYou {
+            // One settled (Retry, Discard): a later failure is still new.
+            switch prompt {
+            case .asking: closePrompt = .asking(needsYou: counts.needsYou)
+            case .whenSaved: closePrompt = .whenSaved(needsYou: counts.needsYou)
+            }
+        }
+    }
+
     /// A queue event (`AppModel` already noted it in `unsettled`).
     func handle(_ event: SidecarWriteQueue.Event) {
+        // A write elsewhere may have held this shoot's (stalled) or let them go.
+        defer { closeIfSaved() }
         // A write anywhere that isn't answering holds this folder's too.
         if let export, export.writesStalled != writesStalled { export.writesStalled = writesStalled }
         // The same folder at any path it was known by (a share the Files

@@ -61,6 +61,9 @@ struct TestSnapshot: Codable, Equatable {
     var gridDefaultColumns: Int?
     /// Photos with changes not yet confirmed on disk.
     var unsaved: Int?
+    /// Close shoot's prompt ("asking", "whenSaved") and the scores it counts.
+    var closePrompt: String?
+    var savesLeft: Int?
     /// The open shoot is the demo; folders elsewhere with unsaved changes.
     var demo: Bool?
     var unsavedElsewhere: Int?
@@ -255,6 +258,8 @@ struct TestSnapshot: Codable, Equatable {
             }
             unsaved = shoot.problems + shoot.statuses.values.count { if case .pending = $0 { return true }; return false }
             demo = model.isDemo
+            closePrompt = model.closePrompt.map { if case .whenSaved = $0 { "whenSaved" } else { "asking" } }
+            savesLeft = model.savesLeft
             if let viewer = model.viewer {
                 viewerStem = viewer.current.photo.stem
                 let place = viewer.shownPlace

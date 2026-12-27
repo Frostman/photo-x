@@ -36,6 +36,33 @@ final class SaveStatusTests: XCTestCase {
         XCTAssertTrue(want(value(app, id)), "\(what): \(value(app, id) ?? "absent")")
     }
 
+    private struct Snapshot: Decodable {
+        var screen: String
+        var closePrompt: String?
+        var savesLeft: Int?
+    }
+
+    @MainActor
+    private func snapshot(_ app: XCUIApplication) throws -> Snapshot {
+        let element = app.descendants(matching: .any)["test.snapshot"]
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "test snapshot missing")
+        let json = try XCTUnwrap(element.value as? String)
+        return try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+    }
+
+    @MainActor
+    private func waitFor(_ app: XCUIApplication, _ what: String, timeout: TimeInterval = 10,
+                         _ check: (Snapshot) -> Bool) throws -> Snapshot {
+        let end = Date().addingTimeInterval(timeout)
+        var s = try snapshot(app)
+        while !check(s), Date() < end {
+            Thread.sleep(forTimeInterval: 0.1)
+            s = try snapshot(app)
+        }
+        XCTAssertTrue(check(s), "\(what): \(s)")
+        return s
+    }
+
     /// Where each of `ids` is on screen.
     @MainActor
     private func frames(_ app: XCUIApplication, _ ids: [String]) -> [String: CGRect] {
@@ -97,5 +124,68 @@ final class SaveStatusTests: XCTestCase {
         for id in gridIDs {
             XCTAssertEqual(element(app, id).frame, gridBefore[id], "\(id) didn't move")
         }
+    }
+
+    /// Close shoot while scores are still saving asks first, with the count
+    /// (owner, 2026-12-26): Cancel keeps the shoot; Close When Saved closes
+    /// it by itself once they're saved.
+    @MainActor
+    func testClosingWhileSavingAsksThenClosesWhenSaved() throws {
+        let app = XCUIApplication()
+        // Each save takes 8 s (under the 10 s after which a save counts as
+        // not answering): three scores keep it saving for about 24 s, time
+        // enough on a busy simulator.
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:4", "-PhotoXSlowWrites", "8000"]
+        app.launch()
+        for stem in ["DSC00001", "DSC00002", "DSC00003"] {
+            let tile = element(app, "grid.tile.\(stem)")
+            XCTAssertTrue(tile.waitForExistence(timeout: 20))
+            tile.tap()
+            let star = element(app, "rating.star")
+            XCTAssertTrue(star.waitForExistence(timeout: 10))
+            star.tap()
+            app.buttons["viewer.close"].tap()
+        }
+        let close = element(app, "shoot.close")
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        waitForValue(app, "grid.saveStatus", { $0 == "saving" }, timeout: 5, "the grid says saving")
+
+        // Asks, with how many are left, over the grid (which doesn't move);
+        // Cancel keeps the shoot open.
+        let gridIDs = ["shoot.stats", "grid.tile.DSC00001", "grid.tile.DSC00004"]
+        let gridBefore = frames(app, gridIDs)
+        close.tap()
+        let card = element(app, "closePrompt.card")
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "Close asks while saving")
+        let asking = try waitFor(app, "the prompt asks") { $0.closePrompt == "asking" }
+        XCTAssertGreaterThan(asking.savesLeft ?? 0, 0)
+        XCTAssertTrue(element(app, "closePrompt.title").label.contains("still saving"), element(app, "closePrompt.title").label)
+        XCTAssertTrue(element(app, "closePrompt.whenSaved").exists)
+        XCTAssertTrue(element(app, "closePrompt.now").exists)
+        screenshot(app, "close-asking")
+        for id in gridIDs {
+            XCTAssertEqual(element(app, id).frame, gridBefore[id], "\(id) didn't move")
+        }
+        element(app, "closePrompt.cancel").tap()
+        _ = try waitFor(app, "Cancel keeps the shoot") { $0.closePrompt == nil && $0.screen == "shoot" }
+        XCTAssertFalse(card.exists)
+
+        // Close When Saved: it counts down, then closes by itself.
+        close.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "asks again while saving")
+        let buttonIDs = ["closePrompt.now", "closePrompt.cancel"]
+        let buttonsBefore = frames(app, buttonIDs)
+        element(app, "closePrompt.whenSaved").tap()
+        let whenSaved = try waitFor(app, "waits to close") { $0.closePrompt == "whenSaved" }
+        XCTAssertEqual(whenSaved.screen, "shoot")
+        XCTAssertTrue(element(app, "closePrompt.title").label.contains("Closing when saved"), element(app, "closePrompt.title").label)
+        for id in buttonIDs {
+            XCTAssertEqual(element(app, id).frame, buttonsBefore[id], "\(id) stays where it was")
+        }
+        screenshot(app, "close-when-saved")
+        let closed = try waitFor(app, "closes once saved", timeout: 40) { $0.screen == "start" }
+        XCTAssertNil(closed.closePrompt)
+        XCTAssertTrue(element(app, "start.openFolder").waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, "banner.unsavedElsewhere").exists, "everything was saved")
     }
 }

@@ -166,3 +166,114 @@ struct GridSaveStatus: View {
         }
     }
 }
+
+/// Close shoot while its scores are still saving (owner, 2026-12-26): how
+/// many are left, live, with Close when saved / Close now / Cancel. Over
+/// the grid, which is dimmed and takes no taps meanwhile. Nothing in the
+/// card moves when Close When Saved is chosen: its button keeps its place.
+struct ClosePromptCard: View {
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        let counts = model.saveCounts
+        let left = counts.saving + counts.waiting
+        // Everything left waits for a card, drive or server: said so, in amber.
+        let state: SaveState = counts.saving == 0 && counts.waiting > 0 ? .waiting : .saving
+        let waiting = model.closePrompt.map { if case .whenSaved = $0 { true } else { false } } ?? false
+        ZStack {
+            Color.black.opacity(0.3)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {}
+                .accessibilityHidden(true)
+            // At the largest text sizes (the closed Duo) the card scrolls.
+            ViewThatFits(in: .vertical) {
+                card(left: left, state: state, waiting: waiting)
+                ScrollView { card(left: left, state: state, waiting: waiting) }
+                    .scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(maxWidth: 360)
+            .glassEffect(.regular, in: .rect(cornerRadius: 24))
+            .padding(24)
+        }
+        .animation(.default, value: left)
+        // A server's retries ending (or a stall elsewhere clearing) changes
+        // the count without an event for this shoot.
+        .onChange(of: left) { model.closeIfSaved() }
+    }
+
+    private func card(left: Int, state: SaveState, waiting: Bool) -> some View {
+        VStack(spacing: 14) {
+            // Every wording is laid out, the others hidden, so the card keeps
+            // the tallest one's size: nothing in it moves as it changes.
+            ZStack {
+                ForEach(Self.variants, id: \.self) { v in
+                    let shown = v.waiting == waiting && v.state == state
+                    HStack(spacing: 8) {
+                        if v.waiting { ProgressView() } else { SaveGlyph(state: v.state) }
+                        Text(Self.title(left: left, state: v.state, waiting: v.waiting))
+                            .font(.headline)
+                            .contentTransition(.numericText())
+                    }
+                    .opacity(shown ? 1 : 0)
+                    .accessibilityHidden(!shown)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier(shown ? "closePrompt.title" : "")
+                }
+            }
+            ZStack {
+                ForEach(Self.variants, id: \.self) { v in
+                    let shown = v.waiting == waiting && v.state == state
+                    Text(Self.message(left: left, state: v.state, waiting: v.waiting))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .opacity(shown ? 1 : 0)
+                        .accessibilityHidden(!shown)
+                }
+            }
+            VStack(spacing: 8) {
+                // Kept in place (hidden) once chosen, so Close Now doesn't
+                // move under the finger.
+                Button { model.closeWhenSaved() } label: { Text("Close When Saved").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .opacity(waiting ? 0 : 1)
+                    .disabled(waiting)
+                    .accessibilityHidden(waiting)
+                    .accessibilityIdentifier("closePrompt.whenSaved")
+                Button { model.closeNow() } label: { Text("Close Now").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("closePrompt.now")
+                Button(role: .cancel) { model.cancelClose() } label: { Text("Cancel").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glass)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("closePrompt.cancel")
+            }
+            .controlSize(.large)
+        }
+        .padding(20)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityIdentifier("closePrompt.card")
+    }
+
+    /// The card's wordings: asking or closing when saved, while saving or
+    /// only waiting.
+    struct Variant: Hashable { var waiting: Bool; var state: SaveState }
+    static let variants = [false, true].flatMap { w in [SaveState.saving, .waiting].map { Variant(waiting: w, state: $0) } }
+
+    static func message(left: Int, state: SaveState, waiting: Bool) -> String {
+        let one = left == 1
+        let why = state == .waiting ? " A card, drive or server isn’t answering yet." : ""
+        if waiting { return "The shoot closes by itself once \(one ? "it’s" : "they’re") saved.\(why)" }
+        return "Closing now doesn’t lose \(one ? "it" : "them"): PhotoX keeps saving after the shoot closes, and lists any it can’t save on the start screen.\(why)"
+    }
+
+    static func title(left: Int, state: SaveState, waiting: Bool) -> String {
+        let scores = left == 1 ? "1 score" : "\(left.formatted()) scores"
+        if waiting { return "Closing when saved: \(scores) left" }
+        return state == .waiting ? "\(scores) waiting to be saved" : "\(scores) still saving"
+    }
+}
