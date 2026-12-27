@@ -53,6 +53,9 @@ final class ViewerModel {
 
     /// Loads under way at once: the current photo and one more.
     static let maxLoads = 2
+    /// Waits before the quiet retries of a failed read: 12 s in all before
+    /// it's said (more on a share, where each read may wait for its timeout).
+    static let retryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)]
 
     let fs: any FileSystem
     private let cache: ImageCache
@@ -68,6 +71,16 @@ final class ViewerModel {
     /// Images that couldn't be loaded, with why (tried again when their
     /// photo is shown, not while passing by as a neighbour).
     private var failures: [Key: String] = [:]
+    /// Waits before each quiet retry of the current photo's read that
+    /// failed (a card or share that stopped answering for a moment); the
+    /// failure shows once they're used up.
+    private let retryDelays: [Duration]
+    /// Quiet retries used per image of the current photo.
+    private var retries: [Key: Int] = [:]
+    /// Retries waiting to run.
+    private var retrying: Set<Key> = []
+    /// Counts `show`s: a retry from an earlier showing does nothing.
+    private var shownGeneration = 0
     /// When the full size last failed: zooming in again tries it again,
     /// at most every few seconds.
     private var fullSizeFailedAt: Double?
@@ -93,7 +106,8 @@ final class ViewerModel {
     private let shownProvider: @MainActor () -> [Int]?
 
     init(folder: URL, photos: [IndexedPhoto], bursts: Bursts? = nil, startAt id: String, fs: any FileSystem, screenPixels: Int,
-         shown: @escaping @MainActor () -> [Int]? = { nil }) {
+         shown: @escaping @MainActor () -> [Int]? = { nil }, retryDelays: [Duration] = ViewerModel.retryDelays) {
+        self.retryDelays = retryDelays
         self.folder = folder
         self.photos = photos
         self.bursts = bursts ?? Bursts(photos)
@@ -157,8 +171,10 @@ final class ViewerModel {
 
     var current: IndexedPhoto { photos[index] }
 
-    /// Whether any load is under way (tests).
-    var isLoading: Bool { !loading.isEmpty }
+    /// Whether any load is under way or waiting to be tried again (tests).
+    var isLoading: Bool { !loading.isEmpty || !retrying.isEmpty }
+    /// Whether a failed read waits to be tried again (tests).
+    var waitsToRetry: Bool { !retrying.isEmpty }
 
     /// The current photo has a RAW this device can decode.
     var hasRAW: Bool { ImageLoader.canDecodeRAW(current.photo, cameraModel: current.metadata?.model) }
@@ -279,6 +295,7 @@ final class ViewerModel {
     func close() {
         closed = true
         wanted = []
+        retrying = []
         if let memoryWarnings { NotificationCenter.default.removeObserver(memoryWarnings) }
         memoryWarnings = nil
     }
@@ -355,7 +372,7 @@ final class ViewerModel {
             display(full, key)
             return
         }
-        if failures[key] != nil, !loading.contains(key),
+        if failures[key] != nil, !loading.contains(key), !retrying.contains(key),
            let failedAt = fullSizeFailedAt, ProcessInfo.processInfo.systemUptime - failedAt > 3 {
             // A new zoom after a failed read (a card hiccup) tries once more.
             failures[key] = nil
@@ -386,6 +403,10 @@ final class ViewerModel {
             for raw in [false, true] { failures[Key(photoID: id, fullSize: full, raw: raw)] = nil }
         }
         attempted = []
+        fullSizeFailedAt = nil
+        retries = [:]
+        retrying = []
+        shownGeneration += 1
         plan()
     }
 
@@ -482,18 +503,56 @@ final class ViewerModel {
             failures[key] = "Couldn’t show \(name): \(error)"
             if isCurrent, key.raw {
                 // Said only while the RAW is asked for: one no longer wanted
-                // fails quietly (and doesn't block the switch at 100%).
+                // fails quietly (and doesn't block the switch at 100%). Not
+                // tried again by itself: the HIF/JPG stays on screen, and
+                // asking for the RAW again tries it.
                 if variant == .raw {
                     rawProblem = "The RAW couldn’t be shown: \(error)"
                     variant = .standard
                     plan()
                     return
                 }
+            } else if isCurrent, Self.mayPass(error), retryLater(key) {
+                // Its thumbnail and spinner stay meanwhile.
             } else {
                 if key.fullSize, isCurrent { fullSizeFailedAt = ProcessInfo.processInfo.systemUptime }
                 if isCurrent, image == nil { problem = failures[key] }
             }
         }
+        pump()
+    }
+
+    /// A read that failed may work in a moment: a card or share that
+    /// stopped answering, or a pulled card (ENOENT) that may come back. One
+    /// that can't be decoded (or read short), no permission, a sign-in the
+    /// server refused, or a server no longer saved or not the same, won't.
+    nonisolated static func mayPass(_ error: any Error) -> Bool {
+        guard let error = error as? FileSystemError else { return false }
+        return !readsThatWontPass.contains(error.code)
+    }
+
+    nonisolated static let readsThatWontPass: Set<Int32> = [EACCES, EPERM, EAUTH, ENEEDAUTH, ENODEV, EINVAL, EISDIR,
+                                                           ENOTDIR, ENAMETOOLONG, ELOOP]
+
+    /// Tries `key` again after its next wait; false when they're used up.
+    private func retryLater(_ key: Key) -> Bool {
+        let tries = retries[key, default: 0]
+        guard tries < retryDelays.count else { return false }
+        retries[key] = tries + 1
+        retrying.insert(key)
+        let delay = retryDelays[tries], generation = shownGeneration
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            self?.retry(key, generation: generation)
+        }
+        return true
+    }
+
+    private func retry(_ key: Key, generation: Int) {
+        guard generation == shownGeneration, retrying.remove(key) != nil, !closed,
+              failures[key] != nil, !loading.contains(key) else { return }
+        failures[key] = nil
+        attempted.remove(key)
         pump()
     }
 

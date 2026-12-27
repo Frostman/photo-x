@@ -159,7 +159,7 @@ struct RawViewerTests {
         let i = try #require(photos.firstIndex { $0.photo.stem == "DSC04176" })
         // Only this photo is shown (a filter): no neighbours take the loads.
         let model = ViewerModel(folder: Self.sample, photos: photos, startAt: photos[i].id, fs: RAWOnlyFileSystem(), screenPixels: 800,
-                                shown: { [i] })
+                                shown: { [i] }, retryDelays: [])
         #expect(model.image == nil && model.hasRAW)
         model.toggleRAW()
         model.toggleRAW()

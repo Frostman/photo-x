@@ -142,6 +142,144 @@ struct ViewerLoadingTests {
         #expect(fs.names.count == settled)
     }
 
+    /// One file's reads fail (EIO) the first `failing` times (`Int.max`:
+    /// always); the others read as they are.
+    final class FlakyFileSystem: FileSystem {
+        private let base = LocalFileSystem()
+        private let file: String
+        private let failing: Int
+        private let failed = Mutex(0)
+        var failures: Int { failed.withLock { $0 } }
+
+        init(failing file: String, times: Int) {
+            self.file = file
+            failing = times
+        }
+
+        func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+        func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+        func read(_ url: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            if url.lastPathComponent == file {
+                let fails = failed.withLock { n in
+                    guard n < failing else { return false }
+                    n += 1
+                    return true
+                }
+                if fails { throw FileSystemError(.read, name: file, code: EIO) }
+            }
+            return try base.read(url, offset: offset, length: length)
+        }
+    }
+
+    private static let quick: [Duration] = [.milliseconds(30), .milliseconds(30), .milliseconds(30)]
+
+    /// A card or share that stops answering for a moment: the photo is
+    /// tried again quietly and shows, with no error on the way.
+    @Test func aReadThatFailsForAMomentIsTriedAgainQuietly() async throws {
+        let dir = try jpegFolder(count: 6)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let fs = FlakyFileSystem(failing: "DSC00003.JPG", times: 2)
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[2].id, fs: fs, screenPixels: 400,
+                                retryDelays: Self.quick)
+        defer { model.close() }
+        var saidProblem = false
+        for _ in 0 ..< 600 where model.isLoading {
+            saidProblem = saidProblem || model.problem != nil
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!model.isLoading)
+        #expect(model.image?.width == 102, "photo 3 shows")
+        #expect(model.problem == nil && !saidProblem, "no error while it's tried again")
+        #expect(fs.failures == 2)
+    }
+
+    /// A read that keeps failing is said once the retries are used up.
+    @Test func aReadThatKeepsFailingIsSaidAfterTheRetries() async throws {
+        let dir = try jpegFolder(count: 6)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let fs = FlakyFileSystem(failing: "DSC00003.JPG", times: .max)
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[2].id, fs: fs, screenPixels: 400,
+                                retryDelays: Self.quick)
+        defer { model.close() }
+        try await settle(model)
+        #expect(model.image == nil && model.problem != nil)
+        #expect(fs.failures == 1 + Self.quick.count, "read once, then once per retry")
+    }
+
+    /// Which failed reads are worth trying again.
+    @Test func onlyReadsThatMayPassAreTriedAgain() {
+        #expect(ViewerModel.mayPass(FileSystemError(.read, name: "a.JPG", code: EIO)))
+        #expect(ViewerModel.mayPass(FileSystemError(.open, name: "a.JPG", code: ENOENT)), "a pulled card may come back")
+        #expect(ViewerModel.mayPass(FileSystemError(.read, name: "a.JPG", code: ETIMEDOUT)))
+        #expect(!ViewerModel.mayPass(FileSystemError(.open, name: "a.JPG", code: EACCES)))
+        #expect(!ViewerModel.mayPass(FileSystemError(.open, name: "a.JPG", code: EAUTH)), "a refused sign-in")
+        #expect(!ViewerModel.mayPass(FileSystemError(.open, name: "a.JPG", code: ENODEV)), "a server no longer saved")
+        #expect(!ViewerModel.mayPass(CocoaError(.fileReadCorruptFile)), "not a read failure")
+    }
+
+    /// A file that can't be decoded isn't waited for: the error shows at once.
+    @Test func aPhotoThatCantBeDecodedIsntTriedAgain() async throws {
+        let dir = try jpegFolder(count: 3)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("not a JPEG".utf8).write(to: dir.appending(path: "DSC00002.JPG"))
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[1].id, fs: LocalFileSystem(), screenPixels: 400,
+                                retryDelays: [.seconds(30)])
+        defer { model.close() }
+        try await settle(model)
+        #expect(model.problem != nil)
+    }
+
+    /// Stepping away while a retry waits: it doesn't run (the photo is
+    /// tried again when it's shown again).
+    @Test func aRetryForAPhotoLeftBehindDoesNothing() async throws {
+        let dir = try jpegFolder(count: 6)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let fs = FlakyFileSystem(failing: "DSC00003.JPG", times: .max)
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[2].id, fs: fs, screenPixels: 400,
+                                retryDelays: [.milliseconds(200)])
+        defer { model.close() }
+        for _ in 0 ..< 600 where !model.waitsToRetry { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(fs.failures == 1 && model.waitsToRetry)
+        // Two photos on: photo 3 isn't a neighbour any more.
+        model.go(by: 2)
+        #expect(!model.waitsToRetry)
+        try await Task.sleep(for: .milliseconds(400))
+        try await settle(model)
+        #expect(fs.failures == 1, "read again after it was left")
+        #expect(model.image?.width == 104 && model.problem == nil)
+    }
+
+    /// Back to the photo while its retry waits: it's tried afresh, and the
+    /// retry from before doesn't read it again on top of the new ones.
+    @Test func comingBackToAPhotoStartsItsRetriesAfresh() async throws {
+        let dir = try jpegFolder(count: 6)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photos = try await Indexer.index(dir, using: LocalFileSystem()).photos
+        let fs = FlakyFileSystem(failing: "DSC00003.JPG", times: .max)
+        let model = ViewerModel(folder: dir, photos: photos, startAt: photos[2].id, fs: fs, screenPixels: 400,
+                                retryDelays: [.seconds(2)])
+        defer { model.close() }
+        for _ in 0 ..< 600 where !model.waitsToRetry { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(fs.failures == 1)
+        // Its retry is due in 2 s; away and back halfway there.
+        try await Task.sleep(for: .seconds(1))
+        model.go(by: 2)
+        model.go(by: -2)
+        for _ in 0 ..< 600 where !model.waitsToRetry { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(fs.failures == 2, "read again on coming back")
+        // Past the old retry's time, before the new one's: the old one
+        // didn't read it.
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(fs.failures == 2, "the retry from before ran")
+        for _ in 0 ..< 600 where model.isLoading { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!model.isLoading && model.problem != nil)
+        #expect(fs.failures == 3, "read, read again on coming back, its one retry")
+    }
+
     /// The viewer grew (a Duo unfolded): screen-size images are decoded
     /// again at the new size; shrinking keeps what's there.
     @Test func aLargerScreenDecodesAgainAtItsSize() async throws {
