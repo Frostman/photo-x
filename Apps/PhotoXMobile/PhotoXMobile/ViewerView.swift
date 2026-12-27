@@ -1961,7 +1961,7 @@ struct UnsavedList: View {
         VStack(alignment: .leading, spacing: 6) {
             switch status {
             case .pending:
-                if app.writesStalled {
+                if state == .waiting {
                     glyphLabel("\(name): waiting, a card, drive or share isn’t answering", state)
                 } else {
                     glyphLabel("\(name): saving…", state)

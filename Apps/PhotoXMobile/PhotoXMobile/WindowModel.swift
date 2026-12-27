@@ -1100,6 +1100,11 @@ final class WindowModel {
         unsettled.values.contains { if case .slow(_, running: true) = $0 { true } else { false } }
     }
 
+    /// How every surface reads write statuses now (`SaveClassifier`).
+    var saveClassifier: SaveClassifier {
+        SaveClassifier(stalled: writesStalled, retrying: { [app] in app.serverRetrying($0) })
+    }
+
     // MARK: Save status
 
     /// "Saving" shows now (`SavingIndicator`: only after a second, then at
@@ -1146,7 +1151,7 @@ final class WindowModel {
     /// nothing to show (saved, or saving for under a second).
     func saveState(_ id: String) -> SaveState? {
         guard case .shoot(let shoot) = screen, let status = shoot.statuses[id] else { return nil }
-        let state = SaveState.of(status, stalled: writesStalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id]))
+        let state = saveClassifier.state(status, at: shoot.statusLocations[id])
         switch state {
         case .saved: return nil
         case .saving: return savingPhotos.contains(id) ? .saving : nil
@@ -1166,10 +1171,8 @@ final class WindowModel {
     /// are in it. Only this shoot's photos count.
     var saveSummary: SaveSummary {
         guard case .shoot(let shoot) = screen else { return .saved }
-        let stalled = writesStalled
-        let states = shoot.statuses.map { id, status in
-            SaveState.of(status, stalled: stalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id]))
-        }
+        let classifier = saveClassifier
+        let states = shoot.statuses.map { id, status in classifier.state(status, at: shoot.statusLocations[id]) }
         return SaveSummary.of(states: states,
                               earlier: shoot.strayChanges.count + shoot.unidentifiedChanges.count + shoot.waitingForUnreadable.count,
                               stopped: scoringUnavailable != nil, savingShown: savingShown, saving: savingPhotos.count)
@@ -1197,7 +1200,7 @@ final class WindowModel {
 
     var unsavedBanner: Banner? {
         guard case .shoot(let shoot) = screen else { return nil }
-        let stalled = writesStalled
+        let classifier = saveClassifier
         var needs = shoot.strayChanges.count + shoot.unidentifiedChanges.count + shoot.waitingForUnreadable.count
         var waiting = 0
         // What the waiting ones wait for: this shoot's saved server, or a
@@ -1205,8 +1208,8 @@ final class WindowModel {
         // up from another folder).
         var forServer = false, forOther = false
         for (id, status) in shoot.statuses {
-            let retrying = app.serverRetrying(shoot.statusLocations[id])
-            switch SaveState.of(status, stalled: stalled, serverRetrying: retrying) {
+            let retrying = classifier.retrying(shoot.statusLocations[id])
+            switch classifier.state(status, at: shoot.statusLocations[id]) {
             case .needsYou: needs += 1
             case .waiting:
                 waiting += 1
@@ -1242,7 +1245,7 @@ final class WindowModel {
     /// shows there at once).
     func listState(_ id: String) -> SaveState {
         guard case .shoot(let shoot) = screen, let status = shoot.statuses[id] else { return .saved }
-        return SaveState.of(status, stalled: writesStalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id]))
+        return saveClassifier.state(status, at: shoot.statusLocations[id])
     }
 
     /// The user's Retry: unreachable servers' automatic retries start
@@ -1344,7 +1347,7 @@ final class WindowModel {
         var open: (URL, VolumeIdentity?)?
         if case .shoot(let shoot) = screen { open = (shoot.folder, shoot.volume) }
         var byFolder: [SidecarLocation: UnsavedFolder] = [:]
-        let stalled = writesStalled
+        let classifier = saveClassifier
         for (location, status) in unsettled {
             if let open, location.volume == open.1, SidecarLocation.sameFolder(location.folder, open.0) { continue }
             if let opening, SidecarLocation.sameFolder(location.folder, opening) { continue }
@@ -1353,19 +1356,17 @@ final class WindowModel {
             var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false,
                                                        openElsewhere: elsewhere, key: Self.folderKey(location))
             entry.count += 1
-            switch status {
-            case .written: break
-            // Waiting behind a write that isn't answering, or for a saved
-            // server's round: keep it connected.
-            case .pending: if stalled || app.serverRetrying(location) { entry.stuck = true }
-            // Another photo under the name (or not checked): only opening
-            // the folder again helps, not Try again.
-            case .failed(.notTheSamePhoto, _): entry.stuck = true; entry.needsChoice = true
-            // A saved server that's unreachable, its next try scheduled.
-            case .failed(let error, _) where error.serverUnreachable && app.serverRetrying(location): entry.stuck = true
-            case .failed: entry.stuck = true; entry.failed = true; entry.needsChoice = true
-            case .slow: entry.stuck = true
-            default: entry.stuck = true; entry.needsChoice = true
+            switch classifier.state(status, at: location) {
+            case .saved, .saving: break
+            // Tried again by itself: keep it connected.
+            case .waiting: entry.stuck = true
+            case .needsYou:
+                entry.stuck = true
+                entry.needsChoice = true
+                // Try again helps a failed save, unless another photo is
+                // under the name (or wasn't checked): only opening the
+                // folder again does then.
+                if case .failed(let error, _) = status, error != .notTheSamePhoto { entry.failed = true }
             }
             byFolder[key] = entry
         }
@@ -1434,11 +1435,11 @@ final class WindowModel {
     /// sessions' changes count as needing the user).
     var saveCounts: (saving: Int, waiting: Int, needsYou: Int) {
         guard case .shoot(let shoot) = screen else { return (0, 0, 0) }
-        let stalled = writesStalled
+        let classifier = saveClassifier
         var counts = (saving: 0, waiting: 0,
                       needsYou: shoot.strayChanges.count + shoot.unidentifiedChanges.count + shoot.waitingForUnreadable.count)
         for (id, status) in shoot.statuses {
-            switch SaveState.of(status, stalled: stalled, serverRetrying: app.serverRetrying(shoot.statusLocations[id])) {
+            switch classifier.state(status, at: shoot.statusLocations[id]) {
             case .saving: counts.saving += 1
             case .waiting: counts.waiting += 1
             case .needsYou: counts.needsYou += 1

@@ -39,6 +39,20 @@ enum SaveState: Int, Comparable, Sendable {
     }
 }
 
+/// The one rule every surface reads write statuses by (the banner, tiles,
+/// the list of unsaved scores, the start screen, the close count): a
+/// snapshot of what PhotoX is waiting on, taken once per pass.
+@MainActor struct SaveClassifier {
+    /// A write somewhere isn't answering: every other write waits behind it.
+    var stalled: Bool
+    /// The photo's folder is on storage PhotoX tries again by itself.
+    var retrying: @MainActor (SidecarLocation?) -> Bool
+
+    func state(_ status: SidecarWriteQueue.Status, at location: SidecarLocation?) -> SaveState {
+        SaveState.of(status, stalled: stalled, serverRetrying: retrying(location))
+    }
+}
+
 extension SidecarWriteError {
     /// A saved server that can't be reached right now (paused as
     /// unreachable): it's tried again once the pause is over.
