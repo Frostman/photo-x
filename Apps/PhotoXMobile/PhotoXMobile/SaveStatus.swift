@@ -22,18 +22,17 @@ enum SaveState: Int, Comparable, Sendable {
 
     /// One photo's state from its write status. `stalled`: a write
     /// somewhere isn't answering, so every other write waits behind it.
-    /// `serverRetrying`: the photo's folder is on a saved server that's
-    /// unreachable, PhotoX trying it again by itself (its next round
-    /// scheduled, or under way: its ratings then wait, they aren't just
-    /// saving). A failure PhotoX doesn't provably try again by itself
-    /// needs the user.
-    static func of(_ status: SidecarWriteQueue.Status, stalled: Bool, serverRetrying: Bool) -> SaveState {
+    /// `reconnecting`: the photo's storage stopped answering and PhotoX is
+    /// looking at it again by itself (`Reconnector`): its scores wait,
+    /// whether queued between tries or failed for want of a connection. A
+    /// failure PhotoX doesn't provably try again by itself needs the user.
+    static func of(_ status: SidecarWriteQueue.Status, stalled: Bool, reconnecting: Bool) -> SaveState {
         switch status {
         case .written: .saved
-        case .pending: stalled || serverRetrying ? .waiting : .saving
+        case .pending: stalled || reconnecting ? .waiting : .saving
         // Running too long, or waiting to try again after that.
         case .slow: .waiting
-        case .failed(let error, _): serverRetrying && error.serverUnreachable ? .waiting : .needsYou
+        case .failed(let error, _): reconnecting && error.isConnectionTrouble ? .waiting : .needsYou
         case .changedElsewhere, .leftover: .needsYou
         }
     }
@@ -45,22 +44,11 @@ enum SaveState: Int, Comparable, Sendable {
 @MainActor struct SaveClassifier {
     /// A write somewhere isn't answering: every other write waits behind it.
     var stalled: Bool
-    /// The photo's folder is on storage PhotoX tries again by itself.
-    var retrying: @MainActor (SidecarLocation?) -> Bool
+    /// The photo's storage is being reconnected by itself.
+    var reconnecting: @MainActor (SidecarLocation?) -> Bool
 
     func state(_ status: SidecarWriteQueue.Status, at location: SidecarLocation?) -> SaveState {
-        SaveState.of(status, stalled: stalled, serverRetrying: retrying(location))
-    }
-}
-
-extension SidecarWriteError {
-    /// A saved server that can't be reached right now (paused as
-    /// unreachable): it's tried again once the pause is over.
-    var serverUnreachable: Bool {
-        switch self {
-        case .io(let e), .notConfirmed(let e): e.code == EHOSTDOWN
-        default: false
-        }
+        SaveState.of(status, stalled: stalled, reconnecting: reconnecting(location))
     }
 }
 

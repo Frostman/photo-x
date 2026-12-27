@@ -15,22 +15,28 @@ struct SaveStatusTests {
 
     @Test func eachWriteStatusHasItsState() {
         typealias S = SidecarWriteQueue.Status
-        func of(_ s: S, stalled: Bool = false, retrying: Bool = false) -> SaveState {
-            SaveState.of(s, stalled: stalled, serverRetrying: retrying)
+        func of(_ s: S, stalled: Bool = false, reconnecting: Bool = false) -> SaveState {
+            SaveState.of(s, stalled: stalled, reconnecting: reconnecting)
         }
         #expect(of(.written(Self.fields)) == .saved)
         #expect(of(.pending(intended: Self.fields)) == .saving)
         #expect(of(.pending(intended: Self.fields), stalled: true) == .waiting, "behind a write that isn't answering")
-        #expect(of(.pending(intended: Self.fields), retrying: true) == .waiting, "a saved server's round under way")
+        #expect(of(.pending(intended: Self.fields), reconnecting: true) == .waiting, "between tries while reconnecting")
         #expect(of(.slow(intended: Self.fields, running: true)) == .waiting)
         #expect(of(.slow(intended: Self.fields, running: false)) == .waiting)
-        // Amber only where PhotoX provably tries again by itself.
-        #expect(of(.failed(Self.io(EHOSTDOWN), intended: Self.fields), retrying: true) == .waiting)
-        #expect(of(.failed(.notConfirmed(FileSystemError(.rename, name: "DSC00001.xmp", code: EHOSTDOWN)), intended: Self.fields), retrying: true) == .waiting)
-        #expect(of(.failed(Self.io(EHOSTDOWN), intended: Self.fields)) == .needsYou, "no retry scheduled")
-        #expect(of(.failed(Self.io(ENEEDAUTH), intended: Self.fields), retrying: true) == .needsYou, "sign-in")
-        #expect(of(.failed(Self.io(EIO), intended: Self.fields), retrying: true) == .needsYou)
-        #expect(of(.failed(.wrongVolume, intended: Self.fields), retrying: true) == .needsYou)
+        // Amber only where PhotoX provably tries again by itself: a failure
+        // for want of a connection while its storage is being reconnected.
+        #expect(of(.failed(Self.io(EHOSTDOWN), intended: Self.fields), reconnecting: true) == .waiting)
+        #expect(of(.failed(.notConfirmed(FileSystemError(.rename, name: "DSC00001.xmp", code: EHOSTDOWN)), intended: Self.fields), reconnecting: true) == .waiting)
+        #expect(of(.failed(Self.io(EIO), intended: Self.fields), reconnecting: true) == .waiting)
+        #expect(of(.failed(.wrongVolume, intended: Self.fields), reconnecting: true) == .waiting, "a pulled card, being looked for")
+        #expect(of(.failed(Self.io(EHOSTDOWN), intended: Self.fields)) == .needsYou, "not being reconnected")
+        #expect(of(.failed(.wrongVolume, intended: Self.fields)) == .needsYou, "another card found there")
+        // Never amber: only the user can settle these.
+        #expect(of(.failed(Self.io(ENEEDAUTH), intended: Self.fields), reconnecting: true) == .needsYou, "sign-in")
+        #expect(of(.failed(Self.io(EROFS), intended: Self.fields), reconnecting: true) == .needsYou, "a locked card")
+        #expect(of(.failed(.readBackMismatch, intended: Self.fields), reconnecting: true) == .needsYou)
+        #expect(of(.failed(.notTheSamePhoto, intended: Self.fields), reconnecting: true) == .needsYou)
         #expect(of(.failed(.notTheSamePhoto, intended: Self.fields)) == .needsYou)
         #expect(of(.changedElsewhere(onDisk: Self.fields, intended: Self.fields)) == .needsYou)
     }

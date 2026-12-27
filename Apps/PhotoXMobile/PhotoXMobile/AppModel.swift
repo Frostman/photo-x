@@ -48,14 +48,10 @@ final class AppModel {
     /// Servers with a speed test or its cleanup under way (one at a time
     /// per server, whichever window started it).
     var speedTestsRunning: Set<UUID> = []
-    /// Unreachable servers' automatic retries of waiting ratings: how many
-    /// in a row (each waits twice as long, up to 5 min), and whether one is
-    /// scheduled. A connection, or the user's Retry, starts them afresh.
-    /// Both are observed: while a server's rounds go on (one scheduled, or
-    /// under way), its ratings show as waiting (amber), not as needing the
-    /// user, nor as just saving.
-    var serverRetryRounds: [UUID: Int] = [:]
-    var serverRetryScheduled: Set<UUID> = []
+    /// Storage that stopped answering, looked at again by itself; its
+    /// scores are tried again once it answers (observed: while it's being
+    /// reconnected, they show as waiting, not as needing the user).
+    let reconnector: Reconnector
     /// What Photos export adds to Photos, and what it noted it added.
     let photosLibrary: any PhotosLibrary
     let photosAlbums: any PhotosAlbums
@@ -69,6 +65,8 @@ final class AppModel {
     /// Every photo whose change isn't on disk yet, in any folder: a shoot
     /// closed with a write still going (or failed) stays visible here.
     private(set) var unsettled: [SidecarLocation: SidecarWriteQueue.Status] = [:]
+    /// The same, by storage (each event looks only at its own).
+    @ObservationIgnored private var unsettledByStorage: [StorageKey: [SidecarLocation: SidecarWriteQueue.Status]] = [:]
 
     /// The windows, told about the queue's events for their folders.
     @ObservationIgnored private var windows: [WeakWindow] = []
@@ -121,6 +119,18 @@ final class AppModel {
             scoringUnavailable = "Scores can’t be saved on this device right now (\(error)). Rating is off."
         }
         queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(), journal: journal, slowAfter: slowWritesAfter)
+        let queue = queue, servers = servers
+        reconnector = Reconnector(probe: { key, folder in
+            switch key {
+            case .server: await Self.probeServer(servers, folder: folder)
+            case .volume: .missing
+            }
+        }, known: { key in
+            // Another server answers at the address: red at once.
+            if case .server(let id) = key, servers.isNotTheSame(id) { .needsUser } else { nil }
+        }, retry: { key in
+            Task { await queue.retryWaiting { StorageKey($0) == key } }
+        })
         let events = queue.events
         Task { [weak self] in
             for await event in events { self?.handle(event) }
@@ -389,6 +399,13 @@ final class AppModel {
         // path (a reconnected share) gives way to the path it's at now.
         unsettled[event.location] = nil
         if case .written = event.status {} else { unsettled[event.location] = event.status }
+        // Its storage stopped answering, or is all saved again.
+        let key = StorageKey(event.location)
+        var mine = unsettledByStorage.removeValue(forKey: key) ?? [:]
+        mine[event.location] = nil
+        if case .written = event.status {} else { mine[event.location] = event.status }
+        if !mine.isEmpty { unsettledByStorage[key] = mine }
+        if case .server = key { reconnector.noted(event.status, at: event.location, on: key, unsettled: mine) }
         for entry in windows { entry.window?.handle(event) }
         // The journal can stop saving inside the queue's own work, where
         // nothing is thrown to a tap; and earlier records may have been
@@ -454,8 +471,11 @@ final class AppModel {
     /// Now, for the save status's timing (tests set their own).
     @ObservationIgnored var now: @Sendable () -> ContinuousClock.Instant = { .now }
 
+    /// The user's Try again: every failed save is tried again, and storage
+    /// that stopped answering is looked at again now.
     func retryUnsaved() {
         Task { await queue.retryWaiting() }
+        reconnector.tryAll()
     }
 
     // MARK: Grid columns

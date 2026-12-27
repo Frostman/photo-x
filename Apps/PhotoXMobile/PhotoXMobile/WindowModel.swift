@@ -1102,7 +1102,7 @@ final class WindowModel {
 
     /// How every surface reads write statuses now (`SaveClassifier`).
     var saveClassifier: SaveClassifier {
-        SaveClassifier(stalled: writesStalled, retrying: { [app] in app.serverRetrying($0) })
+        SaveClassifier(stalled: writesStalled, reconnecting: { [app] in app.reconnecting($0) })
     }
 
     // MARK: Save status
@@ -1208,12 +1208,13 @@ final class WindowModel {
         // up from another folder).
         var forServer = false, forOther = false
         for (id, status) in shoot.statuses {
-            let retrying = classifier.retrying(shoot.statusLocations[id])
-            switch classifier.state(status, at: shoot.statusLocations[id]) {
+            let location = shoot.statusLocations[id]
+            switch classifier.state(status, at: location) {
             case .needsYou: needs += 1
             case .waiting:
                 waiting += 1
-                if retrying { forServer = true } else { forOther = true }
+                let onServer = location.map { app.savedServer(of: $0.folder) != nil } ?? false
+                if onServer, classifier.reconnecting(location) { forServer = true } else { forOther = true }
             case .saving, .saved: break
             }
         }
@@ -1248,10 +1249,9 @@ final class WindowModel {
         return saveClassifier.state(status, at: shoot.statusLocations[id])
     }
 
-    /// The user's Retry: unreachable servers' automatic retries start
-    /// afresh too.
+    /// The user's Retry: storage that stopped answering is looked at again
+    /// now too.
     func retryUnsaved() {
-        app.serverRetryRounds = [:]
         app.retryUnsaved()
     }
 

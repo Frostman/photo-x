@@ -221,6 +221,36 @@ extension SMBServerTests {
         #expect(s.app.serverStore.server(s.server.id)?.last?.outcome == .notTheSameServer)
     }
 
+    /// The server stops answering (here: its saved port points at nothing):
+    /// the rating waits, amber, while PhotoX looks for the server by itself;
+    /// once it answers again the rating is saved, with nothing to tap.
+    @Test @MainActor func aRatingWaitsForAServerThatStoppedAnsweringThenSavesByItself() async throws {
+        let s = try serverApp()
+        defer { s.remove() }
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url()))
+        let photo = try #require(shoot.index.photos.first)
+        let port = s.server.port
+        s.app.serverStore.update(s.server.id) { $0.port = 9 }
+        #expect(await window.score(.setRating(Rating(4)!), photo: photo.id))
+        func until(_ seconds: Int, _ condition: () -> Bool) async {
+            for _ in 0 ..< seconds * 20 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        await until(30) { if case .failed? = window.status(photo.id) { true } else { false } }
+        #expect(s.app.reconnector.reconnecting(StorageKey(SidecarLocation(folder: shoot.folder, volume: shoot.volume!, sidecarName: photo.photo.sidecarName))))
+        #expect(window.unsavedBanner?.state == .waiting, "amber: PhotoX looks for it by itself")
+        #expect(window.unsavedBanner?.text.contains("trying again by itself") == true)
+        #expect(!FileManager.default.fileExists(atPath: s.shoot.appending(path: photo.photo.sidecarName).path))
+        // Back: saved by itself (after the server's pause), nothing tapped.
+        s.app.serverStore.update(s.server.id) { $0.port = port }
+        await until(40) { s.app.unsettled.isEmpty }
+        #expect(s.app.unsettled.isEmpty)
+        let xmp = try String(contentsOf: s.shoot.appending(path: photo.photo.sidecarName), encoding: .utf8)
+        #expect(xmp.contains("Rating=\"4\"") || xmp.contains("<xmp:Rating>4<"), "\(xmp)")
+        #expect(s.app.reconnector.outages.isEmpty)
+        #expect(window.unsavedBanner == nil)
+    }
+
     /// A rating that couldn't be saved (another server's ID pinned) waits
     /// in the journal; after a relaunch with the server set right, opening
     /// the folder saves it.

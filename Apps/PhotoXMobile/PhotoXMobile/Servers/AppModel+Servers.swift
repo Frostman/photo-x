@@ -14,36 +14,9 @@ extension AppModel {
         } else if report.info != nil {
             passwordNeeded.remove(id)
         }
-        // Back: the ratings that waited for it are tried now, not at the
-        // next round (up to 5 min away).
-        if report.info != nil, serverRetryRounds.removeValue(forKey: id) != nil { retryUnsaved() }
-        // The server is paused as unreachable: once the pause is over, the
-        // ratings waiting for it are tried again (the queue's own retries
-        // all fell inside the pause). Each round in a row waits twice as
-        // long, up to 5 min, and one at a time: every retry's connect runs on
-        // the write queue's one I/O thread, where a card's ratings wait
-        // behind it.
-        if let pause = report.paused, !serverRetryScheduled.contains(id) {
-            let round = serverRetryRounds[id, default: 0]
-            serverRetryRounds[id] = round + 1
-            serverRetryScheduled.insert(id)
-            let wait = min((pause + 1) * pow(2, Double(min(round, 10))), 300)
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(wait))
-                // Paused again meanwhile (another connection's connect failed
-                // later): that pause is waited out too, so a retry always
-                // comes after the last one.
-                while let left = self?.servers.pauseLeft(id) { try? await Task.sleep(for: .seconds(left + 1)) }
-                guard let self else { return }
-                self.serverRetryScheduled.remove(id)
-                // Nothing waits for it any more: its rounds are over.
-                guard self.unsettled.keys.contains(where: { SMBLocation($0.folder)?.server == id }) else {
-                    self.serverRetryRounds[id] = nil
-                    return
-                }
-                self.retryUnsaved()
-            }
-        }
+        // Back (any connection to it worked): the ratings that waited for it
+        // are tried now, not at its next look.
+        if report.info != nil { reconnector.answered(.server(id)) }
         serverStore.update(id) { server in
             let before = server.last
             var last = before ?? LastConnection(date: .now, outcome: .unreachable)
@@ -82,12 +55,45 @@ extension AppModel {
         return max(1, server.indexInFlight)
     }
 
-    /// The sidecar's folder is on a saved server that's unreachable, its
-    /// ratings tried again by themselves: a round is scheduled or under way
-    /// (rounds go on until it answers, or the user retries).
-    func serverRetrying(_ location: SidecarLocation?) -> Bool {
-        guard let location, let server = SMBLocation(location.folder)?.server else { return false }
-        return serverRetryScheduled.contains(server) || serverRetryRounds[server] != nil
+    /// The sidecar's storage stopped answering and is being reconnected by
+    /// itself (`Reconnector`; until everything on it is saved).
+    func reconnecting(_ location: SidecarLocation?) -> Bool {
+        guard let location else { return false }
+        return reconnector.reconnecting(StorageKey(location))
+    }
+
+    /// Looks at a saved server that stopped answering: once its pause is
+    /// over, one call on a read connection (never the write connection,
+    /// whose calls run on the sidecar queue's one I/O thread, where a
+    /// card's ratings would wait behind it): the folder's details, or for
+    /// a share's top level, its list. A server that answers but refuses
+    /// the sign-in, or no longer has the folder, needs the user.
+    nonisolated static func probeServer(_ servers: SMBServers, folder: URL) async -> ProbeResult {
+        guard let location = SMBLocation(folder) else { return .missing }
+        while let left = servers.pauseLeft(location.server) {
+            guard !Task.isCancelled else { return .missing }
+            try? await Task.sleep(for: .seconds(left + 0.25))
+        }
+        let id = location.server
+        if servers.isNotTheSame(id) || servers.needsSignIn(id) { return .needsUser }
+        return await BlockingIO.run {
+            do {
+                try servers.call(location, .open) { share in
+                    if location.path.isEmpty {
+                        _ = try share.fileSystem.names(in: SMBFileSystem.url(""))
+                    } else {
+                        _ = try share.reads.use { try $0.stat(location.path) }
+                    }
+                }
+                return .back
+            } catch {
+                if servers.isNotTheSame(id) || servers.needsSignIn(id) { return .needsUser }
+                let smb = SMBSupport.smb(error)
+                let gone = (smb.status == SMBStatus.objectNameNotFound || smb.status == SMBStatus.objectPathNotFound)
+                    && !smb.disconnected
+                return gone || smb.code == ENOENT || smb.code == ENOTDIR ? .needsUser : .missing
+            }
+        }
     }
 
     /// The saved server a folder is on, if it's on one.
@@ -99,12 +105,14 @@ extension AppModel {
 extension AppModel {
     /// The app came back from the background: connections to servers are
     /// stale (iOS closes a suspended app's sockets), so they're made again,
-    /// and ratings waiting for a server folder are tried again.
+    /// ratings waiting for a server folder are tried again, and storage
+    /// that stopped answering is looked at again now.
     func serversBackInForeground() {
         servers.invalidateAll()
         if unsettled.keys.contains(where: { SMBLocation.isServerURL($0.folder) }) {
-            retryUnsaved()
+            Task { await queue.retryWaiting() }
         }
+        reconnector.tryAll()
     }
 }
 
@@ -426,7 +434,7 @@ extension AppModel {
         serverStore.remove(id)
         servers.close(id)
         passwordNeeded.remove(id)
-        serverRetryRounds[id] = nil
+        reconnector.forget(.server(id))
         speedTestStore(id).clear()
         speedTestStores[id] = nil
         return .removed
