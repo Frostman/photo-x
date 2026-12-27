@@ -188,6 +188,10 @@ extension AppModel {
             return "This isn’t the same server as before: another one answers at \(server.address). PhotoX won’t save ratings to it."
         }
         if error.code == EAUTH || error.status == SMBStatus.logonFailure {
+            // A locked, disabled or expired account says so.
+            if error.status != 0, error.status != SMBStatus.logonFailure, let reason = SMBStatus.name(error.status) {
+                return "\(server.title) refused the sign-in: \(reason)."
+            }
             return "\(server.title) didn’t accept the user name or password."
         }
         // Before "can't reach": libsmb2's own encryption refusals carry no

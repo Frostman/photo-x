@@ -34,6 +34,13 @@ struct SMBSupportTests {
         #expect(SMBSupport.explain(lost).hasPrefix("Couldn’t reach the server"))
     }
 
+    @Test func aLockedAccountIsntCalledAWrongPassword() {
+        let locked = SMBError(operation: "connect", name: "photos", code: EAUTH, status: SMBStatus.accountLockedOut)
+        #expect(SMBSupport.explain(locked) == "The server refused the sign-in: account locked.")
+        let wrong = SMBError(operation: "connect", name: "photos", code: EAUTH, status: SMBStatus.logonFailure)
+        #expect(SMBSupport.explain(wrong) == "The server refused the user name or password.")
+    }
+
     @Test func photosAreRAWAndHIFOnly() {
         #expect(SMBSupport.isPhoto("DSC00001.ARW"))
         #expect(SMBSupport.isPhoto("DSC00001.HIF"))

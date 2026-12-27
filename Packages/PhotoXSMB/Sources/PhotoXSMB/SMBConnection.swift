@@ -212,19 +212,41 @@ public enum SMBStatus {
     public static let objectPathNotFound: UInt32 = 0xC000_003A
     public static let sharingViolation: UInt32 = 0xC000_0043
     public static let logonFailure: UInt32 = 0xC000_006D
+    /// What most servers fold into `logonFailure`; some send it as is.
+    public static let noSuchUser: UInt32 = 0xC000_0064
+    public static let wrongPassword: UInt32 = 0xC000_006A
+    /// Other sign-in refusals: trying again won't help (and a server may
+    /// block the device after a few), the user has to act.
+    public static let accountRestriction: UInt32 = 0xC000_006E
+    public static let invalidLogonHours: UInt32 = 0xC000_006F
+    public static let invalidWorkstation: UInt32 = 0xC000_0070
+    public static let passwordExpired: UInt32 = 0xC000_0071
+    public static let accountDisabled: UInt32 = 0xC000_0072
+    public static let logonTypeNotGranted: UInt32 = 0xC000_015B
+    public static let accountExpired: UInt32 = 0xC000_0193
+    public static let passwordMustChange: UInt32 = 0xC000_0224
+    public static let accountLockedOut: UInt32 = 0xC000_0234
+    public static let signInRefusals: Set<UInt32> = [logonFailure, noSuchUser, wrongPassword, accountRestriction,
+                                                     invalidLogonHours, invalidWorkstation, passwordExpired, accountDisabled,
+                                                     logonTypeNotGranted, accountExpired, passwordMustChange, accountLockedOut]
     public static let badNetworkName: UInt32 = 0xC000_00CC
     public static let ioTimeout: UInt32 = 0xC000_00B5
     public static let diskFull: UInt32 = 0xC000_007F
     public static let directoryNotEmpty: UInt32 = 0xC000_0101
 
-    static func name(_ status: UInt32) -> String? {
+    public static func name(_ status: UInt32) -> String? {
         switch status {
         case 0: nil
         case accessDenied: "access denied"
         case noSuchFile, objectNameNotFound, objectPathNotFound: "not found"
         case objectNameCollision: "already exists"
         case sharingViolation: "in use"
-        case logonFailure: "wrong user name or password"
+        case logonFailure, noSuchUser, wrongPassword: "wrong user name or password"
+        case accountLockedOut: "account locked"
+        case accountDisabled: "account disabled"
+        case accountExpired: "account expired"
+        case passwordExpired, passwordMustChange: "password expired"
+        case accountRestriction, invalidLogonHours, invalidWorkstation, logonTypeNotGranted: "sign-in not allowed"
         case badNetworkName: "no such share"
         case ioTimeout: "timed out"
         case diskFull: "disk full"
@@ -957,7 +979,7 @@ public final class SMBConnection: @unchecked Sendable {
         case SMBStatus.objectNameCollision: EEXIST
         case SMBStatus.accessDenied: EACCES
         case SMBStatus.sharingViolation: ETXTBSY
-        case SMBStatus.logonFailure: EAUTH
+        case _ where SMBStatus.signInRefusals.contains(status): EAUTH
         case SMBStatus.ioTimeout: ETIMEDOUT
         case SMBStatus.diskFull: ENOSPC
         case SMBStatus.directoryNotEmpty: ENOTEMPTY

@@ -97,6 +97,10 @@ struct SMBConnectionTests {
         #expect(SMBConnection.errno(for: SMBStatus.objectNameCollision) == EEXIST)
         #expect(SMBConnection.errno(for: SMBStatus.accessDenied) == EACCES)
         #expect(SMBConnection.errno(for: SMBStatus.logonFailure) == EAUTH)
+        // Every sign-in refusal: not retried (a server may block the device).
+        for status in SMBStatus.signInRefusals { #expect(SMBConnection.errno(for: status) == EAUTH) }
+        #expect(SMBStatus.signInRefusals.count == 12)
+        #expect(SMBStatus.name(SMBStatus.accountLockedOut) == "account locked")
         #expect(SMBConnection.errno(for: SMBStatus.directoryNotEmpty) == ENOTEMPTY)
         #expect(SMBConnection.errno(for: 0) == ENOTCONN)
         #expect(SMBConnection.errno(for: 0xC000_9999) == EIO)

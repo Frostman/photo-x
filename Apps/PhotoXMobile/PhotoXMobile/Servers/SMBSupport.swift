@@ -34,6 +34,8 @@ enum SMBSupport {
         }
         switch error.status {
         case SMBStatus.logonFailure: return "The server refused the user name or password."
+        case let status where SMBStatus.signInRefusals.contains(status):
+            return "The server refused the sign-in: \(SMBStatus.name(status) ?? "not allowed")."
         case SMBStatus.badNetworkName: return "The server has no share by that name."
         case SMBStatus.accessDenied:
             return "Access denied. The user may not have access to this share, or the server requires an encryption cipher PhotoX doesn’t have (it has AES-128-CCM only)."
