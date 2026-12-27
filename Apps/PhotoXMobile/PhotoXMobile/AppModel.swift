@@ -84,7 +84,7 @@ final class AppModel {
          cardTestURL: URL? = CardTestModel.defaultURL, serversURL: URL? = ServerStore.defaultURL,
          passwords: ServerPasswords = ServerPasswords(), defaults: UserDefaults = .standard,
          today: @escaping () -> Date = Date.init, switchesIcon: Bool = !AppModel.inUnitTests,
-         slowWritesAfter: Duration = .seconds(10)) {
+         slowWritesAfter: Duration = .seconds(10), reconnectQuiet: Duration = Reconnector.quiet) {
         serverStore = ServerStore(url: serversURL)
         servers = SMBServers(passwords: passwords)
         servers.update(serverStore.servers)
@@ -121,7 +121,7 @@ final class AppModel {
         }
         queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(), journal: journal, slowAfter: slowWritesAfter)
         let servers = servers
-        reconnector = Reconnector(probe: { key, folder in
+        reconnector = Reconnector(quiet: reconnectQuiet, probe: { key, folder in
             switch key {
             case .server: await Self.probeServer(servers, folder: folder)
             case .volume(let volume): await LocalProbe.look(writeFS, folder: folder, volume: volume)

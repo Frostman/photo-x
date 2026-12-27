@@ -62,6 +62,13 @@ extension AppModel {
         return reconnector.reconnecting(StorageKey(location))
     }
 
+    /// The sidecar's storage stopped answering less than 30 s ago: shown
+    /// as saving, not yet as waiting.
+    func inQuietWindow(_ location: SidecarLocation?) -> Bool {
+        guard let location else { return false }
+        return reconnector.isQuiet(StorageKey(location))
+    }
+
     /// Looks at a saved server that stopped answering: once its pause is
     /// over, one call on a read connection (never the write connection,
     /// whose calls run on the sidecar queue's one I/O thread, where a

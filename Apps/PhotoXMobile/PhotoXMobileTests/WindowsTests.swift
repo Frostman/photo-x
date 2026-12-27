@@ -27,8 +27,9 @@ struct WindowsTests {
                        journal: FileManager.default.temporaryDirectory.appending(path: "journal-\(id).log"))
     }
 
+    /// No quiet seconds: these tests look at what shows after them.
     func app(_ f: Folders, writeFS: any SidecarFileSystem = LocalFileSystem()) -> AppModel {
-        AppModel(writeFS: writeFS, journalURL: f.journal, labsURL: nil, cardTestURL: nil)
+        AppModel(writeFS: writeFS, journalURL: f.journal, labsURL: nil, cardTestURL: nil, reconnectQuiet: .zero)
     }
 
     func rating(_ dir: URL, _ stem: String) async throws -> String? {
@@ -222,7 +223,7 @@ struct WindowsTests {
         defer { f.remove() }
         let reads = HoldingFileSystem()
         let writes = CardTestModelTests.PullableFileSystem()
-        let app = AppModel(fileSystem: reads, writeFS: writes, journalURL: f.journal, labsURL: nil, cardTestURL: nil)
+        let app = AppModel(fileSystem: reads, writeFS: writes, journalURL: f.journal, labsURL: nil, cardTestURL: nil, reconnectQuiet: .zero)
         let one = app.window(for: "window-1"), two = app.window(for: "window-2")
         // A score in B that can't be saved (the card is out), B closed.
         await two.open(f.b)
@@ -274,7 +275,8 @@ struct WindowsTests {
         let f = try folders()
         defer { f.remove() }
         let writes = HeldWrites()
-        let app = AppModel(writeFS: writes, journalURL: f.journal, labsURL: nil, cardTestURL: nil, slowWritesAfter: .milliseconds(100))
+        let app = AppModel(writeFS: writes, journalURL: f.journal, labsURL: nil, cardTestURL: nil, slowWritesAfter: .milliseconds(100),
+                           reconnectQuiet: .zero)
         let one = app.window(for: "window-1"), two = app.window(for: "window-2")
         await one.open(f.a)
         await two.open(f.b)

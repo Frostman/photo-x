@@ -20,8 +20,11 @@ struct CardTestModelTests {
         }
 
         /// `gated`: as in an App Store build, where Start is hidden.
-        @MainActor func model(writeFS: any SidecarFileSystem = LocalFileSystem(), gated: Bool = false) async -> WindowModel {
-            let model = WindowModel(writeFS: writeFS, journalURL: journal, labsURL: nil, cardTestURL: cardTest)
+        /// `quiet`: how long a card that stopped answering shows only as
+        /// saving.
+        @MainActor func model(writeFS: any SidecarFileSystem = LocalFileSystem(), gated: Bool = false,
+                              quiet: Duration = Reconnector.quiet) async -> WindowModel {
+            let model = WindowModel(writeFS: writeFS, journalURL: journal, labsURL: nil, cardTestURL: cardTest, reconnectQuiet: quiet)
             if !gated { await model.cardTest.checkAllowed() }
             return model
         }
@@ -241,7 +244,8 @@ struct CardTestModelTests {
         let f = try fixture()
         defer { f.remove() }
         let fs = PullableFileSystem()
-        let model = await f.model(writeFS: fs, gated: true)
+        // Past its quiet 30 s at once: this is about what shows after.
+        let model = await f.model(writeFS: fs, gated: true, quiet: .zero)
         await model.open(f.dir)
         fs.pulled = true
         guard case .shoot(let shoot) = model.screen else { Issue.record("no shoot"); return }
@@ -272,6 +276,34 @@ struct CardTestModelTests {
         #expect(model.app.reconnector.outages.isEmpty)
     }
 
+    /// Pulled (owner, 2026-12-26): for its first 30 s (here 2 s) the score
+    /// shows only as saving (the glyph, no banner), and Close asks; then
+    /// amber, with nothing else happening to make it change.
+    @Test func aPulledCardShowsSavingForItsQuietSecondsThenWaits() async throws {
+        let f = try fixture()
+        defer { f.remove() }
+        let fs = PullableFileSystem()
+        let model = await f.model(writeFS: fs, gated: true, quiet: .seconds(2))
+        await model.open(f.dir)
+        fs.pulled = true
+        guard case .shoot(let shoot) = model.screen else { Issue.record("no shoot"); return }
+        let id = shoot.index.photos[0].id
+        #expect(await model.score(.setRating(Rating(5)!), photo: id))
+        await waitUntil(seconds: 30) { if case .failed? = model.status(id) { true } else { false } }
+        try await Task.sleep(for: .milliseconds(1100))
+        model.refreshSaving()
+        #expect(model.unsavedBanner == nil, "quiet: no banner yet")
+        #expect(model.saveState(id) == .saving, "the glyph says saving")
+        #expect(!model.photoNeedsAttention(id), "no ! yet")
+        #expect(model.saveCounts.saving == 1 && model.saveCounts.waiting == 0)
+        await model.requestClose()
+        #expect(model.closePrompt == .asking(needsYou: 0), "Close asks: it's still on its way")
+        model.cancelClose()
+        await waitUntil(seconds: 10) { model.unsavedBanner?.state == .waiting }
+        #expect(model.unsavedBanner?.state == .waiting, "amber after its quiet seconds")
+        #expect(model.saveState(id) == .waiting)
+    }
+
     /// Another card in the slot: red at the first look, nothing written to
     /// it; the score waits for the user.
     @Test func anotherCardInTheSlotNeedsTheUser() async throws {
@@ -288,6 +320,12 @@ struct CardTestModelTests {
         await waitUntil(seconds: 30) { model.saveState(id) == .needsYou }
         #expect(model.unsavedBanner?.state == .needsYou)
         #expect(try await ratings(f.dir) == before, "nothing written")
+        // Nothing left to save by itself: Close doesn't ask (the banner
+        // and the start screen show it).
+        try await Task.sleep(for: .milliseconds(1100))
+        await model.requestClose()
+        #expect(model.closePrompt == nil)
+        if case .shoot = model.screen { Issue.record("expected the shoot closed") }
     }
 
     /// A change left on the device for a folder that's then opened

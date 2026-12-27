@@ -1985,6 +1985,10 @@ struct UnsavedList: View {
                 Text("If you discarded a change, the sidecar may still hold it. Retry all checks again. If the card, drive or share won’t be back, forget it: the photo keeps the score shown.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Forget") { app.resolve(id, .forget) }
+            case .failed where state == .saving:
+                // Its card, drive, share or server stopped answering moments
+                // ago: looked for quietly, shown as saving.
+                glyphLabel("\(name): saving…", state)
             case .failed(_, let intended) where state == .waiting:
                 // Its card, drive, share or server stopped answering: looked
                 // for again by itself.

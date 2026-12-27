@@ -78,8 +78,9 @@ extension SMBServerTests {
                                  plan: .oneAtATime, indexInFlight: 2, remembersPassword: remembers)
         let passwords = passwords ?? ServerPasswords(keychain: MemoryPasswords())
         try passwords.signedIn(server, password: t.password)
+        // No quiet seconds: these tests look at what shows after them.
         let app = AppModel(journalURL: temp.appending(path: "journal.log"), labsURL: nil, cardTestURL: nil,
-                           serversURL: temp.appending(path: "servers.json"), passwords: passwords)
+                           serversURL: temp.appending(path: "servers.json"), passwords: passwords, reconnectQuiet: .zero)
         app.serverStore.save(server)
         let name = "shoot-\(UUID().uuidString.prefix(8))"
         let made = try TestLaunch.makeSyntheticFolder(count: photos, folderName: "ServerShoot-\(name)", dated: dated)

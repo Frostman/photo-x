@@ -65,17 +65,25 @@ extension SidecarWriteError {
         var found: ProbeResult?
         /// Its scores were tried again since the last look began.
         var retried = false
+        /// Past its quiet first 30 s: its scores show as waiting (amber),
+        /// not as saving.
+        var loud = false
     }
 
     static let delays: [Duration] = [.seconds(2), .seconds(4), .seconds(8), .seconds(15)]
     static let every: Duration = .seconds(30)
+    /// How long trouble shows only as saving (owner, 2026-12-26: about 30 s,
+    /// some five looks) before the amber banner and Try again.
+    static let quiet: Duration = .seconds(30)
 
     private(set) var outages: [StorageKey: Outage] = [:]
     @ObservationIgnored private var timers: [StorageKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var quietTimers: [StorageKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var generations = 0
 
     @ObservationIgnored let delays: [Duration]
     @ObservationIgnored let every: Duration
+    @ObservationIgnored let quiet: Duration
     @ObservationIgnored let now: @Sendable () -> ContinuousClock.Instant
     /// Looks at storage, off the main thread and off the write queue's I/O
     /// thread (never two at once for one storage).
@@ -86,13 +94,14 @@ extension SidecarWriteError {
     /// Tries the storage's waiting scores again (set once the owner can).
     @ObservationIgnored var retry: @MainActor (StorageKey) -> Void
 
-    init(delays: [Duration] = Reconnector.delays, every: Duration = Reconnector.every,
+    init(delays: [Duration] = Reconnector.delays, every: Duration = Reconnector.every, quiet: Duration = Reconnector.quiet,
          now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
          probe: @escaping @Sendable (StorageKey, URL) async -> ProbeResult,
          known: @escaping @MainActor (StorageKey) -> ProbeResult? = { _ in nil },
          retry: @escaping @MainActor (StorageKey) -> Void = { _ in }) {
         self.delays = delays
         self.every = every
+        self.quiet = quiet
         self.now = now
         self.probe = probe
         self.known = known
@@ -133,8 +142,23 @@ extension SidecarWriteError {
         }
         guard Self.startsOutage(status) else { return }
         generations += 1
-        outages[key] = Outage(since: now(), folder: location.folder, generation: generations, found: known(key))
+        let generation = generations
+        outages[key] = Outage(since: now(), folder: location.folder, generation: generation, found: known(key), loud: quiet <= .zero)
+        if quiet > .zero {
+            quietTimers[key] = Task { [weak self, quiet] in
+                try? await Task.sleep(for: quiet)
+                guard !Task.isCancelled, let self, self.outages[key]?.generation == generation else { return }
+                self.outages[key]?.loud = true
+            }
+        }
         attempt(key)
+    }
+
+    /// Whether `key`'s trouble is still in its quiet first 30 s (shown as
+    /// saving).
+    func isQuiet(_ key: StorageKey) -> Bool {
+        guard let outage = outages[key] else { return false }
+        return !outage.loud
     }
 
     /// Whether PhotoX is reconnecting to `key` by itself (not when the last
@@ -177,6 +201,7 @@ extension SidecarWriteError {
     private func end(_ key: StorageKey) {
         outages[key] = nil
         timers.removeValue(forKey: key)?.cancel()
+        quietTimers.removeValue(forKey: key)?.cancel()
     }
 
     private func attempt(_ key: StorageKey) {

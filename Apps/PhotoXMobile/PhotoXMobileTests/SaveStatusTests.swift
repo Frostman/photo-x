@@ -231,12 +231,15 @@ struct SaveStatusTests {
 
     /// A window on a synthetic folder whose writes `fs` holds, with a clock
     /// the test moves.
-    func closeSetup(_ fs: some SidecarFileSystem, slowAfter: Duration = .seconds(10)) async throws
+    /// `quiet`: how long trouble shows only as saving (none: these look at
+    /// what shows after).
+    func closeSetup(_ fs: some SidecarFileSystem, slowAfter: Duration = .seconds(10), quiet: Duration = .zero) async throws
         -> (app: AppModel, window: WindowModel, offset: Offset, remove: () -> Void) {
         let id = UUID().uuidString
         let folder = try TestLaunch.makeSyntheticFolder(count: 3, folderName: "ClosePrompt-\(id)")
         let journal = FileManager.default.temporaryDirectory.appending(path: "journal-\(id).log")
-        let app = AppModel(writeFS: fs, journalURL: journal, labsURL: nil, cardTestURL: nil, slowWritesAfter: slowAfter)
+        let app = AppModel(writeFS: fs, journalURL: journal, labsURL: nil, cardTestURL: nil, slowWritesAfter: slowAfter,
+                           reconnectQuiet: quiet)
         let base = ContinuousClock.now
         let offset = Offset()
         app.now = { base + offset.withLock { $0 } }

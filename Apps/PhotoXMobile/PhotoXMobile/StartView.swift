@@ -506,7 +506,9 @@ struct UnsavedElsewhereBanner: View {
                     }
                 }
                 HStack(spacing: 16) {
-                    if folders.contains(where: { $0.failed && !$0.openElsewhere }) {
+                    // A failed save, or one waiting for its card, drive or
+                    // share (looked at again now).
+                    if folders.contains(where: { ($0.failed || ($0.stuck && !$0.needsChoice)) && !$0.openElsewhere }) {
                         Button("Try again") { app.retryUnsaved() }
                             .accessibilityIdentifier("banner.unsavedElsewhere.retry")
                     }

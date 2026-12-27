@@ -46,9 +46,18 @@ enum SaveState: Int, Comparable, Sendable {
     var stalled: Bool
     /// The photo's storage is being reconnected by itself.
     var reconnecting: @MainActor (SidecarLocation?) -> Bool
+    /// Its storage's trouble is in its quiet first 30 s.
+    var quiet: @MainActor (SidecarLocation?) -> Bool = { _ in false }
+    /// The write every other one waits behind is in its quiet first 30 s.
+    var stallQuiet = false
 
+    /// Connection trouble shows only as saving for its first 30 s (owner,
+    /// 2026-12-26: reconnect quietly, then tell the user), then as waiting.
     func state(_ status: SidecarWriteQueue.Status, at location: SidecarLocation?) -> SaveState {
-        SaveState.of(status, stalled: stalled, reconnecting: reconnecting(location))
+        let reconnecting = reconnecting(location)
+        let state = SaveState.of(status, stalled: stalled, reconnecting: reconnecting)
+        guard state == .waiting else { return state }
+        return (reconnecting ? quiet(location) : stalled && stallQuiet) ? .saving : .waiting
     }
 }
 

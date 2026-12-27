@@ -279,4 +279,21 @@ struct ReconnectorTests {
         #expect(await look(failing(EPERM)) == .needsUser)
         #expect(await look(failing(EACCES)) == .needsUser)
     }
+
+    /// Its first seconds are quiet (shown as saving); then loud (amber),
+    /// with no event needed. A new outage starts quiet again.
+    @Test func troubleIsQuietForItsFirstSecondsThenLoud() async {
+        let r = Reconnector(delays: [.seconds(60)], every: .seconds(60), quiet: .milliseconds(150),
+                            probe: { _, _ in .missing })
+        Self.note(r, Self.pulled)
+        #expect(r.isQuiet(Self.key))
+        await Self.until { !r.isQuiet(Self.key) }
+        #expect(!r.isQuiet(Self.key) && r.reconnecting(Self.key))
+        Self.note(r, .written(Self.fields))
+        Self.note(r, Self.pulled)
+        #expect(r.isQuiet(Self.key), "a new outage, quiet again")
+        let loudAtOnce = Reconnector(quiet: .zero, probe: { _, _ in .missing })
+        Self.note(loudAtOnce, Self.pulled)
+        #expect(!loudAtOnce.isQuiet(Self.key))
+    }
 }

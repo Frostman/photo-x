@@ -73,8 +73,9 @@ final class WindowModel {
         /// made on) couldn't be identified: never written; kept until a
         /// later open matches them or the user discards them.
         var unidentifiedChanges: [PendingScore] = []
-        /// When each photo's change still on its way to disk (pending) set
-        /// out: "Saving" shows only once one has taken over a second.
+        /// When each photo's change still on its way to disk set out (queued,
+        /// running long, or failed for want of a connection): "Saving"
+        /// shows only once one has taken over a second.
         var savingSince: [String: ContinuousClock.Instant] = [:]
 
         init(folder: URL, folderName: String, location: FolderLocation, index: ShootIndex, volume: VolumeIdentity?) {
@@ -317,10 +318,11 @@ final class WindowModel {
                      photosLibrary: any PhotosLibrary = PhotoKitLibrary(), photosAlbums: any PhotosAlbums = PhotoKitLibrary(),
                      photosRecordURL: URL = ExportModel.recordURL, journalURL: URL = AppModel.defaultJournalURL,
                      labsURL: URL? = LabsModel.defaultHistoryURL, cardTestURL: URL? = CardTestModel.defaultURL,
-                     defaults: UserDefaults = .standard) {
+                     defaults: UserDefaults = .standard, reconnectQuiet: Duration = Reconnector.quiet) {
         self.init(app: AppModel(fileSystem: fileSystem, writeFS: writeFS, exportFS: exportFS,
                                 photosLibrary: photosLibrary, photosAlbums: photosAlbums, photosRecordURL: photosRecordURL,
-                                journalURL: journalURL, labsURL: labsURL, cardTestURL: cardTestURL, defaults: defaults))
+                                journalURL: journalURL, labsURL: labsURL, cardTestURL: cardTestURL, defaults: defaults,
+                                reconnectQuiet: reconnectQuiet))
     }
 
     var columnCounts: [String: Int] { app.columnCounts }
@@ -1089,6 +1091,8 @@ final class WindowModel {
     func photoNeedsAttention(_ id: String) -> Bool {
         switch status(id) {
         case nil, .pending?, .written?, .slow?: false
+        // In its quiet first seconds only the saving glyph shows.
+        case .failed(let error, _)? where error.isConnectionTrouble: listState(id) != .saving
         default: true
         }
     }
@@ -1102,7 +1106,10 @@ final class WindowModel {
 
     /// How every surface reads write statuses now (`SaveClassifier`).
     var saveClassifier: SaveClassifier {
-        SaveClassifier(stalled: writesStalled, reconnecting: { [app] in app.reconnecting($0) })
+        SaveClassifier(stalled: writesStalled, reconnecting: { [app] in app.reconnecting($0) },
+                       quiet: { [app] in app.inQuietWindow($0) },
+                       stallQuiet: app.reconnector.outages.values.contains { !$0.loud }
+                           && !app.reconnector.outages.values.contains(where: \.loud))
     }
 
     // MARK: Save status
@@ -1121,9 +1128,31 @@ final class WindowModel {
     /// Brings "Saving" up to date with the open shoot, and looks again
     /// when it next could change.
     func refreshSaving() {
-        let since: [String: ContinuousClock.Instant]
+        var since: [String: ContinuousClock.Instant] = [:]
         var folder: URL?
-        if case .shoot(let shoot) = screen { since = shoot.savingSince; folder = shoot.folder } else { since = [:] }
+        if case .shoot(var shoot) = screen {
+            folder = shoot.folder
+            // Only what shows as saving counts (not a photo waiting, amber,
+            // or one that needs the user). One that needs the user starts
+            // afresh if it's tried again (the 1 s rule).
+            let classifier = saveClassifier
+            var changed = false
+            for (id, start) in shoot.savingSince {
+                let state = shoot.statuses[id].map { classifier.state($0, at: shoot.statusLocations[id]) } ?? .saving
+                if state == .saving { since[id] = start }
+                if state == .needsYou { shoot.savingSince[id] = nil; changed = true }
+            }
+            // Back to saving with no event (another card pulled again within
+            // its quiet seconds): its clock starts now, so it shows again.
+            let now = app.now()
+            for (id, status) in shoot.statuses where shoot.savingSince[id] == nil
+                && classifier.state(status, at: shoot.statusLocations[id]) == .saving {
+                shoot.savingSince[id] = now
+                since[id] = now
+                changed = true
+            }
+            if changed { screen = .shoot(shoot) }
+        }
         // Another shoot: the last one's "Saving" isn't held over into it.
         if folder != savingFolder {
             savingFolder = folder
@@ -1323,8 +1352,8 @@ final class WindowModel {
     struct UnsavedFolder: Equatable {
         var name: String
         var count: Int
-        /// Any needs the user: failed, conflict or leftover, or waiting on a
-        /// card, drive or share that isn’t answering.
+        /// Any needs the user (failed, conflict or leftover), or waits for a
+        /// card, drive, share or server that isn’t answering (amber).
         var stuck: Bool
         /// Any failed: "Try again" can help.
         var failed: Bool
@@ -1540,7 +1569,15 @@ final class WindowModel {
     static func apply(_ event: SidecarWriteQueue.Event, to shoot: inout Shoot, now: ContinuousClock.Instant) {
         let id = photoID(event.location)
         shoot.scores[id] = event.pending.applied(to: event.baseline).score
-        if case .pending = event.status {
+        // On its way: from the first change until written, through a write
+        // that runs long or fails for want of a connection (the quiet 30 s
+        // show it as saving), so it never restarts with each try.
+        let onItsWay = switch event.status {
+        case .pending, .slow: true
+        case .failed(let error, _): error.isConnectionTrouble
+        case .written, .changedElsewhere, .leftover: false
+        }
+        if onItsWay {
             if shoot.savingSince[id] == nil { shoot.savingSince[id] = now }
         } else {
             shoot.savingSince[id] = nil
