@@ -203,10 +203,12 @@ struct SaveStatusTests {
 
     // MARK: Close shoot while saving
 
-    /// A card that holds each write until released, and is then in or out.
-    final class HeldThenPulled: SidecarFileSystem {
+    /// A card that holds each write until released, and is then writable
+    /// or locked (a save that fails, red: only the user can settle it; a
+    /// pulled card is waited for by itself).
+    final class HeldThenLocked: SidecarFileSystem {
         let held = WindowsTests.HeldWrites()
-        let pulled = Mutex(false)
+        let locked = Mutex(false)
         func names(in folder: URL) throws(FileSystemError) -> [String] { try held.names(in: folder) }
         func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try held.fingerprint(of: file) }
         func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
@@ -215,7 +217,7 @@ struct SaveStatusTests {
         func volumeIdentity(of folder: URL) throws(FileSystemError) -> VolumeIdentity? { try held.volumeIdentity(of: folder) }
         func withFolder<T>(_ folder: URL, on volume: VolumeIdentity, _ body: (any SidecarFolder) throws -> T) throws -> T {
             try held.withFolder(folder, on: volume) { folderNow in
-                if pulled.withLock({ $0 }) { throw FileSystemError.wrongVolume(folder) }
+                if locked.withLock({ $0 }) { throw FileSystemError(.create, name: "DSC00001.xmp", code: EROFS) }
                 return try body(folderNow)
             }
         }
@@ -313,7 +315,7 @@ struct SaveStatusTests {
     /// A save that fails while waiting to close keeps the shoot open (its
     /// banner red) instead of closing over it.
     @Test func aFailureWhileWaitingKeepsTheShootOpen() async throws {
-        let fs = HeldThenPulled()
+        let fs = HeldThenLocked()
         let s = try await closeSetup(fs)
         defer { s.remove() }
         fs.held.hold()
@@ -322,7 +324,7 @@ struct SaveStatusTests {
         s.window.refreshSaving()
         await s.window.requestClose()
         s.window.closeWhenSaved()
-        fs.pulled.withLock { $0 = true }
+        fs.locked.withLock { $0 = true }
         fs.held.release()
         await waitUntil { s.window.closePrompt == nil }
         #expect(isShoot(s.window))
@@ -332,10 +334,10 @@ struct SaveStatusTests {
     /// Only red ("needs you") left: Close closes without asking (the banner
     /// and the start screen show it already).
     @Test func needsYouAloneDoesntAsk() async throws {
-        let fs = HeldThenPulled()
+        let fs = HeldThenLocked()
         let s = try await closeSetup(fs)
         defer { s.remove() }
-        fs.pulled.withLock { $0 = true }
+        fs.locked.withLock { $0 = true }
         #expect(await s.window.score(.setRating(Rating(1)!), photo: "dsc00001"))
         await waitUntil { s.window.saveCounts.needsYou == 1 }
         s.offset.withLock { $0 = .seconds(5) }

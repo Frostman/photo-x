@@ -297,7 +297,7 @@ struct WindowsTests {
         #expect(!UnsavedElsewhereBanner.line(entry).contains("see why"))
         var closed = entry
         closed.openElsewhere = false
-        #expect(UnsavedElsewhereBanner.line(closed) == "2 scores in \(f.a.lastPathComponent) wait for a card, drive or share that isn’t answering. Keep it connected.")
+        #expect(UnsavedElsewhereBanner.line(closed) == "2 scores in \(f.a.lastPathComponent) wait for a card, drive or share that isn’t answering. PhotoX tries again by itself; if it’s connected and this stays, open the folder again.")
         // B shows only what belongs to B (owner, 2026-12-26): A's scores
         // show in A's window, and on the start screen once A is closed.
         #expect(two.unsavedCount == 0)

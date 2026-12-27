@@ -202,14 +202,20 @@ struct CardTestModelTests {
     }
 
     /// The card's folder disappears while `pulled` (a pulled card or a
-    /// dropped share): every write fails as a wrong volume would.
+    /// dropped share): every write fails as a wrong volume would, and a look
+    /// finds no folder. `swapped`: another card in the slot.
     final class PullableFileSystem: SidecarFileSystem, @unchecked Sendable {
         let base = LocalFileSystem()
         private let lock = NSLock()
         private var isPulled = false
+        private var isSwapped = false
         var pulled: Bool {
             get { lock.withLock { isPulled } }
             set { lock.withLock { isPulled = newValue } }
+        }
+        var swapped: Bool {
+            get { lock.withLock { isSwapped } }
+            set { lock.withLock { isSwapped = newValue } }
         }
 
         func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
@@ -217,15 +223,20 @@ struct CardTestModelTests {
         func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
             try base.read(file, offset: offset, length: length)
         }
-        func volumeIdentity(of folder: URL) throws(FileSystemError) -> VolumeIdentity? { try base.volumeIdentity(of: folder) }
+        func volumeIdentity(of folder: URL) throws(FileSystemError) -> VolumeIdentity? {
+            if swapped { return VolumeIdentity(kind: .volumeUUID, value: "ANOTHER-CARD") }
+            if pulled { throw FileSystemError(.volume, name: folder.lastPathComponent, code: ENOENT) }
+            return try base.volumeIdentity(of: folder)
+        }
         func withFolder<T>(_ folder: URL, on volume: VolumeIdentity, _ body: (any SidecarFolder) throws -> T) throws -> T {
-            if pulled { throw FileSystemError.wrongVolume(folder) }
+            if pulled || swapped { throw FileSystemError.wrongVolume(folder) }
             return try base.withFolder(folder, on: volume, body)
         }
     }
 
-    /// A score that can't be saved stays visible after its shoot is closed,
-    /// and goes away once it's written.
+    /// A pulled card (owner, 2026-12-26): its score waits, amber, while
+    /// PhotoX looks for the card by itself; it stays listed after the shoot
+    /// is closed, and once the card is back it's saved with nothing tapped.
     @Test func anUnsavedScoreStaysVisibleAfterClosingTheShoot() async throws {
         let f = try fixture()
         defer { f.remove() }
@@ -236,11 +247,13 @@ struct CardTestModelTests {
         guard case .shoot(let shoot) = model.screen else { Issue.record("no shoot"); return }
         let id = shoot.index.photos[0].id
         #expect(await model.score(.setRating(Rating(5)!), photo: id))
-        await waitUntil(seconds: 30) { model.photoNeedsAttention(id) }
+        await waitUntil(seconds: 30) { if case .failed? = model.status(id) { true } else { false } }
         #expect(model.unsavedElsewhere.isEmpty, "the open shoot shows its own banner")
-        #expect(model.unsavedBanner == WindowModel.Banner(state: .needsYou, count: 1, text: "1 photo’s score isn’t saved"), "red: only the user can settle it")
-        #expect(model.saveSummary == SaveSummary(state: .needsYou, count: 1))
-        #expect(model.saveState(id) == .needsYou)
+        #expect(model.unsavedBanner == WindowModel.Banner(state: .waiting, count: 1,
+                                                          text: "1 photo’s score waits to be saved: a card, drive or share isn’t answering"),
+                "amber: PhotoX looks for the card by itself")
+        #expect(model.saveSummary == SaveSummary(state: .waiting, count: 1))
+        #expect(model.saveState(id) == .waiting)
 
         model.close()
         let entries = model.unsavedElsewhere.map { (e: WindowModel.UnsavedFolder) -> WindowModel.UnsavedFolder in
@@ -248,15 +261,33 @@ struct CardTestModelTests {
             e.key = ""
             return e
         }
-        #expect(entries == [WindowModel.UnsavedFolder(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: true, needsChoice: true)])
+        #expect(entries == [WindowModel.UnsavedFolder(name: f.dir.lastPathComponent, count: 1, stuck: true, failed: false, needsChoice: false)])
         #expect(model.stuckElsewhere == 1)
 
-        // The card is back: Try again writes it (the photo checked first)
-        // and the banner goes.
+        // The card is back: written by itself at the next look (the photo
+        // checked first), and the banner goes.
         fs.pulled = false
-        model.retryUnsaved()
         await waitUntil(seconds: 30) { model.unsavedElsewhere.isEmpty }
         #expect(try await ratings(f.dir)["DSC00001.xmp"] == "5")
+        #expect(model.app.reconnector.outages.isEmpty)
+    }
+
+    /// Another card in the slot: red at the first look, nothing written to
+    /// it; the score waits for the user.
+    @Test func anotherCardInTheSlotNeedsTheUser() async throws {
+        let f = try fixture()
+        defer { f.remove() }
+        let before = try await ratings(f.dir)
+        let fs = PullableFileSystem()
+        let model = await f.model(writeFS: fs, gated: true)
+        await model.open(f.dir)
+        fs.swapped = true
+        guard case .shoot(let shoot) = model.screen else { Issue.record("no shoot"); return }
+        let id = shoot.index.photos[0].id
+        #expect(await model.score(.setRating(Rating(5)!), photo: id))
+        await waitUntil(seconds: 30) { model.saveState(id) == .needsYou }
+        #expect(model.unsavedBanner?.state == .needsYou)
+        #expect(try await ratings(f.dir) == before, "nothing written")
     }
 
     /// A change left on the device for a folder that's then opened

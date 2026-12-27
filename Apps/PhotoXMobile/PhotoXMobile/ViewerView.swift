@@ -1986,9 +1986,16 @@ struct UnsavedList: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Forget") { app.resolve(id, .forget) }
             case .failed(_, let intended) where state == .waiting:
-                // A saved server that's unreachable, its next try scheduled.
-                glyphLabel("\(name): \(Tile.accessibilityText(score: intended.score)) waiting for \(app.serverName(of: id) ?? "the server")", state)
-                Text("It isn’t answering. PhotoX tries again by itself.").font(.caption).foregroundStyle(.secondary)
+                // Its card, drive, share or server stopped answering: looked
+                // for again by itself.
+                if let server = app.serverName(of: id) {
+                    glyphLabel("\(name): \(Tile.accessibilityText(score: intended.score)) waiting for \(server)", state)
+                    Text("It isn’t answering. PhotoX tries again by itself.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    glyphLabel("\(name): \(Tile.accessibilityText(score: intended.score)) waiting for its card, drive or share", state)
+                    Text("PhotoX tries again by itself. If it’s connected and this stays, open the folder again.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("Discard my change", role: .destructive) { app.resolve(id, .discardChange) }
             case .failed(let error, let intended):
                 glyphLabel("\(name): \(Tile.accessibilityText(score: intended.score)) not saved", state)

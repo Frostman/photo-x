@@ -244,4 +244,39 @@ struct ReconnectorTests {
         r.forget(Self.key)
         #expect(r.outages.isEmpty && !r.reconnecting(Self.key))
     }
+
+    /// A folder whose volume reads as `answer` (or fails with an errno).
+    final class Answering: SidecarFileSystem, @unchecked Sendable {
+        let base = LocalFileSystem()
+        let answer: Result<VolumeIdentity?, FileSystemError>
+        init(_ answer: Result<VolumeIdentity?, FileSystemError>) { self.answer = answer }
+        func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+        func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
+        func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            try base.read(file, offset: offset, length: length)
+        }
+        func volumeIdentity(of folder: URL) throws(FileSystemError) -> VolumeIdentity? { try answer.get() }
+        func withFolder<T>(_ folder: URL, on volume: VolumeIdentity, _ body: (any SidecarFolder) throws -> T) throws -> T {
+            throw FileSystemError.wrongVolume(folder)
+        }
+    }
+
+    /// A card's look: the same card is back; another is in the slot; the
+    /// folder isn't there (pulled, or somewhere iOS doesn't show PhotoX:
+    /// looked for again); there but PhotoX's access lapsed (open it again).
+    @Test func aCardsLookTellsBackFromAnotherFromMissing() async {
+        func look(_ answer: Result<VolumeIdentity?, FileSystemError>) async -> ProbeResult {
+            await LocalProbe.look(Answering(answer), folder: Self.location.folder, volume: Self.volume)
+        }
+        func failing(_ code: Int32) -> Result<VolumeIdentity?, FileSystemError> {
+            .failure(FileSystemError(.volume, name: "100MSDCF", code: code))
+        }
+        #expect(await look(.success(Self.volume)) == .back)
+        #expect(await look(.success(VolumeIdentity(kind: .volumeUUID, value: "CARD-B"))) == .needsUser)
+        #expect(await look(.success(nil)) == .needsUser, "a volume that can't be told apart")
+        #expect(await look(failing(ENOENT)) == .missing)
+        #expect(await look(failing(ENXIO)) == .missing)
+        #expect(await look(failing(EPERM)) == .needsUser)
+        #expect(await look(failing(EACCES)) == .needsUser)
+    }
 }

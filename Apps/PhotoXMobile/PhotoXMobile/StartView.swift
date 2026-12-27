@@ -546,7 +546,7 @@ struct UnsavedElsewhereBanner: View {
         if entry.openElsewhere { return notSaved + " It’s open in another window: see there." }
         if entry.needsChoice { return notSaved + " Keep its card, drive or share connected and open the folder again to see why." }
         if entry.stuck {
-            return "\(scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "waits" : "wait") for a card, drive or share that isn’t answering. Keep it connected."
+            return "\(scores(entry.count)) in \(entry.name) \(entry.count == 1 ? "waits" : "wait") for a card, drive or share that isn’t answering. PhotoX tries again by itself; if it’s connected and this stays, open the folder again."
         }
         return "Saving \(scores(entry.count)) in \(entry.name)…"
     }

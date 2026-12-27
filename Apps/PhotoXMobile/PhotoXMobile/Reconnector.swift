@@ -83,14 +83,14 @@ extension SidecarWriteError {
     /// What's known at once, before any look (another server at the
     /// address: red from the start, never amber first).
     @ObservationIgnored let known: @MainActor (StorageKey) -> ProbeResult?
-    /// Tries the storage's waiting scores again.
-    @ObservationIgnored let retry: @MainActor (StorageKey) -> Void
+    /// Tries the storage's waiting scores again (set once the owner can).
+    @ObservationIgnored var retry: @MainActor (StorageKey) -> Void
 
     init(delays: [Duration] = Reconnector.delays, every: Duration = Reconnector.every,
          now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
          probe: @escaping @Sendable (StorageKey, URL) async -> ProbeResult,
          known: @escaping @MainActor (StorageKey) -> ProbeResult? = { _ in nil },
-         retry: @escaping @MainActor (StorageKey) -> Void) {
+         retry: @escaping @MainActor (StorageKey) -> Void = { _ in }) {
         self.delays = delays
         self.every = every
         self.now = now
@@ -221,6 +221,33 @@ extension SidecarWriteError {
             try? await Task.sleep(for: wait)
             guard !Task.isCancelled else { return }
             self?.attempt(key)
+        }
+    }
+}
+
+/// Looks at a card, drive or Files share that stopped answering: is the
+/// folder there, on the same volume? Read-only, off the main thread.
+/// What it can't see under iOS's sandbox (a card or share back under a new
+/// path, a folder renamed on a card still in) stays "missing": the amber
+/// text says to open the folder again if it's connected and still waits.
+enum LocalProbe {
+    nonisolated static func look(_ fs: any SidecarFileSystem, folder: URL, volume: VolumeIdentity) async -> ProbeResult {
+        await BlockingIO.run {
+            // The queue gives up its access to folders it can't write now.
+            let scoped = folder.startAccessingSecurityScopedResource()
+            defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+            return found(fs, folder: folder, volume: volume)
+        }
+    }
+
+    nonisolated static func found(_ fs: any SidecarFileSystem, folder: URL, volume: VolumeIdentity) -> ProbeResult {
+        do {
+            // Another card in the slot: only the user can settle it.
+            return try fs.volumeIdentity(of: folder) == volume ? .back : .needsUser
+        } catch {
+            // There, but no longer readable by PhotoX (its access lapsed):
+            // only opening the folder again grants it.
+            return error.code == EPERM || error.code == EACCES ? .needsUser : .missing
         }
     }
 }

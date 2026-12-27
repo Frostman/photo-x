@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import PhotoXDemo
 import PhotoXExport
@@ -119,17 +120,15 @@ final class AppModel {
             scoringUnavailable = "Scores can’t be saved on this device right now (\(error)). Rating is off."
         }
         queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(), journal: journal, slowAfter: slowWritesAfter)
-        let queue = queue, servers = servers
+        let servers = servers
         reconnector = Reconnector(probe: { key, folder in
             switch key {
             case .server: await Self.probeServer(servers, folder: folder)
-            case .volume: .missing
+            case .volume(let volume): await LocalProbe.look(writeFS, folder: folder, volume: volume)
             }
         }, known: { key in
             // Another server answers at the address: red at once.
             if case .server(let id) = key, servers.isNotTheSame(id) { .needsUser } else { nil }
-        }, retry: { key in
-            Task { await queue.retryWaiting { StorageKey($0) == key } }
         })
         let events = queue.events
         Task { [weak self] in
@@ -169,9 +168,40 @@ final class AppModel {
                 }
             },
         ]
+        // The network changed (Wi-Fi back, another network): saved servers and
+        // Files shares that stopped answering are looked at again now.
+        reconnector.retry = { [weak self] key in self?.retryReconnected(key) }
+        if !Self.inUnitTests {
+            network.pathUpdateHandler = { [weak self] path in
+                guard path.status == .satisfied else { return }
+                Task { @MainActor in self?.networkChanged() }
+            }
+            network.start(queue: DispatchQueue(label: "photox.network", qos: .utility))
+        }
     }
 
     @ObservationIgnored private var sceneObservers: [any NSObjectProtocol] = []
+    @ObservationIgnored private let network = NWPathMonitor()
+
+    /// Storage answered again: its scores that failed for want of a
+    /// connection are tried again (not one that can't succeed, a locked
+    /// card: that stays red rather than blinking amber at each look).
+    private func retryReconnected(_ key: StorageKey) {
+        let targets = Set((unsettledByStorage[key] ?? [:]).compactMap { location, status in
+            if case .failed(let error, _) = status, error.isConnectionTrouble { location } else { nil }
+        })
+        guard !targets.isEmpty else { return }
+        Task { await queue.retryWaiting { targets.contains($0) } }
+    }
+
+    private func networkChanged() {
+        reconnector.tryAll { key in
+            switch key {
+            case .server: true
+            case .volume(let volume): volume.kind == .shareSource
+            }
+        }
+    }
 
     /// This process hosts unit tests: nothing there may change the app icon.
     nonisolated static var inUnitTests: Bool {
@@ -405,7 +435,7 @@ final class AppModel {
         mine[event.location] = nil
         if case .written = event.status {} else { mine[event.location] = event.status }
         if !mine.isEmpty { unsettledByStorage[key] = mine }
-        if case .server = key { reconnector.noted(event.status, at: event.location, on: key, unsettled: mine) }
+        reconnector.noted(event.status, at: event.location, on: key, unsettled: mine)
         for entry in windows { entry.window?.handle(event) }
         // The journal can stop saving inside the queue's own work, where
         // nothing is thrown to a tap; and earlier records may have been
