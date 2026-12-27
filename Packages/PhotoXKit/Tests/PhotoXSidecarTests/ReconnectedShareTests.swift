@@ -263,6 +263,24 @@ struct ReconnectedShareTests {
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
 
+    /// Trying again only the share's photos, named at the path it's at now,
+    /// takes on a change made at the old path.
+    @Test func aScopedRetryMatchesTheFolderAtItsNewPath() async throws {
+        let url = try journalURL()
+        let fs = Self.mounted()
+        let q = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: try PendingScoresJournal(url: url), retryDelays: [])
+        try await q.enqueue(Self.five, at: Self.location(Self.before), shownOnDisk: Self.green4, photo: J.photo)
+        await q.idle()
+        guard case .failed? = await q.statuses[Self.location(Self.before)] else {
+            Issue.record("expected the old path to fail"); return
+        }
+        await q.forgetSettled(in: Self.after, on: Self.share)
+        await q.retryWaiting { $0.folder == Self.after }
+        await q.idle()
+        #expect(try Self.rating(fs) == "5")
+        #expect(await q.statuses.isEmpty)
+    }
+
     /// A tap at the new path before the replay joins the earlier change
     /// (one record, never two), and the newer value wins.
     @Test func aTapAtTheNewPathJoinsTheChangeFromTheOldOne() async throws {

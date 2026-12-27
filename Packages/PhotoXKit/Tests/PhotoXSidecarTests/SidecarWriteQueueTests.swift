@@ -345,6 +345,36 @@ struct SidecarWriteQueueTests {
         #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Red"))
     }
 
+    /// A card or server found back tries only its own photos again.
+    @Test func retryingSomePhotosLeavesTheOthersWaiting() async throws {
+        let fs = W.card()
+        let other = URL(fileURLWithPath: "/card/DCIM/101MSDCF")
+        fs.add(other.appending(path: "DSC00001.ARW").path, data: Data(repeating: 1, count: 100))
+        fs.add(other.appending(path: "DSC00001.xmp").path, data: W.oldSidecar)
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: other.path)
+        let q = queue(fs, retries: 0)
+        let otherLocation = SidecarLocation(folder: other, volume: W.volume, sidecarName: "DSC00001.xmp")
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: Self.green4)
+        try await q.enqueue(W.five, at: otherLocation, shownOnDisk: Self.green4)
+        await q.idle()
+        #expect(await q.statuses.count == 2, "both wait: the card is elsewhere")
+
+        fs.setVolume(W.volume, for: W.folder.path)
+        fs.setVolume(W.volume, for: other.path)
+        await q.retryWaiting { $0.folder == W.folder }
+        await q.idle()
+        #expect(try W.fields(fs) == Self.five)
+        #expect(await q.statuses.keys.map(\.self) == [otherLocation], "the other folder still waits")
+        #expect(await q.statuses[otherLocation] == .failed(.wrongVolume, intended: Self.five))
+        #expect(fs.contents(other.appending(path: "DSC00001.xmp").path) == W.oldSidecar, "untouched")
+
+        await q.retryWaiting()
+        await q.idle()
+        #expect(await q.statuses.isEmpty)
+        #expect(try SidecarEditor.read(fs.contents(other.appending(path: "DSC00001.xmp").path)!) == Self.five)
+    }
+
     @Test func aConflictBlocksEveryLaterChangeUntilTheUserDecides() async throws {
         let fs = W.card()
         let q = queue(fs)

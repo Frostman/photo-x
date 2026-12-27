@@ -604,9 +604,12 @@ public actor SidecarWriteQueue {
     /// found another photo under the name (`recheck`): those wait for the
     /// folder to be opened again. Every write checks the photo is still the
     /// one the folder showed, so a pulled and replaced card is safe.
-    public func retryWaiting() {
+    /// `include` limits it to some photos (those on a card or server found
+    /// back); the others keep waiting. It's given each photo's location as
+    /// events report it (a reconnected share's folder at its path now).
+    public func retryWaiting(where include: @Sendable (SidecarLocation) -> Bool = { _ in true }) {
         for (location, var state) in photos {
-            guard case .failed? = state.blocked, !state.recheck else { continue }
+            guard case .failed? = state.blocked, !state.recheck, include(current(location)) else { continue }
             state.blocked = nil
             state.slow = false
             state.attempts = 0
