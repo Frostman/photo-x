@@ -43,7 +43,7 @@ public enum ImageLoader {
     /// The bytes `loadRAW` decodes: the whole ARW.
     public static func readRAW(_ photo: Photo, in folder: URL, using fs: some FileSystem) throws -> Data {
         guard let raw = photo.raw else { throw ImageDecoder.Failure(reason: "no RAW file") }
-        return try fs.read(folder.appending(path: raw.name), offset: 0, length: maxWholeFile)
+        return try fs.read(raw.url(in: folder), offset: 0, length: maxWholeFile)
     }
 
     /// The file the viewer reads for `photo`, and the byte range in it
@@ -80,7 +80,7 @@ public enum ImageLoader {
         guard let (file, range) = source(of: photo, embeddedJPEGs: embeddedJPEGs) else {
             throw ImageDecoder.Failure(reason: "no image file")
         }
-        let url = folder.appending(path: file.name)
+        let url = file.url(in: folder)
         return if let range {
             try fs.read(url, offset: range.lowerBound, length: range.count)
         } else {

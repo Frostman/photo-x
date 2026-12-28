@@ -45,6 +45,9 @@ final class WindowModel {
         let positions: [String: Int]
         /// Every day the shoot covers (nil: photos without a date).
         let shootDays: Set<ShotDay?>
+        /// The subfolders its photos are in (`Photo.folder`), each holding
+        /// its own photos' sidecars; just "" when they're all in `folder`.
+        let subfolders: [String]
         /// Runs of frames from one press of the shutter, by position.
         let bursts: Bursts
         /// Positions in `index.photos` of the photos the filter shows, in
@@ -87,6 +90,7 @@ final class WindowModel {
             days = index.photos.map { ShotDay($0.metadata?.captureTime) }
             positions = Dictionary(index.photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             shootDays = Set(days)
+            subfolders = Set(index.photos.map(\.photo.folder)).sorted()
             bursts = Bursts(index.photos)
             shown = Array(index.photos.indices)
             burstMarks = Self.marks(shown: shown, bursts: bursts)
@@ -170,6 +174,28 @@ final class WindowModel {
         }
 
         func photo(_ id: String) -> IndexedPhoto? { positions[id].map { index.photos[$0] } }
+
+        /// Where `photo`'s sidecar is written.
+        func sidecarLocation(of photo: Photo, on volume: VolumeIdentity) -> SidecarLocation {
+            SidecarLocation(folder: ShootFolder.url(photo.folder, in: folder), volume: volume, sidecarName: photo.sidecarName)
+        }
+
+        /// The subfolder `location` is in, at any path the folder was known
+        /// by (a share the Files app reconnected comes back under another
+        /// one); nil when it isn't one of this shoot's.
+        private func subfolder(of location: SidecarLocation) -> String? {
+            subfolders.first { SidecarLocation.sameFolder(location.folder, ShootFolder.url($0, in: folder)) }
+        }
+
+        /// The ID of the photo whose sidecar `location` is (it may be gone
+        /// from the index); nil when the folder isn't one of this shoot's.
+        func photoID(at location: SidecarLocation) -> String? {
+            subfolder(of: location).map { Photo.id(folder: $0, stem: String(location.sidecarName.dropLast(4))) }
+        }
+
+        func isSidecar(_ location: SidecarLocation, of photo: Photo) -> Bool {
+            location.sidecarName == photo.sidecarName && subfolder(of: location) == photo.folder
+        }
 
         /// A shown frame of a burst: whether the shown photo before and after
         /// it are of the same burst, and its place among the burst's shown
@@ -422,25 +448,32 @@ final class WindowModel {
             guard mine == generation else { return }
             thumbnails = ThumbnailCache()
             // On screen first, so the queue's events for it land.
-            screen = .shoot(Shoot(folder: url, folderName: name, location: location, index: index, volume: volume))
+            let opened = Shoot(folder: url, folderName: name, location: location, index: index, volume: volume)
+            let subfolders = opened.subfolders
+            app.access.opened(url, sidecarsIn: subfolders.map { ShootFolder.url($0, in: url) })
+            screen = .shoot(opened)
             // Nothing is ever written to a read-only folder, a replay neither.
             guard let volume, !readOnlyFolders.contains(url.folderKey) else { return }
             // Unsaved changes from an earlier session.
-            var current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)] = [:]
-            var mainFiles: [String: FileFingerprint] = [:]
+            var current: [String: [String: (photo: PhotoCheck, onDisk: SidecarFields?)]] = [:]
+            var mainFiles: [String: [String: FileFingerprint]] = [:]
             for photo in index.photos {
-                current[photo.photo.sidecarName] = (Self.check(photo), photo.sidecar.fields)
-                if case .file(let file) = Self.mainFile(photo) { mainFiles[photo.photo.sidecarName] = file }
+                current[photo.photo.folder, default: [:]][photo.photo.sidecarName] = (Self.check(photo), photo.sidecar.fields)
+                if case .file(let file) = Self.mainFile(photo) { mainFiles[photo.photo.folder, default: [:]][photo.photo.sidecarName] = file }
             }
-            let left = await queue.replayJournal(in: url, on: volume, current: current, mainFiles: mainFiles)
-            guard mine == generation, case .shoot(var shoot) = screen else { return }
-            shoot.strayChanges = left.differentPhoto
-            shoot.waitingForUnreadable = left.unreadableSidecar
-            shoot.unidentifiedChanges = left.unidentified
-            screen = .shoot(shoot)
+            // Folder by folder: a name in one never matches another's photo.
+            for subfolder in subfolders {
+                let left = await queue.replayJournal(in: ShootFolder.url(subfolder, in: url), on: volume,
+                                                     current: current[subfolder] ?? [:], mainFiles: mainFiles[subfolder] ?? [:])
+                guard mine == generation, case .shoot(var shoot) = screen else { return }
+                shoot.strayChanges += left.differentPhoto
+                shoot.waitingForUnreadable += left.unreadableSidecar
+                shoot.unidentifiedChanges += left.unidentified
+                screen = .shoot(shoot)
+            }
             // Then every photo the queue knows here (this session's writes
             // too, settled or not), through the ordered event stream.
-            await queue.announce(in: url, on: volume)
+            for subfolder in subfolders { await queue.announce(in: ShootFolder.url(subfolder, in: url), on: volume) }
             // The replay took some on: they're this folder's now.
             await app.refreshEarlier()
         case .failure(let error):
@@ -833,9 +866,8 @@ final class WindowModel {
         guard let photo = shoot.photo(id) else { return "Unknown photo." }
         if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
         // A change would have to drop the earlier one: only the user does that.
-        let name = photo.photo.sidecarName
-        if shoot.strayChanges.contains(where: { $0.location.sidecarName == name })
-            || shoot.unidentifiedChanges.contains(where: { $0.location.sidecarName == name }) {
+        if shoot.strayChanges.contains(where: { shoot.isSidecar($0.location, of: photo.photo) })
+            || shoot.unidentifiedChanges.contains(where: { shoot.isSidecar($0.location, of: photo.photo) }) {
             return Self.earlierChangeBlocks
         }
         if !forCardTest, let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),
@@ -947,7 +979,7 @@ final class WindowModel {
         guard case .shoot(let shoot) = screen, let volume = shoot.volume,
               let photo = shoot.photo(id), let onDisk = photo.sidecar.fields else { return false }
         guard let (intent, after) = make(shoot.score(id)) else { return true }
-        let location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
+        let location = shoot.sidecarLocation(of: photo.photo, on: volume)
         let check = Self.check(photo)
         do {
             try await queue.enqueue(intent, at: location, shownOnDisk: onDisk, photo: check, mainFile: Self.mainFile(photo))
@@ -1049,7 +1081,7 @@ final class WindowModel {
     /// size (`unknownSize` when either couldn't be read; a size of 0 counts
     /// as unknown too: `PhotoCheck.isKnown`).
     static func check(_ photo: IndexedPhoto) -> PhotoCheck {
-        let main = photo.photo.raw ?? photo.photo.compressed
+        let main = photo.photo.mainFile
         return PhotoCheck(captureTime: photo.metadata?.captureTime,
                           imageSize: photo.unidentified ? PhotoCheck.unknownSize : main?.fingerprint.size ?? PhotoCheck.unknownSize)
     }
@@ -1058,12 +1090,8 @@ final class WindowModel {
     /// write of its sidecar checks is still there unchanged; unknown when
     /// its size couldn't be read (then nothing is written until a reopen).
     static func mainFile(_ photo: IndexedPhoto) -> SidecarWriteQueue.MainFile {
-        guard let file = (photo.photo.raw ?? photo.photo.compressed)?.fingerprint, file.size > 0 else { return .unknown }
+        guard let file = photo.photo.mainFile?.fingerprint, file.size > 0 else { return .unknown }
         return .file(file)
-    }
-
-    static func photoID(_ location: SidecarLocation) -> String {
-        String(location.sidecarName.dropLast(4)).lowercased()
     }
 
     /// The last scoring error to show (cleared when shown).
@@ -1288,7 +1316,7 @@ final class WindowModel {
         guard case .shoot(let shoot) = screen, let volume = shoot.volume else { return }
         let location: SidecarLocation
         if let photo = shoot.photo(id) {
-            location = SidecarLocation(folder: shoot.folder, volume: volume, sidecarName: photo.photo.sidecarName)
+            location = shoot.sidecarLocation(of: photo.photo, on: volume)
         } else if let known = shoot.statusLocations[id] {
             location = known
         } else {
@@ -1373,12 +1401,12 @@ final class WindowModel {
     /// Unsaved changes elsewhere, one entry per folder on its volume (two
     /// cards' `100MSDCF` stay apart).
     var unsavedElsewhere: [UnsavedFolder] {
-        var open: (URL, VolumeIdentity?)?
-        if case .shoot(let shoot) = screen { open = (shoot.folder, shoot.volume) }
+        var open: Shoot?
+        if case .shoot(let shoot) = screen { open = shoot }
         var byFolder: [SidecarLocation: UnsavedFolder] = [:]
         let classifier = saveClassifier
         for (location, status) in unsettled {
-            if let open, location.volume == open.1, SidecarLocation.sameFolder(location.folder, open.0) { continue }
+            if let open, location.volume == open.volume, open.photoID(at: location) != nil { continue }
             if let opening, SidecarLocation.sameFolder(location.folder, opening) { continue }
             let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
             let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
@@ -1403,7 +1431,7 @@ final class WindowModel {
         // shoot lists its own, and a window with the folder open does.
         for record in app.earlierRecords {
             let location = record.location
-            if let open, location.volume == open.1, SidecarLocation.sameFolder(location.folder, open.0) { continue }
+            if let open, location.volume == open.volume, open.photoID(at: location) != nil { continue }
             if let opening, SidecarLocation.sameFolder(location.folder, opening) { continue }
             let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
             let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
@@ -1548,8 +1576,8 @@ final class WindowModel {
         // The same folder at any path it was known by (a share the Files
         // app reconnected comes back under another one).
         guard case .shoot(var shoot) = screen, event.location.volume == shoot.volume,
-              SidecarLocation.sameFolder(event.location.folder, shoot.folder) else { return }
-        Self.apply(event, to: &shoot, now: app.now())
+              let id = shoot.photoID(at: event.location) else { return }
+        Self.apply(event, to: id, in: &shoot, now: app.now())
         screen = .shoot(shoot)
         refreshSaving()
         if let export {
@@ -1566,8 +1594,7 @@ final class WindowModel {
 
     /// The shown score is the photo's pending changes over what the queue
     /// knows to be on disk.
-    static func apply(_ event: SidecarWriteQueue.Event, to shoot: inout Shoot, now: ContinuousClock.Instant) {
-        let id = photoID(event.location)
+    static func apply(_ event: SidecarWriteQueue.Event, to id: String, in shoot: inout Shoot, now: ContinuousClock.Instant) {
         shoot.scores[id] = event.pending.applied(to: event.baseline).score
         // On its way: from the first change until written, through a write
         // that runs long or fails for want of a connection (the quiet 30 s

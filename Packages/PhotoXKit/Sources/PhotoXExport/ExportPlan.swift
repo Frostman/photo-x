@@ -36,7 +36,7 @@ public struct ExportPlan: Sendable, Equatable {
             let images = [kind != .raw ? photo.compressed : nil, kind != .compressed ? photo.raw : nil].compactMap(\.self)
             files += images
             // A sidecar goes with its photo's image, never on its own.
-            if !images.isEmpty, let sidecar = sidecars[photo.id] { files.append(PhotoFile(fingerprint: sidecar, role: .sidecar)) }
+            if !images.isEmpty, let sidecar = sidecars[photo.id] { files.append(PhotoFile(fingerprint: sidecar, role: .sidecar, folder: photo.folder)) }
         }
         self.files = files
         self.missingRAW = missingRAW

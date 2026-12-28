@@ -95,7 +95,7 @@ enum ShareCopies {
         }
         do {
             return try files.map { file in
-                let source = folder.appending(path: file.name, directoryHint: .notDirectory)
+                let source = file.url(in: folder)
                 let copy = dir.appending(path: file.name, directoryHint: .notDirectory)
                 guard !file.name.contains("/"), file.name != "..", file.name != ".",
                       copy.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL else {

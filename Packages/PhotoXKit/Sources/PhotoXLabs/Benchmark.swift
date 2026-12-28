@@ -307,7 +307,7 @@ public enum Benchmark {
             for (i, (file, isRaw)) in files.enumerated() {
                 if Task.isCancelled { result.stopped = true; break }
                 progress(.reading(done: i, total: files.count))
-                if let rate = readSpeed(index.folder.appending(path: file.name), using: base, clock: clock) {
+                if let rate = readSpeed(file.url(in: index.folder), using: base, clock: clock) {
                     if isRaw { rawRates.append(rate) } else { hifRates.append(rate) }
                 }
             }

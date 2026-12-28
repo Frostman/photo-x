@@ -55,6 +55,43 @@ struct PhotoFileTests {
     }
 }
 
+/// A photo's identity and its files' URLs, with and without a subfolder.
+struct PhotoFolderTests {
+    func file(_ name: String, _ role: PhotoFile.Role, in folder: String = "") -> PhotoFile {
+        PhotoFile(fingerprint: FileFingerprint(name: name, size: 1, modificationTimeNanos: 1), role: role, folder: folder)
+    }
+
+    let root = URL(filePath: "/shoot/", directoryHint: .isDirectory)
+
+    @Test func aPhotoDirectlyInTheFolderKeepsItsPlainID() {
+        let photo = Photo(stem: "DSC00001", raw: file("DSC00001.ARW", .raw))
+        #expect(photo.id == "dsc00001" && photo.folder == "")
+        #expect(photo.raw?.url(in: root).path == "/shoot/DSC00001.ARW")
+        #expect(photo.sidecarURL(in: root).path == "/shoot/DSC00001.xmp")
+        #expect(ShootFolder.url("", in: root) == root)
+    }
+
+    @Test func theSameNameInTwoFoldersIsTwoPhotos() {
+        let a = Photo(stem: "DSC00001", raw: file("DSC00001.ARW", .raw, in: "100MSDCF"))
+        var b = Photo(stem: "DSC00001", compressed: file("DSC00001.HIF", .compressed, in: "101MSDCF"),
+                      sidecar: file("DSC00001.XMP", .sidecar, in: "101MSDCF"))
+        #expect(a.id == "100MSDCF/dsc00001" && b.id == "101MSDCF/dsc00001")
+        #expect(a.sidecarURL(in: root).path == "/shoot/100MSDCF/DSC00001.xmp")
+        #expect(b.sidecarURL(in: root).path == "/shoot/101MSDCF/DSC00001.XMP")
+        b.stem = "DSC00002"
+        #expect(b.id == "101MSDCF/dsc00002")
+        // A server can hold both `A` and `a`.
+        #expect(Photo.id(folder: "A", stem: "X") != Photo.id(folder: "a", stem: "X"))
+    }
+
+    @Test func theMainFileIsTheRAWElseTheHIFOrJPG() {
+        let raw = file("DSC00001.ARW", .raw), hif = file("DSC00001.HIF", .compressed)
+        #expect(Photo(stem: "DSC00001", raw: raw, compressed: hif).mainFile == raw)
+        #expect(Photo(stem: "DSC00001", compressed: hif).mainFile == hif)
+        #expect(Photo(stem: "DSC00001").mainFile == nil)
+    }
+}
+
 struct MetadataModelTests {
     @Test func captureTimeInstant() {
         let t = CaptureTime(year: 2025, month: 1, day: 2, hour: 3, minute: 4, second: 5,

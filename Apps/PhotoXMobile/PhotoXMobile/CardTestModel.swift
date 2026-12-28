@@ -95,6 +95,7 @@ final class CardTestModel {
     func blocked(_ app: WindowModel) -> String? {
         guard allowed else { return "The card test is only in TestFlight builds." }
         guard case .shoot(let shoot) = app.screen else { return "Open a shoot first." }
+        guard shoot.subfolders == [""] else { return "The card test runs only on a folder that holds its photos directly." }
         if unreadable { return "The last card test’s saved ratings can’t be read right now. Try again later, or forget it." }
         if unrestored != nil { return "Restore the last card test first." }
         guard let first = candidates(shoot).first else {

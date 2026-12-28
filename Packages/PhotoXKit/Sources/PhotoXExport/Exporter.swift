@@ -206,7 +206,7 @@ public enum Exporter {
     private static func copy(_ file: PhotoFile, from source: URL, into folder: any ExportFolder, replacing: Bool,
                              read: any FileSystem, chunk: Int, state: inout Progress,
                              progress: (Progress) -> Void, shouldStop: () -> Bool) throws -> Copied {
-        let url = source.appending(path: file.name, directoryHint: .notDirectory)
+        let url = file.url(in: source)
         let fresh = try read.fingerprint(of: url)
         // A sidecar may have been saved again since it was looked up: it's
         // copied as it is now. A photo's image never changes.

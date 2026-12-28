@@ -1,3 +1,5 @@
+import Foundation
+
 /// One file of a photo. A photo is every file sharing a stem; Photo, Shoot
 /// and Folder arrive with indexing.
 public struct PhotoFile: Sendable, Hashable, Codable {
@@ -34,11 +36,21 @@ public struct PhotoFile: Sendable, Hashable, Codable {
 
     public var fingerprint: FileFingerprint
     public var role: Role
+    /// The subfolder of the shoot's folder the file is in, as the volume
+    /// spells it (`CLIP`, `Day 1/100MSDCF`); empty for one directly in it.
+    public var folder: String
 
-    public init(fingerprint: FileFingerprint, role: Role) {
+    public init(fingerprint: FileFingerprint, role: Role, folder: String = "") {
         self.fingerprint = fingerprint
         self.role = role
+        self.folder = folder
     }
 
     public var name: String { fingerprint.name }
+
+    /// Where the file is, in the shoot's folder `root`. The only way a
+    /// photo's file gets its URL, so none is looked for in the wrong folder.
+    public func url(in root: URL) -> URL {
+        ShootFolder.url(folder, in: root).appending(path: name, directoryHint: .notDirectory)
+    }
 }

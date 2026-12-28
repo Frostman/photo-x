@@ -35,6 +35,8 @@ final class AppModel {
     let holiday: HolidayModel
     /// Benchmarks, checks and every folder open's time.
     let labs: LabsModel
+    /// The picked folder that grants access to each sidecar's folder.
+    @ObservationIgnored let access = FolderAccess()
     /// Labs' card test (Dangerous section).
     let cardTest: CardTestModel
     /// Servers: the saved list (with passwords in the Keychain), and the
@@ -119,12 +121,12 @@ final class AppModel {
             journal = .refusing(error)
             scoringUnavailable = "Scores can’t be saved on this device right now (\(error)). Rating is off."
         }
-        queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(), journal: journal, slowAfter: slowWritesAfter)
-        let servers = servers
+        queue = SidecarWriteQueue(fs: writeFS, host: AppQueueHost(access: access), journal: journal, slowAfter: slowWritesAfter)
+        let servers = servers, access = access
         reconnector = Reconnector(quiet: reconnectQuiet, probe: { key, folder in
             switch key {
             case .server: await Self.probeServer(servers, folder: folder)
-            case .volume(let volume): await LocalProbe.look(writeFS, folder: folder, volume: volume)
+            case .volume(let volume): await LocalProbe.look(writeFS, folder: folder, volume: volume, access: access.root(of: folder))
             }
         }, known: { key in
             // Another server answers at the address: red at once.
@@ -534,22 +536,26 @@ final class AppModel {
 final class AppQueueHost: SidecarQueueHost {
     private struct State {
         var task = UIBackgroundTaskIdentifier.invalid
-        /// Folders whose access `startAccessingSecurityScopedResource` granted.
-        var started: Set<URL> = []
+        /// Folders with writes to do, and the picked folder whose access
+        /// `startAccessingSecurityScopedResource` granted for each.
+        var started: [URL: URL] = [:]
     }
 
     private let state = Mutex(State())
+    private let access: FolderAccess
+
+    init(access: FolderAccess = FolderAccess()) { self.access = access }
 
     func beginAccess(to folder: URL) {
+        let root = access.root(of: folder)
         // A saved server's folder needs no access grant.
-        if folder.isFileURL, folder.startAccessingSecurityScopedResource() {
-            state.withLock { _ = $0.started.insert(folder) }
+        if root.isFileURL, root.startAccessingSecurityScopedResource() {
+            state.withLock { $0.started[folder] = root }
         }
     }
 
     func endAccess(to folder: URL) {
-        let started = state.withLock { $0.started.remove(folder) != nil }
-        if started { folder.stopAccessingSecurityScopedResource() }
+        state.withLock { $0.started.removeValue(forKey: folder) }?.stopAccessingSecurityScopedResource()
     }
 
     // Begin and end hop to the main queue, which runs them in the order the

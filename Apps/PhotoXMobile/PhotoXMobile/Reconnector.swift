@@ -255,12 +255,14 @@ extension SidecarWriteError {
 /// What it can't see under iOS's sandbox (a card or share back under a new
 /// path, a folder renamed on a card still in) stays "missing": the amber
 /// text says to open the folder again if it's connected and still waits.
+/// `access`: the picked folder that grants access to `folder` (nil: itself).
 enum LocalProbe {
-    nonisolated static func look(_ fs: any SidecarFileSystem, folder: URL, volume: VolumeIdentity) async -> ProbeResult {
-        await BlockingIO.run {
+    nonisolated static func look(_ fs: any SidecarFileSystem, folder: URL, volume: VolumeIdentity, access: URL? = nil) async -> ProbeResult {
+        let root = access ?? folder
+        return await BlockingIO.run {
             // The queue gives up its access to folders it can't write now.
-            let scoped = folder.startAccessingSecurityScopedResource()
-            defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+            let scoped = root.startAccessingSecurityScopedResource()
+            defer { if scoped { root.stopAccessingSecurityScopedResource() } }
             return found(fs, folder: folder, volume: volume)
         }
     }

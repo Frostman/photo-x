@@ -144,7 +144,7 @@ public enum Indexer {
         func lookUp(_ file: PhotoFile?) -> PhotoFile? {
             guard var file else { return nil }
             do {
-                file.fingerprint = try fs.fingerprint(of: folder.appending(path: file.name))
+                file.fingerprint = try fs.fingerprint(of: file.url(in: folder))
             } catch {
                 problems.append("\(error)")
                 noSize.insert(file.name)
@@ -159,7 +159,7 @@ public enum Indexer {
         var headerFailed = false
         if let main = photo.mainImage {
             do {
-                header = try MetadataReader.header(folder.appending(path: main.name), using: fs)
+                header = try MetadataReader.header(main.url(in: folder), using: fs)
             } catch {
                 problems.append("\(error)")
                 headerFailed = true
@@ -172,7 +172,7 @@ public enum Indexer {
         // Ignored copies: only their size, for the folder info. Not part of
         // the photo, so a failed lookup (size 0) isn't its problem.
         for i in photo.ignored.indices {
-            if let fingerprint = try? fs.fingerprint(of: folder.appending(path: photo.ignored[i].name)) {
+            if let fingerprint = try? fs.fingerprint(of: photo.ignored[i].url(in: folder)) {
                 photo.ignored[i].fingerprint = fingerprint
             }
         }
@@ -180,7 +180,7 @@ public enum Indexer {
         var sidecar = SidecarState.none
         if let file = photo.sidecar {
             do {
-                let data = try fs.read(folder.appending(path: file.name), offset: 0, length: 16 * 1024 * 1024 + 1)
+                let data = try fs.read(file.url(in: folder), offset: 0, length: 16 * 1024 * 1024 + 1)
                 sidecar = .fields(try SidecarEditor.read(data))
             } catch let refusal as SidecarEditor.Refusal {
                 sidecar = .unreadable(refusal.description)
@@ -192,7 +192,7 @@ public enum Indexer {
                             embeddedJPEGs: header?.embeddedJPEGs ?? [], sidecar: sidecar,
                             problem: problems.isEmpty ? nil : problems.joined(separator: "; "),
                             // What identifies it: the RAW's size (else the HIF/JPG's) and the header's capture time.
-                            unidentified: headerFailed || (photo.raw ?? photo.compressed).map { noSize.contains($0.name) } ?? false)
+                            unidentified: headerFailed || photo.mainFile.map { noSize.contains($0.name) } ?? false)
     }
 }
 

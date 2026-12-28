@@ -192,19 +192,19 @@ final class ExportModel {
         let cancelled = StopFlag()
         lookup = cancelled
         let folder = folder, read = read
-        let names = photos.map { ($0.id, $0.photo.sidecarName) }
+        let places = photos.map { ($0.id, $0.photo.sidecarURL(in: folder)) }
         // Off Swift's cooperative pool (`BlockingIO`): a lookup stuck on a
         // dropped share holds one of its threads, not a pool thread.
         let look = { @Sendable () -> SidecarLookup in
             var found: [String: FileFingerprint] = [:]
-            for (id, name) in names {
+            for (id, url) in places {
                 if cancelled.isSet { return .cancelled }
                 do throws(FileSystemError) {
-                    found[id] = try read.fingerprint(of: folder.appending(path: name, directoryHint: .notDirectory))
+                    found[id] = try read.fingerprint(of: url)
                 } catch where error.code == ENOENT {
                     continue
                 } catch {
-                    return .failed("Couldn’t look up \(name): \(String(cString: strerror(error.code))). Close Export and try again.")
+                    return .failed("Couldn’t look up \(url.lastPathComponent): \(String(cString: strerror(error.code))). Close Export and try again.")
                 }
             }
             return .found(found)

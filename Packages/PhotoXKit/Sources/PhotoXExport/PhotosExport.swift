@@ -281,7 +281,7 @@ public enum PhotosExporter {
             state.current = item.file.name
             progress(state)
             do {
-                let url = source.appending(path: item.file.name, directoryHint: .notDirectory)
+                let url = item.file.url(in: source)
                 let length = Int(item.file.fingerprint.size) + 1
                 let data = try await BlockingIO.run { Result { () throws(FileSystemError) -> Data in
                     try read.read(url, offset: 0, length: length)
