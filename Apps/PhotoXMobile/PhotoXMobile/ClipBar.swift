@@ -21,7 +21,7 @@ struct ClipBar: View {
             }
             .sliderThumbVisibility(.hidden)
             .tint(.white)
-            .accessibilityValue("\(ClipText.length(player.position)) of \(ClipText.length(player.duration))")
+            .accessibilityValue("\(ClipText.clock(player.position)) of \(ClipText.length(player.duration))")
             .accessibilityIdentifier("viewer.scrubber")
             button(player.isMuted ? "Turn sound on" : "Turn sound off", player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                    id: "viewer.sound", action: toggleSound)
@@ -64,7 +64,7 @@ struct ClipBar: View {
 
     /// `0:24.31`.
     static func exact(_ seconds: Double) -> String {
-        let hundredths = Int((max(seconds, 0) * 100).rounded(.down))
+        let hundredths = Int((max(0, min(seconds.isFinite ? seconds : 0, 1e9)) * 100).rounded(.down))
         let s = hundredths / 100
         let tail = String(format: "%02d.%02d", s % 60, hundredths % 100)
         return s >= 3600 ? String(format: "%d:%02d:", s / 3600, s / 60 % 60) + tail : "\(s / 60):" + tail

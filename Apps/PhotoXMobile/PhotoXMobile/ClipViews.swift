@@ -7,7 +7,12 @@ import SwiftUI
 enum ClipText {
     /// `0:07`, `12:05`, `1:02:03`; a clip under a second still says 0:01.
     static func length(_ seconds: Double) -> String {
-        let s = max(1, Int(seconds.rounded()))
+        clock(max(1, seconds))
+    }
+
+    /// `0:00` too: a place in a clip.
+    static func clock(_ seconds: Double) -> String {
+        let s = Int(max(0, min(seconds.isFinite ? seconds : 0, 1e9)).rounded())
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
     }
 

@@ -12,8 +12,11 @@ final class ClipFocus {
     private let fs: any FileSystem
     private var reader: ClipFocusReader?
     private var opening = false
-    /// The clip has none, or it couldn't be read: not tried again.
+    /// The clip has none, or reading it failed `maxFailures` times: not
+    /// tried again.
     private var gaveUp = false
+    private var failures = 0
+    static let maxFailures = 5
     /// Focus frames by second of video.
     private var seconds: [Int: [ClipFocusReader.Box?]] = [:]
     private var loading: Set<Int> = []
@@ -63,12 +66,14 @@ final class ClipFocus {
             let boxes = await BlockingIO.run { try? reader.boxes(index * second ..< (index + 1) * second, using: fs) }
             guard let self else { return }
             self.loading.remove(index)
-            guard let boxes else {
-                self.gaveUp = true
-                return
+            // One that failed shows no frame; read again on coming back to it
+            // once it has made room for others.
+            if boxes == nil {
+                self.failures += 1
+                self.gaveUp = self.failures >= Self.maxFailures
             }
             if self.seconds.count >= Self.kept, let far = self.seconds.keys.max(by: { abs($0 - index) < abs($1 - index) }) { self.seconds[far] = nil }
-            self.seconds[index] = boxes
+            self.seconds[index] = boxes ?? []
             self.onLoad()
         }
     }

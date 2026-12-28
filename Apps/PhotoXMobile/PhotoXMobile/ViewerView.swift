@@ -672,6 +672,7 @@ struct ViewerView: View {
     @State private var occlusion = EdgeInsets()
     /// A tap on a clip hides its bar, another shows it.
     @State private var clipBarHidden = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -988,7 +989,13 @@ struct ViewerView: View {
         case .toggleDetails: setDetails(!app.detailsOpen)
         case .toggleAFOverlay: app.settings.showAFOverlay.toggle()
         case .toggleFilmstrip: app.settings.showFilmstrip.toggle()
-        case .toggleZoom: if let player = model.clipPlayer { player.toggle() } else { model.toggleZoom() }
+        case .toggleZoom:
+            if let player = model.clipPlayer {
+                clipBarHidden = false   // the keyboard's way back to it
+                player.toggle()
+            } else {
+                model.toggleZoom()
+            }
         case .zoom: model.toggleZoom()
         case .frame(let n): model.clipPlayer?.step(n)
         case .second(let n): model.clipPlayer?.skip(Double(n))
@@ -1249,7 +1256,7 @@ struct ViewerView: View {
 
     /// A clip's controls, over the filmstrip, beside the lowest rating button.
     @ViewBuilder private var clipBar: some View {
-        if let player = model.clipPlayer, player.problem == nil, !clipBarHidden {
+        if let player = model.clipPlayer, player.problem == nil, !clipBarHidden || voiceOver {
             let below: CGFloat = switch stripPlace {
             case .above: 12 + bottomRow.height + 8 + Filmstrip.height + 14
             case .between: 12 + Filmstrip.height + 20

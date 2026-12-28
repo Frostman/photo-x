@@ -635,17 +635,25 @@ final class ThumbnailCache {
     /// Bumped with each such frame, for the views that asked.
     private var stills = 0
     /// Clips still to do, the latest asked for last (done first: the ones on
-    /// screen); each is tried once.
+    /// screen). One that failed isn't tried again; one the cache let go is.
     @ObservationIgnored private var wanted: [(clip: Clip, key: String)] = []
     @ObservationIgnored private var asked: Set<String> = []
     @ObservationIgnored private var making = 0
+    /// When each was made: not again at once, or more tiles on screen than
+    /// the cache holds would keep each other out for ever.
+    @ObservationIgnored private var made: [String: ContinuousClock.Instant] = [:]
+    static let remakeAfter: Duration = .seconds(5)
+    /// The most waiting: a fast scroll past hundreds doesn't make them all.
+    static let maxWanted = 60
 
     init(folder: URL? = nil) { self.folder = folder }
 
     private func wantStill(_ clip: Clip, key: String) {
         _ = stills
+        if let last = made[key], .now - last < Self.remakeAfter { return }
         guard folder != nil, asked.insert(key).inserted else { return }
         wanted.append((clip, key))
+        if wanted.count > Self.maxWanted { asked.remove(wanted.removeFirst().key) }
         makeStills()
     }
 
@@ -658,6 +666,8 @@ final class ThumbnailCache {
             guard let self else { return }
             if let image {
                 self.cache.setObject(UIImage(cgImage: image), forKey: next.key as NSString, cost: image.bytesPerRow * image.height)
+                self.made[next.key] = .now
+                self.asked.remove(next.key)
                 self.stills += 1
             }
             self.making -= 1

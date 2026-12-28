@@ -229,10 +229,11 @@ struct LabsView: View {
             .fileImporter(isPresented: $pickingVideos, allowedContentTypes: [.folder]) { result in
                 if case .success(let url) = result { openVideos(url) }
             }
+            Toggle("Play Videos Automatically", isOn: Bindable(app.app.settings).autoplayClips).accessibilityIdentifier("labs.autoplayClips")
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Sony clips: the card’s M4ROOT folder, or one folder with every clip’s files side by side. Opening M4ROOT, not the CLIP folder in it, lets PhotoX use the camera’s thumbnails and proxies.")
+            Text("Sony clips: the card’s M4ROOT folder, or one folder with every clip’s files side by side. Opening M4ROOT, not the CLIP folder in it, lets PhotoX use the camera’s thumbnails and proxies. A clip starts without sound and loops; iOS’s own Auto-Play setting (Accessibility → Motion) can turn that off too.")
         }
     }
 

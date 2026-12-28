@@ -66,7 +66,7 @@ final class VideoTests: XCTestCase {
         element(app, "about.labs").tap()
         let open = element(app, "labs.openVideos")
         XCTAssertTrue(open.waitForExistence(timeout: 5))
-        XCTAssertLessThan(open.frame.minY, element(app, "labs.chooseFolder").frame.minY)
+        XCTAssertLessThan(open.frame.minY, element(app, "labs.autoplayClips").frame.minY)
         shot(app, "videos-labs")
         open.tap()
         // The system's folder picker, over Labs.
@@ -76,6 +76,7 @@ final class VideoTests: XCTestCase {
         app.buttons["Cancel"].firstMatch.tap()
         let choose = element(app, "labs.chooseFolder")
         XCTAssertTrue(app.buttons["Cancel"].waitForNonExistence(timeout: 5))
+        for _ in 0 ..< 4 where !(choose.exists && choose.isHittable) { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
         choose.tap()
         XCTAssertTrue(picker.waitForExistence(timeout: 10) || app.buttons["Cancel"].waitForExistence(timeout: 5), "no picker for Labs' folder")
     }

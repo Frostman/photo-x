@@ -225,13 +225,6 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.hundredPercent")
                 }
-                Section {
-                    Toggle("Play automatically", isOn: $settings.autoplayClips).accessibilityIdentifier("settings.autoplayClips")
-                } header: {
-                    Text("Video")
-                } footer: {
-                    Text("A clip starts without sound when you come to it, and loops. iOS’s own Auto-Play setting (Accessibility → Motion) can turn this off too.")
-                }
                 if app.app.holiday.inSeason {
                     HolidaySettings(holiday: app.app.holiday)
                 }

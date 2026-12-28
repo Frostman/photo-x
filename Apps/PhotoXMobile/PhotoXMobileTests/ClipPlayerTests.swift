@@ -166,4 +166,89 @@ import Testing
     @Test func times() {
         #expect(ClipBar.exact(24.319) == "0:24.31" && ClipBar.exact(0) == "0:00.00" && ClipBar.exact(3725.5) == "1:02:05.50")
     }
+
+    /// Paused on the last picture, the RAW switch still finishes, there.
+    @Test func theRAWSwitchOnTheLastPicture() async throws {
+        let (window, viewer, url) = try await open()
+        defer { end(window, url) }
+        try await until("it plays") { viewer.clipPlayer?.isPlaying == true && viewer.clipPlayer!.position > 0.05 }
+        let player = try #require(viewer.clipPlayer)
+        player.pause()
+        player.seek(to: 100)
+        let last = player.position
+        try await until("there") { abs((player.layers.first?.player?.currentTime().seconds ?? 0) - last) < 0.002 }
+        player.toggleFull()
+        try await until("switched") { player.showsFull }
+        #expect(!player.isPlaying && abs((player.layers.first?.player?.currentTime().seconds ?? 0) - last) < 0.04)
+    }
+
+    /// A pause or a skip while the full video gets ready holds.
+    @Test(arguments: [true, false]) func whatsDoneDuringTheSwitchHolds(pause: Bool) async throws {
+        let (window, viewer, url) = try await open(count: 6)
+        defer { end(window, url) }
+        viewer.go(by: 4)
+        try await until("it plays") { viewer.clipPlayer?.isPlaying == true && viewer.clipPlayer!.position > 0.2 && viewer.clipPlayer!.duration > 5 }
+        let player = try #require(viewer.clipPlayer)
+        player.toggleFull()
+        try await Task.sleep(for: .milliseconds(250))
+        if pause { player.pause() } else { player.seek(to: 4) }
+        let place = player.position
+        try await until("switched") { player.showsFull }
+        #expect(player.isPlaying == !pause)
+        let now = player.layers.first?.player?.currentTime().seconds ?? 0
+        #expect(pause ? abs(now - place) < 0.04 : now >= 3.9, "at \(now), was \(place)")
+    }
+
+    /// Stopped by the system (a call, headphones unplugged): the bar says so.
+    @Test func stoppedFromOutsideShowsAsPaused() async throws {
+        let (window, viewer, url) = try await open()
+        defer { end(window, url) }
+        try await until("it plays") { viewer.clipPlayer?.isPlaying == true && viewer.clipPlayer!.position > 0.1 }
+        let player = try #require(viewer.clipPlayer)
+        player.layers.first?.player?.pause()
+        try await until("paused") { !player.isPlaying }
+        player.play()
+        let from = player.position
+        try await until("plays on") { player.position > from + 0.1 || player.position < from }
+        #expect(player.isPlaying)
+    }
+
+    /// The sound session is on while any window's clip is heard, and stays
+    /// from one clip to the next.
+    @Test func theSoundSessionLastsAcrossClipsAndWindows() async throws {
+        let (window, viewer, url) = try await open()
+        defer { end(window, url) }
+        try await until("a player") { viewer.clipPlayer != nil }
+        let one = try #require(viewer.clipPlayer)
+        let clip = try #require(viewer.current.photo.clip)
+        let other = ClipPlayer(clip, info: viewer.current.clip, in: url, muted: false)
+        one.isMuted = false
+        #expect(ClipSound.isOn)
+        other.close()
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(ClipSound.isOn, "the first is still heard")
+        one.isMuted = true
+        #expect(ClipSound.isOn, "not at once")
+        one.isMuted = false
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(ClipSound.isOn)
+        one.isMuted = true
+        try await until("off") { !ClipSound.isOn }
+    }
+
+    @Test func aLengthMissingFromTheIndexComesFromThePlayer() async throws {
+        let (window, viewer, url) = try await open()
+        defer { end(window, url) }
+        var info = try #require(viewer.current.clip)
+        info.duration = 0
+        let player = ClipPlayer(try #require(viewer.current.photo.clip), info: info, in: url, muted: true)
+        defer { player.close() }
+        try await until("its length") { abs(player.duration - 2) < 0.1 }
+    }
+
+    @Test func numbersThatMakeNoSenseDontCrash() {
+        #expect(ClipText.length(.infinity) == "0:00" || !ClipText.length(.infinity).isEmpty)
+        #expect(!ClipText.length(9e18).isEmpty && !ClipBar.exact(9e18).isEmpty && ClipBar.exact(.nan) == "0:00.00")
+        #expect(ClipText.clock(0) == "0:00" && ClipText.length(0.2) == "0:01")
+    }
 }

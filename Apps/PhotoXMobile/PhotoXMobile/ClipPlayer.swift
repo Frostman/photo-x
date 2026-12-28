@@ -19,7 +19,7 @@ final class ClipPlayer {
     private(set) var isPlaying = false
     /// Seconds from the start.
     private(set) var position = 0.0 { didSet { showFocus() } }
-    let duration: Double
+    private(set) var duration: Double
     /// The full video is asked for (on screen, or getting ready).
     private(set) var wantsFull: Bool
     /// The full video is on screen.
@@ -128,7 +128,7 @@ final class ClipPlayer {
         incoming = nil
         front = nil
         layers = []
-        if !isMuted { ClipSound.off() }
+        ClipSound.set(false, for: self)
     }
 
     // MARK: Playing
@@ -161,7 +161,7 @@ final class ClipPlayer {
         // Never two sounds while switching.
         incoming?.player.isMuted = true
         guard front != nil else { return }
-        if isMuted { ClipSound.off() } else { ClipSound.on() }
+        ClipSound.set(!isMuted, for: self)
     }
 
     // MARK: Moving
@@ -243,8 +243,10 @@ final class ClipPlayer {
         while mine == switches, let front {
             let running = isPlaying && !isScrubbing
             let ahead = front.player.currentTime().seconds + (running ? lead : 0)
-            // Near the end it would be past the loop: from the start.
-            let goal = ahead < duration - frame ? ahead : 0
+            // Near the end it would be past the loop: from the start. Paused,
+            // the last picture is where it stays.
+            let last = max(duration - frame, 0)
+            let goal = ahead < last ? ahead : running ? 0 : last
             guard await ready(track, switch: mine) else { return }
             _ = await track.player.seek(to: Self.time(goal), toleranceBefore: .zero, toleranceAfter: .zero)
             guard mine == switches else { return }
@@ -257,8 +259,14 @@ final class ClipPlayer {
                     lead *= 2
                     continue
                 }
-                if wait > 0, wait < 5 { try? await Task.sleep(for: .seconds(wait)) }
-            } else if abs(goal - now) > frame / 2 || target != nil || seeking {
+                if wait > 0, wait < 5 {
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard mine == switches else { return }
+                    // Paused, scrubbed or moved while waiting: from there.
+                    let here = front.player.currentTime().seconds
+                    if !isPlaying || isScrubbing || target != nil || seeking || abs(here - goal) > 0.25 { continue }
+                }
+            } else if abs(goal - min(now, last)) > frame / 2 || target != nil || seeking {
                 // Moved meanwhile (paused, scrubbed): to where it is now.
                 try? await Task.sleep(for: .milliseconds(20))
                 continue
@@ -324,7 +332,34 @@ final class ClipPlayer {
                 if !self.isScrubbing { track.player.play() }
             }
         })
+        // It stopped without being asked: a card pulled out, a phone call,
+        // headphones unplugged.
+        track.watching.append(NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: track.item, queue: .main
+        ) { [weak self, weak track] note in
+            let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? any Error)?.localizedDescription ?? "it stopped"
+            MainActor.assumeIsolated {
+                guard let self, let track else { return }
+                self.failed(track, reason)
+            }
+        })
+        track.observations.append(track.player.observe(\.timeControlStatus) { [weak self, weak track] player, _ in
+            guard player.timeControlStatus == .paused else { return }
+            Task { @MainActor in
+                guard let self, let track, track === self.front, self.isPlaying, !self.isScrubbing,
+                      track.player.timeControlStatus == .paused else { return }
+                self.pause()
+            }
+        })
         track.observations.append(track.item.observe(\.status) { [weak self, weak track] item, _ in
+            if item.status == .readyToPlay {
+                // The file's index didn't say how long it is.
+                let seconds = item.duration.seconds
+                Task { @MainActor in
+                    guard let self, self.duration <= 0, seconds.isFinite, seconds > 0 else { return }
+                    self.duration = seconds
+                }
+            }
             guard item.status == .failed else { return }
             let reason = item.error?.localizedDescription ?? "unknown error"
             Task { @MainActor in
@@ -351,27 +386,43 @@ final class ClipPlayer {
 }
 
 /// The app's audio session for clips. Off (every clip until the user turns
-/// sound on): whatever else is playing plays on. On: clips are heard with
-/// the silent switch on too, as in Photos.
+/// sound on): whatever else is playing plays on. On, while any window's clip
+/// has its sound on: clips are heard with the silent switch on too, as in
+/// Photos.
 @MainActor
 enum ClipSound {
     private(set) static var isOn = false
+    /// Players with their sound on.
+    private static var heard: Set<ObjectIdentifier> = []
+    private static var ending: Task<Void, Never>?
+    /// From one clip to the next the session stays on: other apps' sound
+    /// mustn't come back for a moment between them.
+    static let lingers: Duration = .seconds(1)
 
-    static func on() {
-        guard !isOn else { return }
-        isOn = true
+    static func set(_ on: Bool, for player: ClipPlayer) {
+        let id = ObjectIdentifier(player)
+        if on { heard.insert(id) } else { heard.remove(id) }
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
-        try? session.setActive(true)
-    }
-
-    static func off() {
-        let session = AVAudioSession.sharedInstance()
-        if isOn {
-            isOn = false
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        if !heard.isEmpty {
+            ending?.cancel()
+            ending = nil
+            guard !isOn else { return }
+            isOn = true
+            try? session.setCategory(.playback, mode: .moviePlayback)
+            try? session.setActive(true)
+        } else if isOn {
+            guard ending == nil else { return }
+            ending = Task {
+                try? await Task.sleep(for: lingers)
+                guard !Task.isCancelled else { return }
+                ending = nil
+                isOn = false
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                try? session.setCategory(.ambient, options: .mixWithOthers)
+            }
+        } else if session.category != .ambient {
+            // A muted player must not stop the user's music either.
+            try? session.setCategory(.ambient, options: .mixWithOthers)
         }
-        // A muted player must not stop the user's music either.
-        if session.category != .ambient { try? session.setCategory(.ambient, options: .mixWithOthers) }
     }
 }

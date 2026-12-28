@@ -104,10 +104,10 @@ final class LabsTests: XCTestCase {
         app.launch()
         openLabs(app)
 
-        let folder = element(app, "labs.folder")
+        let folder = reveal(app, "labs.folder")
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         XCTAssertTrue(folder.label.contains("PhotoXFixture-labs"), folder.label)
-        XCTAssertTrue(element(app, "labs.chooseFolder").exists, "the start screen's Labs can pick a folder")
+        XCTAssertTrue(reveal(app, "labs.chooseFolder").exists, "the start screen's Labs can pick a folder")
         let before = try snapshot(app)
 
         reveal(app, "labs.run").tap()
