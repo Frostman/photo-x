@@ -73,6 +73,23 @@ public struct ClipLayout: Sendable, Equatable {
         return Listing(folder: path, names: inside.filter(PhotoGrouping.isVisible))
     }
 
+    /// This layout with the clips' folder listed afresh (as it was when it
+    /// can't be, or has no clips now). Only for one inside the picked
+    /// folder: that one's settled changes were forgotten before its listing.
+    func listedAgain(in root: URL, using fs: some FileSystem) -> ClipLayout {
+        guard let now = try? fs.names(in: ShootFolder.url(clips.folder, in: root)).filter(PhotoGrouping.isVisible), Self.hasClips(now) else { return self }
+        return ClipLayout(clips: Listing(folder: clips.folder, names: now), sides: sides)
+    }
+
+    /// The sidecar names, lowercased, of the videos among `names` whose name
+    /// no photo has.
+    static func sidecarNames(ofClipsIn names: [String], besides photos: [Photo]) -> Set<String> {
+        let videos = names.compactMap { name -> String? in
+            if case .video(let stem)? = ClipFileName(name) { stem.lowercased() + ".xmp" } else { nil }
+        }
+        return videos.isEmpty ? [] : Set(videos).subtracting(photos.map { $0.stem.lowercased() + ".xmp" })
+    }
+
     private static func hasClips(_ names: [String]) -> Bool {
         names.contains { if case .video? = ClipFileName($0) { true } else { false } }
     }

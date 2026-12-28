@@ -346,8 +346,10 @@ final class AppModel {
     private struct FolderClaim {
         weak var window: WindowModel?
         var kind: ClaimKind
-        var folder: URL
-        var path: String
+        /// The folder itself, then the folders inside it that its shoot
+        /// keeps sidecars in: each belongs to one window.
+        var folders: [URL]
+        var paths: [String]
         /// Earlier claims win a clash found later (the same folder by
         /// another path).
         var order: Int
@@ -364,12 +366,28 @@ final class AppModel {
     func claim(_ folder: URL, _ kind: ClaimKind, for window: WindowModel) -> Clash? {
         folderClaims.removeAll { $0.window == nil }
         let path = folder.folderKey
-        if let held = folderClaims.first(where: { $0.path == path && $0.window !== window }), let holder = held.window {
+        if let held = folderClaims.first(where: { $0.paths.contains(path) && $0.window !== window }), let holder = held.window {
             return Clash(window: holder, kind: held.kind)
         }
         release(kind, for: window)
         claims += 1
-        folderClaims.append(FolderClaim(window: window, kind: kind, folder: folder, path: path, order: claims))
+        folderClaims.append(FolderClaim(window: window, kind: kind, folders: [folder], paths: [path], order: claims))
+        return nil
+    }
+
+    /// Adds `folders`, inside the folder `window` claimed for its shoot, to
+    /// that claim. Returns who holds one of them already (then nothing is
+    /// added): two windows must never write the same sidecars.
+    func claimInside(_ folders: [URL], for window: WindowModel) -> Clash? {
+        let paths = folders.map(\.folderKey)
+        if let held = folderClaims.first(where: { $0.window !== window && !Set($0.paths).isDisjoint(with: paths) }), let holder = held.window {
+            return Clash(window: holder, kind: held.kind)
+        }
+        guard let i = folderClaims.firstIndex(where: { $0.window === window && $0.kind == .shoot }) else { return nil }
+        for (folder, path) in zip(folders, paths) where !folderClaims[i].paths.contains(path) {
+            folderClaims[i].folders.append(folder)
+            folderClaims[i].paths.append(path)
+        }
         return nil
     }
 
@@ -381,13 +399,18 @@ final class AppModel {
     /// its folder as `kind`.
     func foldersClaimed(before window: WindowModel, _ kind: ClaimKind) -> [URL] {
         guard let mine = folderClaims.first(where: { $0.window === window && $0.kind == kind }) else { return [] }
-        return folderClaims.filter { $0.window != nil && $0.window !== window && $0.order < mine.order }.map(\.folder)
+        return folderClaims.filter { $0.window != nil && $0.window !== window && $0.order < mine.order }.flatMap(\.folders)
+    }
+
+    /// Folders the other windows hold for anything.
+    func foldersClaimed(besides window: WindowModel) -> [URL] {
+        folderClaims.filter { $0.window != nil && $0.window !== window }.flatMap(\.folders)
     }
 
     /// Who holds `folder` (by its claimed path), other than `window`.
     func clash(at folder: URL, excluding window: WindowModel?) -> Clash? {
         let path = folder.folderKey
-        guard let held = folderClaims.first(where: { $0.path == path && $0.window != nil && $0.window !== window }),
+        guard let held = folderClaims.first(where: { $0.paths.contains(path) && $0.window != nil && $0.window !== window }),
               let holder = held.window else { return nil }
         return Clash(window: holder, kind: held.kind)
     }
@@ -405,8 +428,8 @@ final class AppModel {
     /// Every folder the windows hold that `matches` picks, oldest claim first.
     func folderUses(where matches: (URL) -> Bool) -> [FolderUse] {
         folderClaims.sorted { $0.order < $1.order }.compactMap { claim in
-            guard let window = claim.window, matches(claim.folder) else { return nil }
-            return FolderUse(folder: claim.folder, kind: claim.kind, window: window)
+            guard let window = claim.window, let folder = claim.folders.first, matches(folder) else { return nil }
+            return FolderUse(folder: folder, kind: claim.kind, window: window)
         }
     }
 

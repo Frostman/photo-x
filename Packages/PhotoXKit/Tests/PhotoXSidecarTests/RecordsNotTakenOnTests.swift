@@ -194,4 +194,57 @@ struct RecordsNotTakenOnTests {
         #expect(await q.journalRefusal?.stopped == true, "until PhotoX restarts")
         #expect(try W.fields(fs, "DSC00002.xmp") == J.green4, "nothing written for a refused change")
     }
+
+    /// A folder opened for its photos doesn't show its clips: their unsaved
+    /// changes are neither dropped nor said to be about missing photos, and
+    /// opening it for its videos writes them.
+    @Test(arguments: [true, false]) func whatThisOpeningDoesntShowIsLeftAlone(relaunched: Bool) async throws {
+        let fs = W.card()
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        var q = try queue(fs)
+        try await q.enqueue(W.five, at: W.location(), shownOnDisk: J.green4, photo: J.photo)
+        await q.idle()
+        let held = await q.statuses
+        #expect(held.count == 1)
+        if relaunched { q = try queue(fs) }
+        let left = await q.replayJournal(in: W.folder, on: W.volume, current: [:], notShown: ["dsc00001.xmp"])
+        #expect(left.differentPhoto.isEmpty && left.unidentified.isEmpty && left.unreadableSidecar.isEmpty)
+        #expect(await q.statuses == (relaunched ? [:] : held))
+        #expect(await q.recordsNotTakenOn.count == (relaunched ? 1 : 0), "listed for the user after a relaunch")
+        fs.setVolume(W.volume, for: W.folder.path)
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (J.photo, J.green4)])
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Green"))
+        // Gone from the folder: not hidden, so said to be missing.
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: J.green4, photo: J.photo)
+        await q.idle()
+        #expect(await q.replayJournal(in: W.folder, on: W.volume, current: [:]).differentPhoto.count == 1)
+    }
+
+    /// A clip's record without its ID (an earlier build rewrote it) is taken
+    /// on, and the next change joins it; another clip's never does.
+    @Test func aRecordWithoutTheClipsIDIsStillItsOwn() async throws {
+        func check(_ id: String?) -> PhotoCheck { PhotoCheck(captureTime: J.shot, imageSize: 100, clipID: id) }
+        let fs = W.card()
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        let journal = try PendingScoresJournal(url: url)
+        try journal.record(W.five, at: W.location(), photo: check(nil), baseline: J.green4)
+        #expect(throws: Never.self) { try journal.record(W.five, at: W.location(), photo: check("a"), baseline: J.green4) }
+        let q = try queue(fs)
+        await q.replayJournal(in: W.folder, on: W.volume, current: ["DSC00001.xmp": (check("a"), J.green4)])
+        try await q.enqueue(.label(.blue), at: W.location(), shownOnDisk: J.green4, photo: check("a"))
+        await q.idle()
+        fs.setVolume(W.volume, for: W.folder.path)
+        await q.retryWaiting()
+        await q.idle()
+        #expect(try W.fields(fs) == SidecarFields(rating: "5", label: "Blue"))
+
+        let other = SidecarWriteQueue(fs: fs, host: RecordingHost(), journal: .inMemory(), retryDelays: [])
+        fs.setVolume(VolumeIdentity(kind: .volumeUUID, value: "OTHER"), for: W.folder.path)
+        try await other.enqueue(W.five, at: W.location(), shownOnDisk: J.green4, photo: check("a"))
+        await #expect(throws: PendingScoresJournal.Failure.self) {
+            try await other.enqueue(W.five, at: W.location(), shownOnDisk: J.green4, photo: check("b"))
+        }
+    }
 }

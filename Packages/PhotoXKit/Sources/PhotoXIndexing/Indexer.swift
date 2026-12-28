@@ -53,6 +53,12 @@ public struct ShootIndex: Sendable, Equatable {
     public var photos: [IndexedPhoto]
     /// Visible files that aren't part of any photo (videos, other files).
     public var otherFiles: Int
+    /// The subfolders of `folder` ("": itself) that were listed for photos,
+    /// where their sidecars are: also one that has no photos left.
+    public var sidecarFolders: [String] = [""]
+    /// Sidecar names, lowercased, of the video clips a folder opened for its photos has
+    /// and doesn't show: changes to those aren't about missing photos.
+    public var notShown: Set<String> = []
 
     public var rated: Int { photos.count { $0.score.rating != .unrated } }
     public var rejected: Int { photos.count { $0.score.isRejected } }
@@ -84,9 +90,12 @@ public enum Indexer {
 
     /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only). `clips`:
     /// the folder is opened for its video clips (`ClipLayout`); otherwise
-    /// videos are other files.
+    /// videos are other files. `willRead`: called with the subfolders the
+    /// sidecars are in (`ShootIndex.sidecarFolders`) before any is read;
+    /// an error from it ends the run.
     public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = defaultInFlight, dngIsRAW: Bool = false, clips: Bool = false,
                              clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
+                             willRead: @Sendable ([String]) async throws -> Void = { _ in },
                              progress: @escaping @Sendable (IndexProgress) -> Void = { _ in }) async throws -> ShootIndex {
         var names: [String] = []
         for attempt in 0 ..< 2 {
@@ -103,17 +112,29 @@ public enum Indexer {
             // An empty first listing is a known iOS quirk: list once more.
             if !names.isEmpty || attempt == 1 { break }
         }
-        let photos: [Photo], otherFiles: Int
+        let photos: [Photo], otherFiles: Int, sidecarFolders: [String], notShown: Set<String>
         if clips {
             let top = names
             let layout = await BlockingIO.run { try? ClipLayout.find(in: folder, names: top, using: fs) }
-            guard let layout else { throw IndexError.noPhotos }
+            guard var layout else { throw IndexError.noPhotos }
+            sidecarFolders = [layout.clips.folder]
+            try await willRead(sidecarFolders)
+            if !layout.clips.folder.isEmpty {
+                // A sidecar saved since it was listed counts too: what's
+                // settled is forgotten only now (`willRead`).
+                let found = layout
+                layout = await BlockingIO.run { found.listedAgain(in: folder, using: fs) }
+            }
             (photos, otherFiles) = layout.photos()
+            notShown = []
         } else {
             photos = PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) }, dngIsRAW: dngIsRAW)
             otherFiles = names.count - photos.reduce(0) { $0 + $1.files.count }
+            sidecarFolders = [""]
+            notShown = ClipLayout.sidecarNames(ofClipsIn: names, besides: photos)
         }
         guard !photos.isEmpty else { throw IndexError.noPhotos }
+        if !clips { try await willRead(sidecarFolders) }
 
         var estimator = TimeLeftEstimator(total: photos.count, start: clock())
         progress(IndexProgress(done: 0, total: photos.count, secondsLeft: nil))
@@ -138,7 +159,8 @@ public enum Indexer {
                 if next < photos.count { add() }
             }
         }
-        return ShootIndex(folder: folder, photos: results.compactMap { $0 }, otherFiles: otherFiles)
+        return ShootIndex(folder: folder, photos: results.compactMap { $0 }, otherFiles: otherFiles, sidecarFolders: sidecarFolders,
+                          notShown: notShown)
     }
 
     /// One photo: fingerprints, header, sidecar. Never throws: what can't be
@@ -185,7 +207,7 @@ public enum Indexer {
         }
 
         return IndexedPhoto(photo: photo, metadata: header?.metadata, thumbnail: header?.thumbnail,
-                            embeddedJPEGs: header?.embeddedJPEGs ?? [], sidecar: readSidecar(photo.sidecar, in: folder, using: fs),
+                            embeddedJPEGs: header?.embeddedJPEGs ?? [], sidecar: readSidecar(of: photo, in: folder, using: fs),
                             problem: problems.isEmpty ? nil : problems.joined(separator: "; "),
                             // What identifies it: the RAW's size (else the HIF/JPG's) and the header's capture time.
                             unidentified: headerFailed || photo.mainFile.map { noSize.contains($0.name) } ?? false)
@@ -193,10 +215,11 @@ public enum Indexer {
 }
 
 extension Indexer {
-    static func readSidecar(_ file: PhotoFile?, in folder: URL, using fs: some FileSystem) -> SidecarState {
-        guard let file else { return .none }
+    /// Read where it's written (`Photo.sidecarURL`), never elsewhere.
+    static func readSidecar(of photo: Photo, in folder: URL, using fs: some FileSystem) -> SidecarState {
+        guard photo.sidecar != nil else { return .none }
         do {
-            let data = try fs.read(file.url(in: folder), offset: 0, length: 16 * 1024 * 1024 + 1)
+            let data = try fs.read(photo.sidecarURL(in: folder), offset: 0, length: 16 * 1024 * 1024 + 1)
             return .fields(try SidecarEditor.read(data))
         } catch let refusal as SidecarEditor.Refusal {
             return .unreadable(refusal.description)
@@ -266,7 +289,7 @@ extension Indexer {
         let sidecar = photo.sidecar.map { lookUp($0) ?? $0 }
         let indexed = Photo(stem: photo.stem, sidecar: sidecar, ignored: ignored, clip: clip)
         return IndexedPhoto(photo: indexed, metadata: header?.metadata, thumbnail: thumbnail, clip: header?.info, embeddedJPEGs: [],
-                            sidecar: readSidecar(sidecar, in: folder, using: fs),
+                            sidecar: readSidecar(of: indexed, in: folder, using: fs),
                             problem: problems.isEmpty ? nil : problems.joined(separator: "; "), unidentified: unidentified)
     }
 }

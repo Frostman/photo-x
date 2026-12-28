@@ -34,14 +34,22 @@ public struct SidecarLocation: Sendable, Hashable, Codable {
     public struct FolderKey: Sendable, Hashable {
         public var volume: VolumeIdentity
         /// The path inside the share for a share the Files app mounted,
-        /// else the folder's URL.
+        /// else the folder's URL without a last "/": a folder picked itself
+        /// and the same one built from its parent differ in that.
         public var identity: String
     }
 
     public var folderKey: FolderKey { Self.folderKey(folder, volume) }
 
     public static func folderKey(_ folder: URL, _ volume: VolumeIdentity) -> FolderKey {
-        FolderKey(volume: volume, identity: insideShareMount(folder.path).map { "share:" + $0 } ?? "url:" + folder.absoluteString)
+        FolderKey(volume: volume, identity: identity(of: folder))
+    }
+
+    private static func identity(of folder: URL) -> String {
+        if let inside = insideShareMount(folder.path) { return "share:" + inside }
+        var text = folder.absoluteString
+        while text.count > 1, text.hasSuffix("/") { text.removeLast() }
+        return "url:" + text
     }
 
     public static func == (a: SidecarLocation, b: SidecarLocation) -> Bool {
@@ -56,9 +64,7 @@ public struct SidecarLocation: Sendable, Hashable, Codable {
     /// Whether `a` and `b` are the same folder (for two locations on the
     /// same volume: the caller compares the volumes).
     public static func sameFolder(_ a: URL, _ b: URL) -> Bool {
-        if a == b { return true }
-        guard let x = insideShareMount(a.path) else { return false }
-        return x == insideShareMount(b.path)
+        a == b || identity(of: a) == identity(of: b)
     }
 
     /// `/<share>/<path>` of a folder on a share the Files app mounted

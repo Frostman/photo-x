@@ -12,10 +12,14 @@ public struct PhotoCheck: Sendable, Hashable, Codable {
     /// Size of the photo's main image file (RAW, else HIF/JPG);
     /// `unknownSize` when the photo couldn't be identified.
     public var imageSize: Int64
+    /// A video clip's own ID (`ClipInfo.clipID`), when its file has one: two
+    /// clips can have one size to the byte, and their times are whole seconds.
+    public var clipID: String?
 
-    public init(captureTime: CaptureTime?, imageSize: Int64) {
+    public init(captureTime: CaptureTime?, imageSize: Int64, clipID: String? = nil) {
         self.captureTime = captureTime
         self.imageSize = imageSize
+        self.clipID = clipID
     }
 
     /// `imageSize` of a photo whose main image's size or header couldn't
@@ -38,9 +42,15 @@ public struct PhotoCheck: Sendable, Hashable, Codable {
     public func sameAs(_ other: PhotoCheck) -> Bool? {
         if isKnown, other.isKnown, imageSize != other.imageSize { return false }
         if let mine = captureTime, let theirs = other.captureTime, mine != theirs { return false }
+        if let mine = clipID, let theirs = other.clipID, mine != theirs { return false }
         guard isKnown, other.isKnown, captureTime != nil, other.captureTime != nil else { return nil }
         return true
     }
+
+    /// Whether a change made for this one can join `other`'s: the same check,
+    /// or the same photo for certain (a clip's ID can be missing on one
+    /// side: an earlier build's record has none).
+    func joins(_ other: PhotoCheck) -> Bool { self == other || sameAs(other) == true }
 }
 
 /// One photo's score changes that aren't confirmed on disk yet.
@@ -339,7 +349,7 @@ public final class PendingScoresJournal {
     public func record(_ intent: SidecarIntent, at location: SidecarLocation, photo: PhotoCheck,
                        baseline: SidecarFields, now: Date = .now) throws(Failure) {
         let now = Self.saved(now)
-        if let earlier = records[location], earlier.photo != photo { throw Failure(code: EEXIST) }
+        if let earlier = records[location], !earlier.photo.joins(photo) { throw Failure(code: EEXIST) }
         var record = records[location]
             ?? PendingScore(location: location, photo: photo, intent: SidecarIntent(), baseline: baseline, updated: now)
         record.intent = record.intent.merged(with: intent)

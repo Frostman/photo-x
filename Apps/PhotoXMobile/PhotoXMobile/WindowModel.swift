@@ -46,7 +46,8 @@ final class WindowModel {
         /// Every day the shoot covers (nil: photos without a date).
         let shootDays: Set<ShotDay?>
         /// The subfolders its photos are in (`Photo.folder`), each holding
-        /// its own photos' sidecars; just "" when they're all in `folder`.
+        /// its own photos' sidecars (also one with no photos left); just ""
+        /// when they're all in `folder`.
         let subfolders: [String]
         /// Video clips among its photos, and their length in seconds.
         let clips: Int
@@ -93,7 +94,7 @@ final class WindowModel {
             days = index.photos.map { ShotDay($0.metadata?.captureTime) }
             positions = Dictionary(index.photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             shootDays = Set(days)
-            subfolders = Set(index.photos.map(\.photo.folder)).sorted()
+            subfolders = Set(index.photos.map(\.photo.folder) + index.sidecarFolders).sorted()
             clips = index.photos.count { $0.photo.clip != nil }
             clipSeconds = index.photos.reduce(0) { $0 + ($1.clip?.duration ?? 0) }
             bursts = Bursts(index.photos)
@@ -193,9 +194,11 @@ final class WindowModel {
         }
 
         /// The ID of the photo whose sidecar `location` is (it may be gone
-        /// from the index); nil when the folder isn't one of this shoot's.
+        /// from the index); nil when the folder isn't one of this shoot's, or
+        /// it's of a clip this shoot doesn't show (listed as elsewhere).
         func photoID(at location: SidecarLocation) -> String? {
-            subfolder(of: location).map { Photo.id(folder: $0, stem: String(location.sidecarName.dropLast(4))) }
+            guard !index.notShown.contains(location.sidecarName.lowercased()) else { return nil }
+            return subfolder(of: location).map { Photo.id(folder: $0, stem: String(location.sidecarName.dropLast(4))) }
         }
 
         func isSidecar(_ location: SidecarLocation, of photo: Photo) -> Bool {
@@ -430,10 +433,13 @@ final class WindowModel {
         let reporter = ProgressThrottle { [weak self] progress in
             Task { @MainActor in self?.update(progress, generation: mine, since: start) }
         }
+        let willRead: @Sendable ([String]) async throws -> Void = { [weak self] subfolders in
+            try await self?.willRead(subfolders, of: url, on: early, generation: mine)
+        }
         let task = Task.detached(priority: .userInitiated) { () -> Result<ShootIndex, any Error> in
             do {
                 return .success(try await Indexer.index(url, using: fs, inFlight: inFlight, dngIsRAW: dngIsRAW, clips: clips,
-                                                        progress: { reporter.report($0) }))
+                                                        willRead: willRead, progress: { reporter.report($0) }))
             } catch {
                 return .failure(error)
             }
@@ -456,7 +462,6 @@ final class WindowModel {
             // On screen first, so the queue's events for it land.
             let opened = Shoot(folder: url, folderName: name, location: location, index: index, volume: volume)
             let subfolders = opened.subfolders
-            app.access.opened(url, sidecarsIn: subfolders.map { ShootFolder.url($0, in: url) })
             screen = .shoot(opened)
             // Nothing is ever written to a read-only folder, a replay neither.
             guard let volume, !readOnlyFolders.contains(url.folderKey) else { return }
@@ -470,7 +475,8 @@ final class WindowModel {
             // Folder by folder: a name in one never matches another's photo.
             for subfolder in subfolders {
                 let left = await queue.replayJournal(in: ShootFolder.url(subfolder, in: url), on: volume,
-                                                     current: current[subfolder] ?? [:], mainFiles: mainFiles[subfolder] ?? [:])
+                                                     current: current[subfolder] ?? [:], mainFiles: mainFiles[subfolder] ?? [:],
+                                                     notShown: index.notShown)
                 guard mine == generation, case .shoot(var shoot) = screen else { return }
                 shoot.strayChanges += left.differentPhoto
                 shoot.waitingForUnreadable += left.unreadableSidecar
@@ -486,8 +492,47 @@ final class WindowModel {
             releaseAccess()
             app.release(.shoot, for: self)
             endDemo()
+            if let inside = error as? HeldInside {
+                refuseOpenElsewhere(inside.folder.lastPathComponent, inside.clash)
+                return
+            }
             let noClips = clips && error as? IndexError == .noPhotos
             screen = .start(message: noClips ? Self.noClipsMessage(name) : Self.message(for: error, folderName: name, location: location))
+        }
+    }
+
+    /// A folder inside the one being opened is another window's.
+    private struct HeldInside: Error {
+        let folder: URL
+        let clash: AppModel.Clash
+    }
+
+    /// The sidecars in `subfolders` of `url`, the folder being opened, are
+    /// about to be read. What `open` did for `url` itself, for the ones
+    /// inside it: this window's alone, under `url`'s access, and read afresh
+    /// (`SidecarWriteQueue.forgetSettled`).
+    private func willRead(_ subfolders: [String], of url: URL, on volume: VolumeIdentity?, generation mine: Int) async throws {
+        guard mine == generation else { throw CancellationError() }
+        let folders = subfolders.map { ShootFolder.url($0, in: url) }
+        let inside = folders.filter { $0 != url }
+        if !inside.isEmpty {
+            if let clash = app.claimInside(inside, for: self) { throw HeldInside(folder: inside[0], clash: clash) }
+            // By another path too, whoever claimed it first: a window that
+            // did after `url` couldn't know of these.
+            let others = app.foldersClaimed(besides: self), exportFS = self.exportFS
+            let same = await BlockingIO.run { inside.flatMap { folder in others.filter { exportFS.isSameFolder(folder, as: $0) } } }
+            guard mine == generation else { throw CancellationError() }
+            // Let go at once: the other window may be checking against this one.
+            if let clash = same.lazy.compactMap({ self.app.clash(at: $0, excluding: self) }).first {
+                app.release(.shoot, for: self)
+                throw HeldInside(folder: inside[0], clash: clash)
+            }
+        }
+        app.access.opened(url, sidecarsIn: folders)
+        guard let volume else { return }
+        for folder in inside {
+            await queue.forgetSettled(in: folder, on: volume)
+            guard mine == generation else { throw CancellationError() }
         }
     }
 
@@ -885,7 +930,6 @@ final class WindowModel {
         // The folder-wide checks, shared with the folder info's Ratings row.
         if let reason = savingBlocked(shoot) { return reason }
         guard let photo = shoot.photo(id) else { return "Unknown photo." }
-        if photo.photo.clip != nil { return "Videos can’t be rated yet." }
         if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
         // A change would have to drop the earlier one: only the user does that.
         if shoot.strayChanges.contains(where: { shoot.isSidecar($0.location, of: photo.photo) })
@@ -1105,7 +1149,8 @@ final class WindowModel {
     static func check(_ photo: IndexedPhoto) -> PhotoCheck {
         let main = photo.photo.mainFile
         return PhotoCheck(captureTime: photo.metadata?.captureTime,
-                          imageSize: photo.unidentified ? PhotoCheck.unknownSize : main?.fingerprint.size ?? PhotoCheck.unknownSize)
+                          imageSize: photo.unidentified ? PhotoCheck.unknownSize : main?.fingerprint.size ?? PhotoCheck.unknownSize,
+                          clipID: photo.clip?.clipID)
     }
 
     /// The photo's image file as indexed (RAW, else HIF/JPG), which every

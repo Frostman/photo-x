@@ -132,6 +132,39 @@ struct ClipIndexTests {
         #expect(names(["C0001T01.JPG", "DSC1.JPG"]) == ["C0001T01", "DSC1"], "its clip isn't there")
     }
 
+    /// The folders are known before any sidecar is read, and an error stops there.
+    @Test func saysWhereTheSidecarsAreBeforeReadingThem() async throws {
+        let fs = Self.camera()
+        fs.add("/card/CLIP/C0001.xmp", data: Data(SidecarTestXMP.rated3.utf8))
+        struct Stop: Error {}
+        await #expect(throws: Stop.self) {
+            _ = try await Indexer.index(Self.root, using: fs, clips: true, willRead: { folders in
+                #expect(folders == ["CLIP"] && fs.counts.reads["C0001.xmp"] == nil)
+                throw Stop()
+            })
+        }
+        #expect(fs.counts.reads.isEmpty)
+        #expect(try await Indexer.index(Self.root, using: fs, clips: true).sidecarFolders == ["CLIP"])
+    }
+
+    /// A sidecar saved between the listing and `willRead` is read.
+    @Test func aSidecarSavedMeanwhileIsSeen() async throws {
+        let fs = Self.camera()
+        let index = try await Indexer.index(Self.root, using: fs, clips: true, willRead: { _ in
+            fs.add("/card/CLIP/C0001.xmp", data: Data(SidecarTestXMP.rated3.utf8))
+        })
+        #expect(index.photos.first { $0.photo.stem == "C0001" }?.score.rating.stars == 3)
+    }
+
+    /// Opened for its photos, a folder says which sidecars its clips have.
+    @Test func photosSayWhichClipsArentShown() async throws {
+        let fs = MemoryFileSystem()
+        for name in ["DSC1.JPG", "C0001.MP4", "c0002.mp4", "C0002.XMP", "DSC1.MP4", "note.txt"] { fs.add("/mixed/\(name)", data: Data([1])) }
+        let folder = URL(filePath: "/mixed/", directoryHint: .isDirectory)
+        #expect(try await Indexer.index(folder, using: fs).notShown == ["c0001.xmp", "c0002.xmp"])
+        #expect(try await Indexer.index(Self.root, using: Self.camera(), clips: true).notShown.isEmpty)
+    }
+
     @Test func fileNames() {
         #expect(ClipFileName("C0026.MP4") == .video(stem: "C0026"))
         #expect(ClipFileName("Trip_0026T01.jpg") == .thumbnail(clip: "Trip_0026"))

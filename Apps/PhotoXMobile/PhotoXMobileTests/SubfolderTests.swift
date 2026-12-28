@@ -19,7 +19,8 @@ import Testing
 
     static func shoot(_ photos: [IndexedPhoto]) -> WindowModel.Shoot {
         WindowModel.Shoot(folder: root, folderName: "card", location: FolderLocation.of(root),
-                          index: ShootIndex(folder: root, photos: photos, otherFiles: 0), volume: volume)
+                          index: ShootIndex(folder: root, photos: photos, otherFiles: 0, sidecarFolders: Set(photos.map(\.photo.folder)).sorted()),
+                          volume: volume)
     }
 
     @Test func aPlainShootKeepsItsSidecarsInTheFolderItself() throws {

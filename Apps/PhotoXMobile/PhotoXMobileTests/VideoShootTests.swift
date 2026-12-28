@@ -67,13 +67,9 @@ import Testing
         #expect(viewer.photoWidth == 640, "the full video's width, not the thumbnail's or the proxy's")
     }
 
-    @Test func clipsArentRatedOrExportedYet() async throws {
-        let (window, shoot, url) = try await open(.m4root)
+    @Test func clipsArentExportedYet() async throws {
+        let (window, _, url) = try await open(.m4root)
         defer { window.close(); try? FileManager.default.removeItem(at: url) }
-        let id = shoot.index.photos[0].id
-        #expect(window.scoringBlocked(id) == "Videos can’t be rated yet.")
-        #expect(await window.score(.rejectTap, photo: id) == false)
-        #expect(!FileManager.default.fileExists(atPath: url.appending(path: "CLIP/C0001.xmp").path))
         window.openExport()
         #expect(window.export == nil)
     }

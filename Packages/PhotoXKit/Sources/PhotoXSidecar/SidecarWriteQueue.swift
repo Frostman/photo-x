@@ -255,7 +255,7 @@ public actor SidecarWriteQueue {
         var state = photos[location] ?? PhotoState(baseline: shownOnDisk, photo: photo)
         // Another photo under this name (e.g. reshot after a format) never
         // joins this one's unsaved change: the user settles that one first.
-        if state.photo != photo { throw PendingScoresJournal.Failure(code: EEXIST) }
+        if !state.photo.joins(photo) { throw PendingScoresJournal.Failure(code: EEXIST) }
         // Journaled before it's queued, or not at all.
         if photos[location] == nil, let earlier = journal.records[location] {
             // An earlier session's record the queue didn't take on: decided
@@ -383,11 +383,16 @@ public actor SidecarWriteQueue {
     /// Returns the records it couldn't queue (`ReplayLeftovers`).
     /// `mainFiles`: each photo's image file as just indexed, by sidecar
     /// name (missing: its size couldn't be read); nil when the caller
-    /// doesn't identify files (`MainFile.unchecked`).
+    /// doesn't identify files (`MainFile.unchecked`). `notShown`: sidecar
+    /// names, lowercased, of files that are there but not in `current` because this
+    /// opening doesn't show them (`ShootIndex.notShown`): their changes
+    /// aren't touched, nor returned.
     @discardableResult
     public func replayJournal(in folder: URL, on volume: VolumeIdentity,
                               current: [String: (photo: PhotoCheck, onDisk: SidecarFields?)],
-                              mainFiles: [String: FileFingerprint]? = nil) -> ReplayLeftovers {
+                              mainFiles: [String: FileFingerprint]? = nil,
+                              notShown: Set<String> = []) -> ReplayLeftovers {
+        func isNotShown(_ name: String) -> Bool { current[name] == nil && notShown.contains(name.lowercased()) }
         func mainFile(_ name: String) -> MainFile {
             guard let mainFiles else { return .unchecked }
             return mainFiles[name].map { .file($0) } ?? .unknown
@@ -398,7 +403,7 @@ public actor SidecarWriteQueue {
         try? payConfirmsOwed()
         // Photos the queue holds here from earlier in the session (their
         // writes failed or wait): is the same photo still under the name?
-        for (location, state) in photos where location.folderKey == key && !state.inFlight {
+        for (location, state) in photos where location.folderKey == key && !state.inFlight && !isNotShown(location.sidecarName) {
             let photo = state.photo
             let now = current[location.sidecarName]
             if let now, photo.sameAs(now.photo) == true {
@@ -433,7 +438,7 @@ public actor SidecarWriteQueue {
         for stored in journal.records(in: folder, on: volume) {
             // Less what a verified write settled, if the journal couldn't
             // take that yet: never written again.
-            guard let record = lessOwed(stored) else { continue }
+            guard let record = lessOwed(stored), !isNotShown(record.location.sidecarName) else { continue }
             // Keyed by the caller's folder URL, which carries its access.
             let location = SidecarLocation(folder: folder, volume: volume, sidecarName: record.location.sidecarName)
             guard photos[location] == nil else { continue }   // already known this session

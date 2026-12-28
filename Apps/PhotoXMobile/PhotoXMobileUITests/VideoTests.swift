@@ -9,6 +9,9 @@ final class VideoTests: XCTestCase {
         var screen: String
         var photoCount: Int?
         var clipCount: Int?
+        var rated: Int?
+        var rejected: Int?
+        var unsaved: Int?
         var viewerStem: String?
         var viewerIsClip: Bool?
         var detailsOpen: Bool?
@@ -66,8 +69,31 @@ final class VideoTests: XCTestCase {
         shot(app, "videos-labs")
         open.tap()
         // The system's folder picker, over Labs.
-        XCTAssertTrue(app.navigationBars["FullDocumentManagerViewControllerNavigationBar"].waitForExistence(timeout: 10)
-            || app.buttons["Cancel"].waitForExistence(timeout: 5), "no folder picker")
+        let picker = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10) || app.buttons["Cancel"].waitForExistence(timeout: 5), "no folder picker")
+        // Labs' own folder still has its picker too.
+        app.buttons["Cancel"].firstMatch.tap()
+        let choose = element(app, "labs.chooseFolder")
+        XCTAssertTrue(app.buttons["Cancel"].waitForNonExistence(timeout: 5))
+        choose.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 10) || app.buttons["Cancel"].waitForExistence(timeout: 5), "no picker for Labs' folder")
+    }
+
+    /// The rating buttons work as on photos: saved, then on to the next clip.
+    @MainActor
+    func testRatingAClipSavesAndMovesOn() throws {
+        let app = launch()
+        let tile = element(app, "grid.tile.C0002")
+        XCTAssertTrue(tile.waitForExistence(timeout: 30))
+        tile.tap()
+        _ = try snapshot(app) { $0.viewerStem == "C0002" && $0.clipPlaying == true }
+        element(app, "rating.star").tap()
+        _ = try snapshot(app) { $0.viewerStem == "C0003" && $0.rated == 1 && $0.unsaved == 0 }
+        element(app, "rating.reject").tap()
+        _ = try snapshot(app) { $0.rejected == 1 && $0.unsaved == 0 }
+        XCTAssertTrue(element(app, "score.pill").label.localizedCaseInsensitiveContains("reject"), element(app, "score.pill").label)
+        shot(app, "videos-rated")
+        XCTAssertFalse(element(app, "rating.blockedReason").exists)
     }
 
     @MainActor

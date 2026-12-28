@@ -496,4 +496,47 @@ struct ReconnectedShareTests {
         #expect(try Self.rating(fs) == "5")
         #expect(try PendingScoresJournal(url: url).records.isEmpty)
     }
+
+    /// A folder picked itself, and the same one built from its parent (which
+    /// ends in "/"), are one folder: its unsaved changes are found both ways.
+    @Test func aFolderReachedTwoWaysIsOneFolder() throws {
+        let volume = VolumeIdentity(kind: .volumeUUID, value: "CARD")
+        for (a, b) in [("file:///card/M4ROOT/CLIP", "file:///card/M4ROOT/CLIP/"), ("photox-smb://id/share/M4ROOT/CLIP", "photox-smb://id/share/M4ROOT/CLIP/")] {
+            let one = URL(string: a)!, two = URL(string: b)!
+            #expect(one != two && SidecarLocation.sameFolder(one, two))
+            let x = SidecarLocation(folder: one, volume: volume, stem: "C0001"), y = SidecarLocation(folder: two, volume: volume, stem: "C0001")
+            #expect(x == y && x.hashValue == y.hashValue)
+            let journal = PendingScoresJournal.inMemory()
+            try journal.record(SidecarIntent(rating: .some("3")), at: x, photo: PhotoCheck(captureTime: nil, imageSize: 5), baseline: .empty)
+            #expect(journal.records(in: two, on: volume).count == 1)
+        }
+        #expect(!SidecarLocation.sameFolder(URL(string: "file:///card/A")!, URL(string: "file:///card/A/B/")!))
+    }
+
+    /// Changes an earlier build kept under both spellings come together at
+    /// load: the newer of each field, and nothing is lost.
+    @Test func changesKeptUnderBothSpellingsAreMergedAtLoad() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "spellings-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let volume = VolumeIdentity(kind: .volumeUUID, value: "CARD"), check = PhotoCheck(captureTime: nil, imageSize: 5)
+        let folders = [URL(string: "file:///card/CLIP")!, URL(string: "file:///card/CLIP/")!]
+        // Written one at a time, each by a journal that hasn't seen the other.
+        var lines = Data()
+        for (folder, intent) in zip(folders, [SidecarIntent(rating: .some("2"), label: .some("Red")), SidecarIntent(rating: .some("5"))]) {
+            let part = url.appendingPathExtension("part")
+            try PendingScoresJournal(url: part).record(intent, at: SidecarLocation(folder: folder, volume: volume, stem: "C0001"), photo: check, baseline: .empty)
+            lines += try Data(contentsOf: part)
+            try FileManager.default.removeItem(at: part)
+        }
+        try lines.write(to: url)
+        let records = try PendingScoresJournal(url: url).records(in: folders[0], on: volume)
+        #expect(records.count == 1 && records.first?.intent.rating == .some("5") && records.first?.intent.label == .some("Red"))
+    }
+
+    @Test func aClipsOwnIDTellsTwoAlikeApart() {
+        let time = CaptureTime(year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5)
+        func check(_ id: String?) -> PhotoCheck { PhotoCheck(captureTime: time, imageSize: 9, clipID: id) }
+        #expect(check("a").sameAs(check("a")) == true && check("a").sameAs(check("b")) == false)
+        #expect(check("a").sameAs(check(nil)) == true, "without one: as photos")
+    }
 }
