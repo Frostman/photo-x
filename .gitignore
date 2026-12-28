@@ -27,6 +27,10 @@ Package.resolved
 # Claude Code local agent settings
 .claude/
 
+# Private notes and agent instructions (never committed)
+.frn/
+CLAUDE.local.md
+
 # Sample shoot data (kept locally, never committed)
 sample/
 sample*/

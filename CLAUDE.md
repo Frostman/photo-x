@@ -9,7 +9,8 @@ and layout. This file holds the rules that aren't obvious from reading the code.
 **This repository is public, and every commit is pushed.** Read the whole diff before each
 commit. Never commit secrets, account, team or key IDs, personal data, machine names, serial
 numbers, locations, bytes from real photos, or private notes (plans, research, licensing
-analysis). Test fixtures are synthetic. When in doubt, leave it out.
+analysis). Agent research output never goes in the repo, not even in `reports/` or
+`research_notes/` at its root. Test fixtures are synthetic. When in doubt, leave it out.
 
 ## Invariants: never break these silently
 
@@ -153,6 +154,10 @@ call sites stay clean. No `print(…)` in production code.
     booted or erased. These tests may create scratch folders in the system temp directory (or the
     simulator app's own), or on the throwaway local SMB server the recipes start
     (`scripts/smb-test-server.sh`, serving `build/smb/share-<pid>`), never anywhere else.
+  - **One test run at a time on the machine.** Several agent sessions may share this checkout
+    and the simulators: before a test run or a TestFlight build, check that no other is going
+    (`pgrep -fl "xcodebuild|/swift-test |smb-test-server"`). While a suite runs, don't edit the
+    source it builds from (each phase rebuilds from the working tree).
   - **E2E tests check both the model and the visible UI.** Read model state through a
     test-only snapshot hook (the Mac's Darwin hook; on mobile a Debug-only hook) *and* read
     the on-screen controls through stable, index-based accessibility ids. Change state
