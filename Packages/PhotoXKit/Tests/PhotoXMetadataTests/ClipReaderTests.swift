@@ -92,17 +92,67 @@ struct ClipReaderTests {
         }
     }
 
+    /// The same sequence on every run (SplitMix64).
+    struct Seeded: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    /// Sample places whose numbers overflow say so.
+    @Test func placesThatDontAddUp() {
+        let huge = Int(UInt32.max)
+        let runs = MovieFile.SamplePlaces(size: 512, chunks: [100], runs: [(0, huge), (huge - 1, 1)], count: huge)
+        #expect(runs.offset(of: 0) == 100 && runs.offset(of: huge - 1) == 100 + Int64(huge - 1) * 512)
+        let wide = MovieFile.SamplePlaces(size: huge, chunks: [100], runs: [(0, huge)], count: huge)
+        #expect(wide.offset(of: huge - 1) == nil)
+        let far = MovieFile.SamplePlaces(size: 512, chunks: [.max], runs: [(0, 2)], count: 2)
+        #expect(far.offset(of: 0) == .max && far.offset(of: 1) == nil)
+    }
+
+    /// Boxes in boxes without end, and lengths and rates no camera writes.
+    @Test func absurdNumbersArentAClip() throws {
+        func box(_ type: String, _ body: Data) -> Data {
+            Data(withUnsafeBytes(of: UInt32(body.count + 8).bigEndian, Array.init)) + Data(type.utf8) + body
+        }
+        // 100,000 boxes, each in the one before.
+        let levels = 100_000
+        var nested = Data(capacity: levels * 8)
+        for i in 0 ..< levels { nested += Data(withUnsafeBytes(of: UInt32((levels - i) * 8).bigEndian, Array.init)) + Data("mdia".utf8) }
+        #expect(try header(box("ftyp", Data("XAVC".utf8)) + box("moov", box("trak", nested))) == nil)
+
+        var long = SyntheticClip(material: 1, frames: 100)
+        long.timescale = 1
+        long.frameLength = 1_000_000
+        #expect(try header(long.mp4) == nil, "over three years")
+
+        var fast = SyntheticClip(material: 1, frames: 5000)
+        fast.frameLength = 1   // 60,000 a second
+        let found = try #require(try header(fast.mp4))
+        #expect(found.info.frameRate.map { $0 < 1000 } == true, "the camera's own word for it")
+        let fs = MemoryFileSystem()
+        #expect(try reader(fast, fs) == nil)
+    }
+
     /// Cut short or damaged anywhere: nil or partial, never a trap.
     @Test func damagedFilesNeverTrap() throws {
         let whole = SyntheticClip(material: 3, frames: 8).mp4
         for length in stride(from: 0, to: whole.count, by: 37) { _ = try header(whole.prefix(length)) }
-        var random = SystemRandomNumberGenerator()
+        var random = Seeded(state: 0x5EED_C11B)
         for _ in 0 ..< 3000 {
             var bytes = whole
             for _ in 0 ..< Int.random(in: 1 ... 12, using: &random) {
                 bytes[Int.random(in: 0 ..< bytes.count, using: &random)] = [0, 1, 0x7F, 0x80, 0xFF].randomElement(using: &random)!
             }
             _ = try header(bytes)
+            let fs = MemoryFileSystem()
+            fs.add(Self.url.path, data: bytes)
+            if let focus = try ClipFocusReader(Self.url, using: fs) { _ = try? focus.boxes(0 ..< .max, using: fs) }
         }
     }
 

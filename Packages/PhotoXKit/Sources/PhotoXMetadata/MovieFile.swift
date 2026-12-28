@@ -24,6 +24,12 @@ struct MovieFile: Sendable, Equatable {
         var places: SamplePlaces?
 
         var seconds: Double { timescale > 0 ? Double(duration) / Double(timescale) : 0 }
+        /// Its samples a second; nil when that can't be true.
+        var rate: Double? {
+            guard seconds > 0, seconds <= MovieFile.longest, samples > 0 else { return nil }
+            let rate = Double(samples) / seconds
+            return (0.5 ... 1000).contains(rate) ? rate : nil
+        }
     }
 
     /// Where a track's samples are in the file, all of one size.
@@ -39,17 +45,22 @@ struct MovieFile: Sendable, Equatable {
                 && a.runs.map(\.first) == b.runs.map(\.first) && a.runs.map(\.perChunk) == b.runs.map(\.perChunk)
         }
 
-        /// The file offset of sample `n`.
+        /// The file offset of sample `n`; nil when the file's numbers don't
+        /// add up (a damaged one can say anything).
         func offset(of n: Int) -> Int64? {
             guard n >= 0, n < count else { return nil }
             var left = n
             for (i, run) in runs.enumerated() {
                 let end = i + 1 < runs.count ? runs[i + 1].first : chunks.count
-                let holds = (end - run.first) * run.perChunk
+                // Overflowing: more than any sample number.
+                let (count, over) = (end - run.first).multipliedReportingOverflow(by: run.perChunk)
+                let holds = over ? Int.max : count
                 if left < holds {
                     let chunk = run.first + left / run.perChunk
                     guard chunks.indices.contains(chunk) else { return nil }
-                    return chunks[chunk] + Int64(left % run.perChunk) * Int64(size)
+                    let (inside, tooFar) = Int64(left % run.perChunk).multipliedReportingOverflow(by: Int64(size))
+                    let (offset, past) = chunks[chunk].addingReportingOverflow(inside)
+                    return tooFar || past || offset < 0 ? nil : offset
                 }
                 left -= holds
             }
@@ -65,6 +76,8 @@ struct MovieFile: Sendable, Equatable {
     var sound: Track? { tracks.first { $0.handler == "soun" } }
     var frameData: Track? { tracks.first { $0.format == "rtmd" } }
 
+    /// The longest clip taken for one, in seconds (two days).
+    static let longest = 172_800.0
     /// Bytes read to look at what's next in the file.
     static let headLength = 4096
     /// The most read at once: the index of hours of video.
@@ -158,10 +171,12 @@ struct MovieFile: Sendable, Equatable {
         var handler = "", format = "", timescale = 0, duration = 0, width = 0, height = 0
         var samples = 0, sampleSize = 0, chunks: [Int64] = [], runs: [(first: Int, perChunk: Int)] = []
         var bitDepth: Int?, chroma: Int?
-        func walk(_ from: Int, _ to: Int) {
+        // The boxes that matter are three levels down.
+        func walk(_ from: Int, _ to: Int, depth: Int = 0) {
+            guard depth < 8 else { return }
             each(in: b, from, to) { type, from, to in
                 switch type {
-                case "mdia", "minf", "stbl": walk(from, to)
+                case "mdia", "minf", "stbl": walk(from, to, depth: depth + 1)
                 case "hdlr":
                     if let name = b.slice(from + 8, length: 4), handler.isEmpty { handler = String(decoding: name, as: UTF8.self) }
                 case "mdhd":

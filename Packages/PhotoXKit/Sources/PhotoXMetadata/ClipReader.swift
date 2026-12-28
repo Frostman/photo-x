@@ -18,7 +18,7 @@ public enum ClipReader {
     /// The start time comes from the description alone: other places write
     /// the same moment in another form, and unsaved scores are matched by it.
     public static func header(_ file: URL, size: Int64, info: URL? = nil, using fs: some FileSystem) throws(FileSystemError) -> ClipHeader? {
-        guard let movie = try MovieFile.read(file, size: size, using: fs), let video = movie.video else { return nil }
+        guard let movie = try MovieFile.read(file, size: size, using: fs), let video = movie.video, video.seconds <= MovieFile.longest else { return nil }
         var described = movie.description.flatMap(ClipDescription.init)
         if described == nil, let info {
             described = (try? fs.read(info, offset: 0, length: maxDescription)).flatMap(ClipDescription.init)
@@ -30,8 +30,7 @@ public enum ClipReader {
         metadata.captureTime = described?.captureTime
         let pixels = video.width > 0 && video.height > 0 ? PixelSize(width: video.width, height: video.height) : nil
         metadata.pixelSize = pixels
-        let measured = video.seconds > 0 && video.samples > 0 ? Double(video.samples) / video.seconds : nil
-        var clip = ClipInfo(duration: video.seconds, frameRate: measured ?? described?.formatRate,
+        var clip = ClipInfo(duration: video.seconds, frameRate: video.rate ?? described?.formatRate,
                             captureFrameRate: described?.captureRate, pixelSize: pixels, codec: video.format,
                             bitDepth: video.bitDepth, chroma: video.chroma, sound: movie.sound?.format,
                             gamma: described?.gamma, primaries: described?.primaries,

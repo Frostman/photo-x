@@ -26,10 +26,10 @@ public struct ClipFocusReader: Sendable {
     public init?(_ file: URL, using fs: some FileSystem) throws(FileSystemError) {
         let size = try fs.fingerprint(of: file).size
         guard let track = try MovieFile.read(file, size: size, using: fs)?.frameData, let places = track.places,
-              track.seconds > 0, track.samples > 0, places.size <= ClipReader.maxRecord else { return nil }
+              let rate = track.rate, places.size <= ClipReader.maxRecord else { return nil }
         self.file = file
         self.places = places
-        frameRate = Double(track.samples) / track.seconds
+        frameRate = rate
         count = track.samples
     }
 
@@ -42,9 +42,10 @@ public struct ClipFocusReader: Sendable {
     func record(forPicture n: Int) -> Int { min(n + Int((Self.delay * frameRate).rounded()), count - 1) }
 
     /// Focus frames of the pictures in `range` (nil: none, or no data), one
-    /// read for each run of records that lie together.
+    /// read for each run of records that lie together. At most
+    /// `maxPictures` of them.
     public func boxes(_ range: Range<Int>, using fs: some FileSystem) throws(FileSystemError) -> [Box?] {
-        let range = range.clamped(to: 0 ..< count)
+        let range = range.clamped(to: 0 ..< count).prefix(Self.maxPictures)
         guard let first = range.first, let last = range.last else { return [] }
         let from = record(forPicture: first), to = record(forPicture: last)
         var records: [Box?] = []
@@ -52,7 +53,7 @@ public struct ClipFocusReader: Sendable {
         while at <= to {
             guard let start = places.offset(of: at) else { break }
             var end = at + 1
-            while end <= to, end - at < Self.maxRecords, places.offset(of: end) == start + Int64((end - at) * places.size) { end += 1 }
+            while end <= to, end - at < Self.maxRecords, places.offset(of: end) == start.addingReportingOverflow(Int64((end - at) * places.size)).partialValue { end += 1 }
             let bytes = [UInt8](try fs.read(file, offset: start, length: (end - at) * places.size))
             for i in 0 ..< end - at {
                 let slice = bytes.dropFirst(i * places.size).prefix(places.size)
@@ -68,4 +69,5 @@ public struct ClipFocusReader: Sendable {
 
     /// The most records read at once (about 2 MB of the full video's).
     static let maxRecords = 64
+    static let maxPictures = 1000
 }
