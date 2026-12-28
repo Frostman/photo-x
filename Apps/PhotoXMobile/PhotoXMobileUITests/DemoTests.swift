@@ -77,7 +77,9 @@ final class DemoTests: XCTestCase {
         XCTAssertTrue(chip.label.contains("Demo shoot") && chip.label.contains("not saved"), chip.label)
 
         // Rating works (written to the run's own copy) on a photo that starts unrated.
-        element(app, "grid.tile.DSC00118").tap()
+        let tile = element(app, "grid.tile.DSC00118")
+        XCTAssertTrue(tile.waitForExistence(timeout: 10))
+        tile.tap()
         let star = element(app, "rating.star")
         XCTAssertTrue(star.waitForExistence(timeout: 10))
         star.tap()
