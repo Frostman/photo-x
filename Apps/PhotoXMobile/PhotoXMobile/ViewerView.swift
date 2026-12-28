@@ -439,7 +439,7 @@ final class ViewerModel {
             try? await Task.sleep(for: Self.clipDelay)
             guard !Task.isCancelled, let self, !self.closed else { return }
             let start = self.clipStart()
-            let player = ClipPlayer(clip, info: info, in: self.folder, muted: !start.sound)
+            let player = ClipPlayer(clip, info: info, in: self.folder, muted: !start.sound, fs: self.fs)
             self.clipPlayer = player
             if start.plays { player.play() }
         }
@@ -1034,6 +1034,8 @@ struct ViewerView: View {
                               zoomToggles: model.zoomToggles,
                               perPoint: app.settings.hundredPercentPerPoint,
                               video: model.clipPlayer?.layers ?? [],
+                              clip: model.clipPlayer,
+                              showsFocus: app.showAFOverlay,
                               onTap: { if model.current.photo.clip != nil { withAnimation(.easeInOut(duration: 0.2)) { clipBarHidden.toggle() } } },
                               onNeedFullSize: { model.needFullSize() },
                               onSwipe: { model.go(by: $0) },
@@ -1370,6 +1372,9 @@ struct ZoomableImage: UIViewRepresentable {
     var perPoint = false
     /// A video clip's layers over its picture, back to front.
     var video: [AVPlayerLayer] = []
+    /// The clip playing in them: its focus frame is drawn as it plays.
+    var clip: ClipPlayer?
+    var showsFocus = false
     /// A tap that isn't the first of two.
     var onTap: () -> Void = {}
     var onNeedFullSize: () -> Void
@@ -1448,6 +1453,7 @@ struct ZoomableImage: UIViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.set(image, in: scroll)
         context.coordinator.setVideo(video)
+        context.coordinator.follow(clip, focus: showsFocus)
         context.coordinator.drawOverlay(scale: scroll.zoomScale)
         if context.coordinator.perPoint != perPoint || context.coordinator.photoWidth != photoWidth {
             // 100% moved (its mode, or the RAW came in): new limits, the zoom reported again.
@@ -1504,11 +1510,12 @@ struct ZoomableImage: UIViewRepresentable {
                 imageView.isAccessibilityElement = false
             }
             let size = imageView.bounds.size
-            guard drawn.map({ $0.0 != parent.overlay || $0.1 != size || $0.2 != scale }) ?? true else { return }
-            drawn = (parent.overlay, size, scale)
+            let overlay = clip == nil ? parent.overlay : clipFocus
+            guard drawn.map({ $0.0 != overlay || $0.1 != size || $0.2 != scale }) ?? true else { return }
+            drawn = (overlay, size, scale)
             let s = max(scale, 0.0001)
             let frame = CGMutablePath(), points = CGMutablePath()
-            if let overlay = parent.overlay {
+            if let overlay {
                 if let f = overlay.focusFrame {
                     let r = CGRect(x: f.x * size.width, y: f.y * size.height, width: f.width * size.width, height: f.height * size.height)
                     frame.addRect(r)
@@ -1533,7 +1540,7 @@ struct ZoomableImage: UIViewRepresentable {
             overlayLayer.lineWidth = 2 / s
             pointsLayer.lineWidth = 1.5 / s
             imageView.accessibilityIdentifier = "viewer.afOverlay"
-            imageView.accessibilityValue = "\(parent.overlay?.points.count ?? 0) points, frame \(parent.overlay?.focusFrame == nil ? "no" : "yes")"
+            imageView.accessibilityValue = "\(overlay?.points.count ?? 0) points, frame \(overlay?.focusFrame == nil ? "no" : "yes")"
         }
 
         /// The parent's `zoomToggles` already acted on.
@@ -1573,6 +1580,24 @@ struct ZoomableImage: UIViewRepresentable {
                 scroll.contentSize = size
                 layout(scroll, resetZoom: true)
             }
+        }
+
+        private weak var clip: ClipPlayer?
+        private var clipFocus: AFOverlay?
+
+        /// Draws `player`'s focus frame as it plays.
+        func follow(_ player: ClipPlayer?, focus: Bool) {
+            if player !== clip {
+                clip?.onFocus = nil
+                clip = player
+                clipFocus = nil
+                player?.onFocus = { [weak self] overlay in
+                    guard let self, let scroll = self.imageView.superview as? UIScrollView else { return }
+                    self.clipFocus = overlay
+                    self.drawOverlay(scale: scroll.zoomScale)
+                }
+            }
+            player?.wantsFocus = focus
         }
 
         private var video: [AVPlayerLayer] = []

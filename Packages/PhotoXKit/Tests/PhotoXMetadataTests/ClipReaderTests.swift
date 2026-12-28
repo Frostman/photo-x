@@ -135,4 +135,57 @@ struct ClipReaderTests {
         #expect((0 ..< 7).map { places.offset(of: $0) } == [100, 110, 120, 200, 210, 220, 300])
         #expect(places.offset(of: 7) == nil && places.offset(of: -1) == nil)
     }
+
+    // MARK: Focus frame
+
+    /// Items for a focus frame at `x`, 48 down, 64 by 96 in 640 by 480.
+    static func focus(_ x: Int, size: (Int, Int) = (64, 96), space: (Int, Int) = (640, 480)) -> [(UInt16, [UInt8])] {
+        func pair(_ a: Int, _ b: Int) -> [UInt8] { SyntheticClip.u16(a) + SyntheticClip.u16(b) }
+        return [(0xE54B, pair(x, 48)), (0xE54C, pair(size.0, size.1)), (0xE572, pair(space.0, space.1))]
+    }
+
+    func reader(_ clip: SyntheticClip, _ fs: MemoryFileSystem) throws -> ClipFocusReader? {
+        fs.add(Self.url.path, data: clip.mp4)
+        return try ClipFocusReader(Self.url, using: fs)
+    }
+
+    /// Each picture gets the frame written 8 records later (at 59.94p), the
+    /// last ones the last there is.
+    @Test func theFocusFrameOfEachPicture() throws {
+        var clip = SyntheticClip(material: 7, frames: 200)
+        clip.extra = { $0 == 20 ? [] : Self.focus($0) }
+        let fs = MemoryFileSystem()
+        let focus = try #require(try reader(clip, fs))
+        #expect(focus.count == 200 && abs(focus.frameRate - 59.94) < 0.01)
+        let boxes = try focus.boxes(0 ..< 60, using: fs)
+        #expect(boxes.count == 60)
+        #expect(boxes[0] == .init(x: 8.0 / 640, y: 0.1, width: 0.1, height: 0.2))
+        #expect(boxes[59]?.x == 67.0 / 640)
+        #expect(boxes[12] == nil && boxes[11] != nil && boxes[13] != nil, "a picture without one")
+        #expect(try focus.boxes(190 ..< 260, using: fs).map { $0?.x } == (190 ..< 200).map { Double(min($0 + 8, 199)) / 640 })
+        #expect(try focus.boxes(300 ..< 310, using: fs).isEmpty)
+    }
+
+    /// The delay is a time, so fewer pictures at a lower rate.
+    @Test func theDelayAtOtherRates() throws {
+        var clip = SyntheticClip(material: 7, frames: 60)
+        clip.timescale = 24_000
+        clip.extra = { Self.focus($0) }
+        let fs = MemoryFileSystem()
+        #expect(try reader(clip, fs)?.boxes(0 ..< 1, using: fs) == [.init(x: 3.0 / 640, y: 0.1, width: 0.1, height: 0.2)])
+    }
+
+    /// No value, the whole picture, or a frame outside it: none.
+    @Test func whatIsntAFocusFrame() throws {
+        #expect(FrameData.box((0, 0), (640, 480), in: (640, 480)) == nil, "the whole picture")
+        #expect(FrameData.box((0xFFFF, 0xFFFF), (0xFFFF, 0xFFFF), in: (640, 480)) == nil)
+        #expect(FrameData.box((0, 0), (10, 10), in: (0xFFFF, 0xFFFF)) == nil)
+        #expect(FrameData.box((600, 0), (64, 10), in: (640, 480)) == nil, "past the edge")
+        #expect(FrameData.box((0, 0), (0, 10), in: (640, 480)) == nil && FrameData.box(nil, (1, 1), in: (640, 480)) == nil)
+        #expect(FrameData.box((576, 0), (64, 480), in: (640, 480)) != nil, "up to the edge, full height")
+        let fs = MemoryFileSystem()
+        #expect(try reader(SyntheticClip(material: 1), fs)?.boxes(0 ..< 3, using: fs) == [nil, nil, nil], "no such data")
+        fs.add(Self.url.path, data: Data(count: 4096))
+        #expect(try ClipFocusReader(Self.url, using: fs) == nil, "not a clip")
+    }
 }

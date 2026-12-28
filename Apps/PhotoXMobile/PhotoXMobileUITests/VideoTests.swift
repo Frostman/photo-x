@@ -19,6 +19,7 @@ final class VideoTests: XCTestCase {
         var clipPosition: Double?
         var clipShowsFull: Bool?
         var clipSound: Bool?
+        var clipFocus: Bool?
     }
 
     @MainActor
@@ -159,5 +160,38 @@ final class VideoTests: XCTestCase {
         // Swipes still go to the next clip and it starts.
         element(app, "viewer.image").swipeRight()
         _ = try snapshot(app) { $0.viewerStem == "C0005" && $0.clipPlaying == true }
+    }
+
+    /// The camera's focus frame over a real clip (read-only), at three
+    /// places, and off with the AF overlay.
+    @MainActor
+    func testTheFocusFrameShowsOnARealClip() throws {
+        let clips = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "sample/M4ROOT")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: clips.appending(path: "CLIP/C0026.MP4").path), "needs the local sample/ clips")
+        let app = launch(clips.path)
+        let tile = element(app, "grid.tile.C0026")
+        XCTAssertTrue(tile.waitForExistence(timeout: 30))
+        tile.tap()
+        _ = try snapshot(app) { $0.viewerStem == "C0026" && $0.clipPlaying == true && $0.clipFocus == true }
+        element(app, "viewer.play").tap()
+        let bar = element(app, "viewer.scrubber")
+        var at = 0.1
+        for (n, place) in [0.3, 0.6, 0.9].enumerated() {
+            bar.coordinate(withNormalizedOffset: CGVector(dx: at, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: place, dy: 0.5)))
+            at = place
+            _ = try snapshot(app) { $0.clipPlaying == false && $0.clipFocus == true }
+            Thread.sleep(forTimeInterval: 0.5)   // the picture there, for the screenshot
+            shot(app, "videos-focus-\(n)")
+        }
+        element(app, "viewer.details").tap()
+        XCTAssertTrue(element(app, "details.afToggle").waitForExistence(timeout: 5))
+        element(app, "details.afToggle").tap()
+        _ = try snapshot(app) { $0.clipFocus == false }
+        element(app, "details.afToggle").tap()
+        _ = try snapshot(app) { $0.clipFocus == true }
     }
 }

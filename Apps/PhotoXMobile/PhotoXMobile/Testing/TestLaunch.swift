@@ -19,7 +19,8 @@ import UniformTypeIdentifiers
 ///   `-PhotoXDemoTour YES` with it starts the guided tour.
 /// - `-PhotoXStillHints YES`: the tour's hints hold still.
 /// - `-PhotoXFixture <absolute path>`: open that folder without the picker,
-///   read-only: scoring is off there (e.g. `sample/` from the host).
+///   read-only: scoring is off there (e.g. `sample/` from the host). One
+///   named `M4ROOT` opens as Labs → Open Videos does.
 /// - `-PhotoXFixture videos:<m4root|merged|bare>:<count>`: small playable
 ///   clips, as the camera's folders or side by side.
 /// - `-PhotoXLabsFolder synthetic:<count>` or `<absolute path>`: Labs on
@@ -474,7 +475,7 @@ enum TestLaunch {
             // A host folder (the local sample shoot): never written to.
             let url = URL(filePath: path, directoryHint: .isDirectory)
             model.readOnlyFolders.insert(url.folderKey)
-            await model.open(url)
+            await model.open(url, clips: url.lastPathComponent == "M4ROOT")
         }
         guard case .shoot(let shoot) = model.screen else { return true }
         var filter = current.filter

@@ -37,6 +37,8 @@ struct TestSnapshot: Codable, Equatable {
     var clipPosition: Double?
     var clipShowsFull: Bool?
     var clipSound: Bool?
+    /// Whether its focus frame is drawn now.
+    var clipFocus: Bool?
     var viewerZoomPercent: Int?
     /// RAW on screen, and RAW asked for.
     var viewerShowsRAW: Bool?
@@ -278,6 +280,7 @@ struct TestSnapshot: Codable, Equatable {
                     clipPosition = (player.position * 100).rounded() / 100
                     clipShowsFull = player.showsFull
                     clipSound = !player.isMuted
+                    clipFocus = player.focus?.focusFrame != nil
                 }
                 let place = viewer.shownPlace
                 viewerShownPosition = place.position + (place.isShown ? 1 : 0)

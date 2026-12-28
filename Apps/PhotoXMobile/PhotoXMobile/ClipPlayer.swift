@@ -1,6 +1,8 @@
 import AVFoundation
 import Observation
+import PhotoXFiles
 import PhotoXModel
+import PhotoXOverlay
 import UIKit
 
 /// Plays one video clip in the viewer: its proxy when it has one, the full
@@ -16,7 +18,7 @@ final class ClipPlayer {
     /// Playing, or about to (waiting for data).
     private(set) var isPlaying = false
     /// Seconds from the start.
-    private(set) var position = 0.0
+    private(set) var position = 0.0 { didSet { showFocus() } }
     let duration: Double
     /// The full video is asked for (on screen, or getting ready).
     private(set) var wantsFull: Bool
@@ -27,6 +29,16 @@ final class ClipPlayer {
     private(set) var problem: String?
     /// The full video couldn't be played, and the proxy plays on: why.
     private(set) var fullProblem: String?
+
+    /// Draws the camera's focus frame of the picture on screen (nil: none).
+    /// Called as it plays, straight to the view: SwiftUI needn't redraw the
+    /// viewer thirty times a second.
+    @ObservationIgnored var onFocus: ((AFOverlay?) -> Void)? { didSet { showFocus() } }
+    /// Off: nothing is read for it.
+    @ObservationIgnored var wantsFocus = false { didSet { if wantsFocus != oldValue { showFocus() } } }
+    /// What `onFocus` drew last (tests).
+    @ObservationIgnored private(set) var focus: AFOverlay?
+    @ObservationIgnored private let focusFrames: ClipFocus
 
     let hasProxy: Bool
     private let mainURL: URL
@@ -83,7 +95,7 @@ final class ClipPlayer {
 
     /// `folder`: a folder on this device, a card, a drive or a Files share
     /// (AVFoundation reads the file itself, not through `FileSystem`).
-    init(_ clip: Clip, info: ClipInfo?, in folder: URL, muted: Bool) {
+    init(_ clip: Clip, info: ClipInfo?, in folder: URL, muted: Bool, fs: any FileSystem = LocalFileSystem()) {
         mainURL = clip.main.url(in: folder)
         proxyURL = clip.proxy?.url(in: folder)
         hasProxy = clip.proxy != nil
@@ -92,11 +104,19 @@ final class ClipPlayer {
         isMuted = muted
         wantsFull = clip.proxy == nil
         showsFull = clip.proxy == nil
+        focusFrames = ClipFocus(clip.proxy?.url(in: folder) ?? clip.main.url(in: folder), using: fs)
         let track = Track(proxyURL ?? mainURL, isFull: clip.proxy == nil)
         front = track
         layers = [track.layer]
         watch(track)
         applySound()
+        focusFrames.onLoad = { [weak self] in self?.showFocus() }
+    }
+
+    private func showFocus() {
+        guard let onFocus, front != nil else { return }
+        focus = wantsFocus ? focusFrames.overlay(at: position) : nil
+        onFocus(focus)
     }
 
     /// Ends it for good: the file is let go.

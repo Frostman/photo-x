@@ -5,12 +5,18 @@ import PhotoXModel
 /// structure and the standard tags are SMPTE RDD 18:2012 (a public
 /// document); which tags the A1 II writes was measured in our own clips.
 /// Every record also holds the camera's serial number: only the fields
-/// below are taken, and the bytes are never logged or stored.
+/// below are taken, and the bytes are never logged or stored. The focus
+/// frame's tags are in no document: found in our clips' bytes and checked
+/// against where the subject is in the picture.
 struct FrameData: Sendable, Equatable {
     var exposure = Exposure()
     /// Focus position in metres from the image plane, from the lens's
     /// position; infinity when focused there.
     var focusDistance: Double?
+    /// The focus frame, in unit coordinates; nil when the camera wrote none.
+    var focusFrame: ClipFocusReader.Box?
+    /// As written: the corner, the size, and the space both are in.
+    private var corner: (x: Int, y: Int)?, size: (x: Int, y: Int)?, space: (x: Int, y: Int)?
 
     /// nil when `bytes` isn't a frame record.
     init?(_ bytes: [UInt8]) {
@@ -25,6 +31,21 @@ struct FrameData: Sendable, Equatable {
             sets += 1
         }
         guard sets > 0 else { return nil }
+        focusFrame = Self.box(corner, size, in: space)
+    }
+
+    static func == (a: FrameData, b: FrameData) -> Bool {
+        a.exposure == b.exposure && a.focusDistance == b.focusDistance && a.focusFrame == b.focusFrame
+    }
+
+    /// nil when anything doesn't add up: no value (all ones), outside its
+    /// space, or the whole of it (the camera's way to say "no frame").
+    static func box(_ corner: (x: Int, y: Int)?, _ size: (x: Int, y: Int)?, in space: (x: Int, y: Int)?) -> ClipFocusReader.Box? {
+        guard let corner, let size, let space, space.x > 0, space.y > 0, space.x < 0xFFFF, space.y < 0xFFFF,
+              size.x > 0, size.y > 0, corner.x + size.x <= space.x, corner.y + size.y <= space.y,
+              size.x < space.x || size.y < space.y else { return nil }
+        let (w, h) = (Double(space.x), Double(space.y))
+        return ClipFocusReader.Box(x: Double(corner.x) / w, y: Double(corner.y) / h, width: Double(size.x) / w, height: Double(size.y) / h)
     }
 
     /// The first bytes of every set's key.
@@ -48,7 +69,14 @@ struct FrameData: Sendable, Equatable {
     }
 
     private mutating func take(_ tag: UInt16, _ b: Bytes, _ at: Int, _ count: Int) {
+        func pair() -> (x: Int, y: Int)? {
+            guard let x = b.u16(at), let y = b.u16(at + 2) else { return nil }
+            return (Int(x), Int(y))
+        }
         switch (tag, count) {
+        case (0xE54B, 4): corner = pair()
+        case (0xE54C, 4): size = pair()
+        case (0xE572, 4): space = pair()
         case (0x8000, 2):   // Iris: 2^(8·(1 − v/65536))
             if let v = b.u16(at) { exposure.fNumber = (pow(2, 8 * (1 - Double(v) / 65536)) * 10).rounded() / 10 }
         case (0x8001, 2):

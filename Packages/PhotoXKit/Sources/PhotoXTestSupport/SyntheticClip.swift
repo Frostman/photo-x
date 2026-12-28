@@ -13,6 +13,8 @@ public struct SyntheticClip: Sendable {
     public var gamma = "rec709"
     /// Tag and value of each frame's record.
     public var record: [(UInt16, [UInt8])]
+    /// More of them, for the record of one frame.
+    public var extra: @Sendable (Int) -> [(UInt16, [UInt8])] = { _ in [] }
     /// The index before the picture data, as other apps write it.
     public var indexFirst = false
     /// No XML in the MP4 (another app rewrote it).
@@ -53,9 +55,9 @@ public struct SyntheticClip: Sendable {
 
     /// One frame's record, padded to `recordLength`.
     static let recordLength = 512
-    public var recordBytes: [UInt8] {
+    func recordBytes(_ frame: Int) -> [UInt8] {
         var items: [UInt8] = []
-        for (tag, value) in record { items += Self.u16(Int(tag)) + Self.u16(value.count) + value }
+        for (tag, value) in record + extra(frame) { items += Self.u16(Int(tag)) + Self.u16(value.count) + value }
         var out: [UInt8] = [0, 28] + [UInt8](repeating: 0, count: 26)
         out += [0x06, 0x0E, 0x2B, 0x34, 0x02, 0x53, 0x01, 0x01, 0x0C, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x00]
         out += [0x83, 0, UInt8(items.count >> 8), UInt8(items.count & 0xFF)] + items
@@ -69,7 +71,7 @@ public struct SyntheticClip: Sendable {
         var pictures: [UInt8] = [], offsets: [Int] = []
         for chunk in 0 ..< chunkCount {
             offsets.append(pictures.count)
-            for _ in 0 ..< min(perChunk, frames - chunk * perChunk) { pictures += recordBytes }
+            for i in 0 ..< min(perChunk, frames - chunk * perChunk) { pictures += recordBytes(chunk * perChunk + i) }
             pictures += [UInt8](repeating: 0xAA, count: filler)
         }
         let mdat = longPictureSize
@@ -110,7 +112,7 @@ public struct SyntheticClip: Sendable {
     }
 
     static func box(_ type: String, _ body: [UInt8]) -> [UInt8] { u32(body.count + 8) + Array(type.utf8) + body }
-    static func u16(_ v: Int) -> [UInt8] { [UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
+    public static func u16(_ v: Int) -> [UInt8] { [UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
     static func u32(_ v: Int) -> [UInt8] { [UInt8(v >> 24 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
 
     /// A camera thumbnail (`T01.JPG`): EXIF with its time and a small
