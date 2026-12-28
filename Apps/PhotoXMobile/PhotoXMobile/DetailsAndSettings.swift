@@ -26,6 +26,8 @@ final class AppSettings {
     /// G rejects every other frame of the burst, not just the unrated ones
     /// (stars protect a frame by default; a colour label alone doesn't).
     var gRejectsAll: Bool { didSet { defaults?.set(gRejectsAll, forKey: "gRejectsAll") } }
+    /// A video clip starts by itself, muted, when the viewer comes to it.
+    var autoplayClips: Bool { didSet { defaults?.set(autoplayClips, forKey: "autoplayClips") } }
     /// The viewer's filmstrip (on by default, as in Photos and on the Mac).
     var showFilmstrip: Bool { didSet { defaults?.set(showFilmstrip, forKey: "showFilmstrip") } }
     /// The filmstrip in its own full-width row above the bottom buttons
@@ -55,7 +57,7 @@ final class AppSettings {
     /// Every key the settings are saved under.
     static let keys = ["leftHanded", "showExposurePill", "showAFOverlay", "nextPhotoAfterRating", "defaultRating",
                        "defaultLabel", "switchToRAWAbove100", "hundredPercentPerPoint", "ratingButtons", "textSize", "gRejectsAll",
-                       "showFilmstrip", "filmstripAbove", "filmstripBursts", "filmstripMarks", "ratingButtonsInColumn"]
+                       "autoplayClips", "showFilmstrip", "filmstripAbove", "filmstripBursts", "filmstripMarks", "ratingButtonsInColumn"]
 
     /// A saved switch, or `fallback` when there's none. Read with `bool`,
     /// which also takes a launch argument's "NO" (a test's), unlike `as? Bool`.
@@ -75,6 +77,7 @@ final class AppSettings {
         switchToRAWAbove100 = Self.bool(defaults, "switchToRAWAbove100", else: false)
         hundredPercentPerPoint = Self.bool(defaults, "hundredPercentPerPoint", else: false)
         gRejectsAll = Self.bool(defaults, "gRejectsAll", else: false)
+        autoplayClips = Self.bool(defaults, "autoplayClips", else: true)
         showFilmstrip = Self.bool(defaults, "showFilmstrip", else: true)
         filmstripAbove = Self.bool(defaults, "filmstripAbove", else: false)
         filmstripBursts = Self.bool(defaults, "filmstripBursts", else: true)
@@ -221,6 +224,13 @@ struct SettingsView: View {
                         Text("1 photo pixel per point").tag(true)
                     }
                     .accessibilityIdentifier("settings.hundredPercent")
+                }
+                Section {
+                    Toggle("Play automatically", isOn: $settings.autoplayClips).accessibilityIdentifier("settings.autoplayClips")
+                } header: {
+                    Text("Video")
+                } footer: {
+                    Text("A clip starts without sound when you come to it, and loops. iOS’s own Auto-Play setting (Accessibility → Motion) can turn this off too.")
                 }
                 if app.app.holiday.inSeason {
                     HolidaySettings(holiday: app.app.holiday)
@@ -461,8 +471,10 @@ struct RawToggle {
     /// RAW asked for (shown, or decoding).
     var showsRAW: Bool
     var problem: String?
-    /// "HIF", "JPG" or "embedded JPG".
+    /// "HIF", "JPG" or "embedded JPG"; a video clip's "proxy".
     var standardName: String
+    /// What it switches to: a clip's is its full video.
+    var fullName = "RAW"
     var toggle: () -> Void
 }
 
@@ -616,7 +628,7 @@ struct DetailsPanel: View {
     /// An R in a square, lit like the other toggles while the RAW shows;
     /// its label says what a tap switches to.
     private func rawButton(_ raw: RawToggle) -> some View {
-        Button(raw.showsRAW ? "Show \(raw.standardName)" : "Show RAW",
+        Button(raw.showsRAW ? "Show \(raw.standardName)" : "Show \(raw.fullName)",
                systemImage: raw.showsRAW ? "r.square.fill" : "r.square") { raw.toggle() }
             .labelStyle(.iconButton)
             .foregroundStyle(raw.showsRAW ? Color.yellow : Color.secondary)

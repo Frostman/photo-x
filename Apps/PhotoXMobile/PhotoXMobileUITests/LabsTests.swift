@@ -110,14 +110,14 @@ final class LabsTests: XCTestCase {
         XCTAssertTrue(element(app, "labs.chooseFolder").exists, "the start screen's Labs can pick a folder")
         let before = try snapshot(app)
 
-        element(app, "labs.run").tap()
+        reveal(app, "labs.run").tap()
         let after = try waitForRun(app, after: before.labsRuns, timeout: 60)
         XCTAssertEqual(after.labsRuns, before.labsRuns + 1)
         XCTAssertEqual(after.labsLastIndexed, 30)
         XCTAssertNil(after.labsLastError)
         XCTAssertEqual(after.screen, "start", "Labs never opens the folder as a shoot")
         XCTAssertEqual(after.labsOpens, before.labsOpens, "a benchmark isn't a folder open")
-        XCTAssertTrue(element(app, "labs.run").waitForExistence(timeout: 5))
+        XCTAssertTrue(reveal(app, "labs.run").waitForExistence(timeout: 5))
 
         let newest = reveal(app, "labs.result.0")
         XCTAssertTrue(newest.label.contains("Benchmark"), newest.label)
@@ -222,9 +222,9 @@ final class LabsTests: XCTestCase {
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXLabsFolder", sample.path]
         app.launch()
         openLabs(app)
-        XCTAssertTrue(element(app, "labs.run").waitForExistence(timeout: 5))
+        XCTAssertTrue(reveal(app, "labs.run").waitForExistence(timeout: 5))
         let before = try snapshot(app)
-        element(app, "labs.run").tap()
+        reveal(app, "labs.run").tap()
         let after = try waitForRun(app, after: before.labsRuns, timeout: 240)
         XCTAssertNil(after.labsLastError)
         XCTAssertGreaterThan(after.labsLastIndexed ?? 0, 10)

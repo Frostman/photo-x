@@ -12,6 +12,10 @@ final class VideoTests: XCTestCase {
         var viewerStem: String?
         var viewerIsClip: Bool?
         var detailsOpen: Bool?
+        var clipPlaying: Bool?
+        var clipPosition: Double?
+        var clipShowsFull: Bool?
+        var clipSound: Bool?
     }
 
     @MainActor
@@ -86,5 +90,48 @@ final class VideoTests: XCTestCase {
         _ = try snapshot(app) { $0.detailsOpen == true }
         XCTAssertTrue(element(app, "details.videoFormat").waitForExistence(timeout: 5))
         shot(app, "videos-viewer")
+    }
+
+    /// The bar: pause, a frame on, scrub, sound, the RAW switch, and a tap on
+    /// the picture hides it.
+    @MainActor
+    func testPlaysAndTheBarControlsIt() throws {
+        let app = launch("videos:m4root:6")
+        let tile = element(app, "grid.tile.C0006")
+        XCTAssertTrue(tile.waitForExistence(timeout: 30))
+        tile.tap()
+        _ = try snapshot(app) { $0.clipPlaying == true && ($0.clipPosition ?? 0) > 0.3 }
+        XCTAssertTrue(element(app, "viewer.info").label.hasPrefix("C0006 · Proxy"))
+        let play = element(app, "viewer.play")
+        shot(app, "videos-playing")
+        play.tap()
+        let paused = try snapshot(app) { $0.clipPlaying == false }
+        XCTAssertTrue(element(app, "viewer.time").waitForExistence(timeout: 5))
+        shot(app, "videos-paused")
+        element(app, "viewer.frameForward").tap()
+        _ = try snapshot(app) { ($0.clipPosition ?? 0) > (paused.clipPosition ?? 0) + 0.01 }
+        let bar = element(app, "viewer.scrubber")
+        bar.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
+        let scrubbed = try snapshot(app) { abs(($0.clipPosition ?? 0) - (paused.clipPosition ?? 0)) > 1 }
+        XCTAssertEqual(scrubbed.viewerStem, "C0006", "a drag on the bar never changes the clip")
+        XCTAssertEqual(scrubbed.clipPlaying, false)
+        element(app, "viewer.sound").tap()
+        _ = try snapshot(app) { $0.clipSound == true }
+        element(app, "viewer.sound").tap()
+        element(app, "viewer.details").tap()
+        XCTAssertTrue(element(app, "details.rawToggle").waitForExistence(timeout: 5))
+        element(app, "details.rawToggle").tap()
+        _ = try snapshot(app) { $0.clipShowsFull == true }
+        XCTAssertTrue(element(app, "viewer.info").label.hasPrefix("C0006 · MP4"))
+        element(app, "viewer.details").tap()
+        _ = try snapshot(app) { $0.detailsOpen == false }
+        element(app, "viewer.image").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(play.waitForNonExistence(timeout: 5), "a tap hides the bar")
+        element(app, "viewer.image").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "and shows it again")
+        // Swipes still go to the next clip and it starts.
+        element(app, "viewer.image").swipeRight()
+        _ = try snapshot(app) { $0.viewerStem == "C0005" && $0.clipPlaying == true }
     }
 }

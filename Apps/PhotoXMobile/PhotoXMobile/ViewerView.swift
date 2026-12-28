@@ -1,3 +1,4 @@
+import AVFoundation
 import Observation
 import PhotoXFiles
 import PhotoXImaging
@@ -56,6 +57,14 @@ final class ViewerModel {
     /// Waits before the quiet retries of a failed read: 12 s in all before
     /// it's said (more on a share, where each read may wait for its timeout).
     static let retryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)]
+
+    /// Plays the video clip on screen (nil on a photo, and for a moment
+    /// after coming to a clip: one passed by is never opened).
+    private(set) var clipPlayer: ClipPlayer?
+    /// Whether a clip starts by itself, and with sound (set by the window).
+    @ObservationIgnored var clipStart: @MainActor () -> (plays: Bool, sound: Bool) = { (false, false) }
+    @ObservationIgnored private var clipTask: Task<Void, Never>?
+    static let clipDelay: Duration = .milliseconds(150)
 
     let fs: any FileSystem
     private let cache: ImageCache
@@ -294,6 +303,7 @@ final class ViewerModel {
     /// The viewer closed: loads under way finish, nothing new starts.
     func close() {
         closed = true
+        endClip()
         wanted = []
         retrying = []
         if let memoryWarnings { NotificationCenter.default.removeObserver(memoryWarnings) }
@@ -410,6 +420,29 @@ final class ViewerModel {
         retrying = []
         shownGeneration += 1
         plan()
+        startClip()
+    }
+
+    private func endClip() {
+        clipTask?.cancel()
+        clipTask = nil
+        clipPlayer?.close()
+        clipPlayer = nil
+    }
+
+    /// Opens the clip on screen for playing, once it has stayed there.
+    private func startClip() {
+        endClip()
+        // On a saved server a clip shows its picture only, for now.
+        guard let clip = current.photo.clip, let info = current.clip, folder.isFileURL else { return }
+        clipTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.clipDelay)
+            guard !Task.isCancelled, let self, !self.closed else { return }
+            let start = self.clipStart()
+            let player = ClipPlayer(clip, info: info, in: self.folder, muted: !start.sound)
+            self.clipPlayer = player
+            if start.plays { player.play() }
+        }
     }
 
     /// Decides what to load: the wanted image of this photo (a RAW decode
@@ -637,6 +670,9 @@ struct ViewerView: View {
     @State private var scoreWidest: CGFloat = 0
     /// Room kept clear of a camera on the screen (the Duo's outer one).
     @State private var occlusion = EdgeInsets()
+    /// A tap on a clip hides its bar, another shows it.
+    @State private var clipBarHidden = false
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Details dock under the photo, as in Photos; a phone held sideways is
@@ -675,8 +711,7 @@ struct ViewerView: View {
                              burst: model.bursts.range(at: model.index).map { "Burst: frame \(model.index - $0.lowerBound + 1) of \($0.count)" },
                              edge: edge,
                              maxHeight: max(200, viewSize.height * 0.5),
-                             raw: model.hasRAW ? .init(showsRAW: model.variant == .raw, problem: model.rawProblem,
-                                                       standardName: standardName, toggle: { model.toggleRAW() }) : nil,
+                             raw: rawToggle,
                              openSettings: { showingSettings = true },
                              onClose: { setDetails(false) },
                              onHeight: { panelHeight = $0 })
@@ -695,6 +730,7 @@ struct ViewerView: View {
         // kept on it until this one is ready.
         .onChange(of: tvKey, initial: true) { showOnTV() }
         .onDisappear { tvBase?.cancel() }
+        .onChange(of: phase) { if phase == .background { model.clipPlayer?.pause() } }
         .onChange(of: app.tv.decodePixels, initial: true) { _, now in
             if now > 0 { model.screenChanged(pixels: now) }
             showOnTV()
@@ -769,6 +805,22 @@ struct ViewerView: View {
                                rejectRest: rejectRest) { action, id in scored(action, id) }
         }
         .visibilityPriority(.high)
+    }
+
+    /// RAW ↔ HIF/JPG, or a clip's full video ↔ its proxy.
+    private var rawToggle: RawToggle? {
+        if let player = model.clipPlayer {
+            return player.hasProxy ? RawToggle(showsRAW: player.wantsFull, problem: player.fullProblem, standardName: "proxy",
+                                               fullName: "full video", toggle: { player.toggleFull() }) : nil
+        }
+        return model.hasRAW ? RawToggle(showsRAW: model.variant == .raw, problem: model.rawProblem,
+                                        standardName: standardName, toggle: { model.toggleRAW() }) : nil
+    }
+
+    private func toggleClipSound() {
+        guard let player = model.clipPlayer else { return }
+        app.app.clipSoundOn = player.isMuted
+        player.isMuted.toggle()
     }
 
     /// What the photo shows when not RAW: "HIF", "JPG" or a lone ARW's
@@ -936,7 +988,11 @@ struct ViewerView: View {
         case .toggleDetails: setDetails(!app.detailsOpen)
         case .toggleAFOverlay: app.settings.showAFOverlay.toggle()
         case .toggleFilmstrip: app.settings.showFilmstrip.toggle()
-        case .toggleZoom: model.toggleZoom()
+        case .toggleZoom: if let player = model.clipPlayer { player.toggle() } else { model.toggleZoom() }
+        case .zoom: model.toggleZoom()
+        case .frame(let n): model.clipPlayer?.step(n)
+        case .second(let n): model.clipPlayer?.skip(Double(n))
+        case .toggleSound: toggleClipSound()
         case .help: showingHelp = true
         }
     }
@@ -952,6 +1008,7 @@ struct ViewerView: View {
         case .burst(let n): model.burstTarget(forward: n > 0) != nil
         case .rejectRest: !app.rejectingRest && app.scoringBlocked(model.current.id) == nil
             && !app.rejectRestTargets(of: model.current.id).isEmpty
+        case .frame, .second, .toggleSound: model.clipPlayer != nil
         default: true
         }
     }
@@ -976,6 +1033,8 @@ struct ViewerView: View {
                               zoomedIn: $model.zoomedIn,
                               zoomToggles: model.zoomToggles,
                               perPoint: app.settings.hundredPercentPerPoint,
+                              video: model.clipPlayer?.layers ?? [],
+                              onTap: { if model.current.photo.clip != nil { withAnimation(.easeInOut(duration: 0.2)) { clipBarHidden.toggle() } } },
                               onNeedFullSize: { model.needFullSize() },
                               onSwipe: { model.go(by: $0) },
                               onSwipeVertical: { up in
@@ -1079,6 +1138,15 @@ struct ViewerView: View {
             .padding(occlusion)
         }
         .overlay(alignment: .bottom) { filmstrip }
+        .overlay(alignment: .bottom) { clipBar }
+        .overlay {
+            if let problem = model.clipPlayer?.problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .padding(12).glassEffect(in: .rect(cornerRadius: 12))
+                    .padding(40)
+                    .accessibilityIdentifier("viewer.clipProblem")
+            }
+        }
         .animation(.snappy(duration: 0.25), value: stripPlace)
         .overlay(alignment: ratingCorner) { ratingStack }
     }
@@ -1177,10 +1245,38 @@ struct ViewerView: View {
         }
     }
 
+    /// A clip's controls, over the filmstrip, beside the lowest rating button.
+    @ViewBuilder private var clipBar: some View {
+        if let player = model.clipPlayer, player.problem == nil, !clipBarHidden {
+            let below: CGFloat = switch stripPlace {
+            case .above: 12 + bottomRow.height + 8 + Filmstrip.height + 14
+            case .between: 12 + Filmstrip.height + 20
+            case .off: 12 + max(bottomRow.height, scoreSize.height) + 14
+            }
+            // Clear of the rating buttons; in the middle where there's room.
+            let buttons: CGFloat = ratingsInColumn ? 12 : 12 + 52 + 8
+            ClipBar(player: player, toggleSound: toggleClipSound)
+                .padding(ratingSide == .leading ? .leading : .trailing, buttons)
+                .padding(ratingSide == .leading ? .trailing : .leading, areaWidth > 700 ? buttons : 12)
+                .padding(.bottom, below)
+                .padding(occlusion)
+                .transition(.opacity)
+        }
+    }
+
+    /// What of the clip is on screen: its proxy or the full video.
+    private var clipType: String? {
+        guard let clip = model.current.photo.clip else { return nil }
+        let player = model.clipPlayer
+        let full = player?.showsFull ?? (clip.proxy == nil)
+        return (full ? Self.typeName(clip.main.name) : "Proxy")
+            + (player.map { $0.wantsFull && !$0.showsFull } == true ? " · loading full video…" : "")
+    }
+
     private var infoPill: some View {
         let photo = model.current
         // What's on screen (a lone ARW first shows the JPEG inside it).
-        let type = model.showsRAW ? "RAW" : standardName
+        let type = clipType ?? (model.showsRAW ? "RAW" : standardName)
             + (model.rawLoading ? " · decoding RAW…" : "")
         let zoom = model.zoom > 0 ? " · \(Int((model.zoom * 100).rounded()))%" : ""
         return Text("\(photo.photo.stem) · \(type)\(zoom)")
@@ -1272,6 +1368,10 @@ struct ZoomableImage: UIViewRepresentable {
     var zoomToggles = 0
     /// 100% is one photo pixel per point (else per screen pixel).
     var perPoint = false
+    /// A video clip's layers over its picture, back to front.
+    var video: [AVPlayerLayer] = []
+    /// A tap that isn't the first of two.
+    var onTap: () -> Void = {}
     var onNeedFullSize: () -> Void
     var onSwipe: (Int) -> Void
     /// Up (true) or down at fit.
@@ -1295,6 +1395,9 @@ struct ZoomableImage: UIViewRepresentable {
         let double = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
         double.numberOfTapsRequired = 2
         scroll.addGestureRecognizer(double)
+        let single = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:)))
+        single.require(toFail: double)
+        scroll.addGestureRecognizer(single)
         for direction in [UISwipeGestureRecognizer.Direction.left, .right, .up, .down] {
             let swipe = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swipe(_:)))
             swipe.direction = direction
@@ -1344,6 +1447,7 @@ struct ZoomableImage: UIViewRepresentable {
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.set(image, in: scroll)
+        context.coordinator.setVideo(video)
         context.coordinator.drawOverlay(scale: scroll.zoomScale)
         if context.coordinator.perPoint != perPoint || context.coordinator.photoWidth != photoWidth {
             // 100% moved (its mode, or the RAW came in): new limits, the zoom reported again.
@@ -1392,6 +1496,7 @@ struct ZoomableImage: UIViewRepresentable {
                 for layer in [overlayLayer, pointsLayer] {
                     layer.strokeColor = UIColor.systemYellow.cgColor
                     layer.lineJoin = .miter
+                    layer.zPosition = 1   // over a clip's video
                     imageView.layer.addSublayer(layer)
                 }
                 overlayLayer.fillColor = nil
@@ -1469,6 +1574,24 @@ struct ZoomableImage: UIViewRepresentable {
                 layout(scroll, resetZoom: true)
             }
         }
+
+        private var video: [AVPlayerLayer] = []
+
+        /// Puts the clip's video over its picture, zooming with it.
+        func setVideo(_ layers: [AVPlayerLayer]) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if !layers.elementsEqual(video, by: ===) {
+                for old in video where !layers.contains(where: { $0 === old }) { old.removeFromSuperlayer() }
+                // Back to front; one already there stays where it is.
+                for layer in layers where layer.superlayer !== imageView.layer { imageView.layer.addSublayer(layer) }
+                video = layers
+            }
+            for layer in layers where layer.frame != imageView.bounds { layer.frame = imageView.bounds }
+            CATransaction.commit()
+        }
+
+        @objc func tap(_ g: UITapGestureRecognizer) { parent.onTap() }
 
         func boundsChanged(_ scroll: UIScrollView) {
             layout(scroll, resetZoom: scroll.zoomScale <= scroll.minimumZoomScale * 1.05)

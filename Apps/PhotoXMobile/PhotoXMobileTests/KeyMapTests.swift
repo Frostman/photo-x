@@ -75,7 +75,11 @@ struct KeyMapTests {
         #expect(command(H.left, "UIKeyInputLeftArrow") == .step(-1))
         #expect(command(H.right, "UIKeyInputRightArrow", .option) == .step(10))
         #expect(command(H.left, "UIKeyInputLeftArrow", .option) == .step(-10))
-        #expect(command(H.right, "UIKeyInputRightArrow", .shift) == nil)
+        #expect(command(H.right, "UIKeyInputRightArrow", .shift) == .second(1))
+        #expect(command(H.left, "UIKeyInputLeftArrow", .shift) == .second(-1))
+        #expect(command(H.comma, ",") == .frame(-1) && command(H.period, ".") == .frame(1))
+        #expect(command(H.comma, "<", base: ",", .shift) == nil)
+        #expect(command(H.z, "z") == .zoom && command(H.m, "m") == .toggleSound && command(H.m, "ь") == .toggleSound)
         #expect(command(H.home, "UIKeyInputHome") == .first)
         #expect(command(H.end, "UIKeyInputEnd") == .last)
         #expect(command(H.escape, "UIKeyInputEscape") == .grid)
@@ -104,7 +108,10 @@ struct KeyMapTests {
     /// A held 3 or R must never score a run of photos: only moving repeats.
     @Test func onlyMovingRepeats() {
         for c in ViewerCommand.all {
-            if case .step = c { #expect(c.repeats) } else { #expect(!c.repeats, "\(c.id)") }
+            switch c {
+            case .step, .frame, .second: #expect(c.repeats)
+            default: #expect(!c.repeats, "\(c.id)")
+            }
         }
         for key in ViewerKeyCommands.all {
             let c = ViewerCommand(id: key.propertyList as? String ?? "")
@@ -119,6 +126,7 @@ struct KeyMapTests {
         let positions: [String: Int] = ["1": H.one, "2": H.one + 1, "3": H.one + 2, "4": H.one + 3, "5": H.one + 4,
                                         "0": H.zero, "r": H.r, "g": H.g, "i": H.i, "a": H.a, "t": H.t, "j": H.j, "[": H.openBracket,
                                         "]": H.closeBracket, " ": H.space,
+                                        "z": H.z, "m": H.m, ",": H.comma, ".": H.period,
                                         UIKeyCommand.inputRightArrow: H.right, UIKeyCommand.inputLeftArrow: H.left,
                                         UIKeyCommand.inputHome: H.home, UIKeyCommand.inputEnd: H.end,
                                         UIKeyCommand.inputEscape: H.escape]

@@ -40,6 +40,7 @@ struct SettingsTests {
         settings.defaultLabel = .red
         settings.switchToRAWAbove100 = true
         settings.hundredPercentPerPoint = true
+        settings.autoplayClips = false
         settings.ratingButtons = [.star]
         settings.textSize = .xxLarge
         settings.gRejectsAll = true

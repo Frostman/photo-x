@@ -277,11 +277,33 @@ final class LayoutTests: XCTestCase {
         element(app, "start.version").tap()
         XCTAssertTrue(element(app, "about.labs").waitForExistence(timeout: 5))
         element(app, "about.labs").tap()
-        XCTAssertTrue(element(app, "labs.run").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "labs.openVideos").waitForExistence(timeout: 5))
         for o in orientations {
             let name = rotate(app, o)
-            checkControls(app, ["labs.done", "labs.folder", "labs.chooseFolder", "labs.run", "labs.check"], "labs \(name)")
+            // Back at the top after the last turn's scrolling.
+            scrollLabs(app, to: "labs.openVideos", by: 0.3)
+            checkControls(app, ["labs.done", "labs.openVideos"], "labs \(name)")
             screenshot(app, "labs-\(name)")
+            for id in ["labs.folder", "labs.chooseFolder", "labs.run", "labs.check"] {
+                scrollLabs(app, to: id, by: -0.3)
+                checkControls(app, ["labs.done", id], "labs \(name)")
+            }
+            screenshot(app, "labs-\(name)-below")
+        }
+    }
+
+    /// Drags Labs' list by `part` of its height until `id` is clear of the
+    /// navigation bar and the bottom edge. (Frames, not isHittable: asking
+    /// that of an off-screen row can fail the test.)
+    @MainActor
+    private func scrollLabs(_ app: XCUIApplication, to id: String, by part: CGFloat) {
+        let e = element(app, id), form = app.collectionViews.firstMatch
+        for _ in 0 ..< 12 {
+            if e.exists, !e.frame.isEmpty, e.frame.minY >= app.navigationBars.firstMatch.frame.maxY,
+               e.frame.maxY <= min(form.frame.maxY, app.frame.maxY - 20) { return }
+            form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5 + part)),
+                       withVelocity: .default, thenHoldForDuration: 0.2)
         }
     }
 

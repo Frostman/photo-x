@@ -31,6 +31,12 @@ struct TestSnapshot: Codable, Equatable {
     /// Video clips in the shoot, and whether the viewer shows one.
     var clipCount: Int?
     var viewerIsClip: Bool?
+    /// The clip on screen: playing, its place in seconds, the full video
+    /// (not the proxy), and with sound.
+    var clipPlaying: Bool?
+    var clipPosition: Double?
+    var clipShowsFull: Bool?
+    var clipSound: Bool?
     var viewerZoomPercent: Int?
     /// RAW on screen, and RAW asked for.
     var viewerShowsRAW: Bool?
@@ -267,6 +273,12 @@ struct TestSnapshot: Codable, Equatable {
             if let viewer = model.viewer {
                 viewerStem = viewer.current.photo.stem
                 viewerIsClip = viewer.current.photo.clip != nil
+                if let player = viewer.clipPlayer {
+                    clipPlaying = player.isPlaying
+                    clipPosition = (player.position * 100).rounded() / 100
+                    clipShowsFull = player.showsFull
+                    clipSound = !player.isMuted
+                }
                 let place = viewer.shownPlace
                 viewerShownPosition = place.position + (place.isShown ? 1 : 0)
                 viewerIsShown = place.isShown

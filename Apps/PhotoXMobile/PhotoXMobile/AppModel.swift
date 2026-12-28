@@ -35,6 +35,8 @@ final class AppModel {
     let holiday: HolidayModel
     /// Benchmarks, checks and every folder open's time.
     let labs: LabsModel
+    /// Clips play with sound: the user's choice, until PhotoX quits.
+    var clipSoundOn = false
     /// The picked folder that grants access to each sidecar's folder.
     @ObservationIgnored let access = FolderAccess()
     /// Labs' card test (Dangerous section).

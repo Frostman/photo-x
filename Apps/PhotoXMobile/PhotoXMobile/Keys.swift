@@ -20,15 +20,28 @@ enum ViewerCommand: Equatable {
     case toggleDetails
     case toggleAFOverlay
     case toggleFilmstrip
+    /// Space: Fit ↔ 100% on a photo, play or pause on a video clip.
     case toggleZoom
+    /// Z: Fit ↔ 100% on both.
+    case zoom
+    /// Pictures forward (1) or back (-1) in a clip.
+    case frame(Int)
+    /// Seconds forward or back in a clip.
+    case second(Int)
+    case toggleSound
     case help
 
-    /// Only moving between photos repeats while a key is held: a held 3 or
-    /// R must never score a run of photos.
+    /// Only moving (between photos, or in a clip) repeats while a key is
+    /// held: a held 3 or R must never score a run of photos.
     var repeats: Bool {
-        if case .step = self { return true }
-        return false
+        switch self {
+        case .step, .frame, .second: true
+        default: false
+        }
     }
+
+    /// Only for a video clip.
+    static let clipCommands: [ViewerCommand] = [.frame(1), .frame(-1), .second(1), .second(-1), .toggleSound]
 
     /// Stars, Clear and Reject.
     static let ratingCommands: [ViewerCommand] = (1 ... 5).reversed().map { .score(.setRating(Rating($0)!)) }
@@ -40,7 +53,7 @@ enum ViewerCommand: Equatable {
     static let all: [ViewerCommand] = ratingCommands + labelCommands
         + [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .burst(1), .burst(-1),
            .nextUnrated, .previousUnrated, .jump, .grid]
-        + [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .help]
+        + [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .zoom] + clipCommands + [.help]
 
     /// Stable name, carried by the menu-bar item.
     var id: String {
@@ -63,6 +76,10 @@ enum ViewerCommand: Equatable {
         case .toggleAFOverlay: "afOverlay"
         case .toggleFilmstrip: "filmstrip"
         case .toggleZoom: "zoom"
+        case .zoom: "zoomOnly"
+        case .frame(let n): "frame\(n)"
+        case .second(let n): "second\(n)"
+        case .toggleSound: "sound"
         case .help: "help"
         }
     }
@@ -93,7 +110,11 @@ enum ViewerCommand: Equatable {
         case .toggleDetails: "Details"
         case .toggleAFOverlay: "AF Overlay"
         case .toggleFilmstrip: "Filmstrip"
-        case .toggleZoom: "Fit / 100%"
+        case .toggleZoom: "Fit / 100%, or Play Video"
+        case .zoom: "Fit / 100%"
+        case .frame(let n): n > 0 ? "Next Frame" : "Previous Frame"
+        case .second(let n): n > 0 ? "Forward 1 Second" : "Back 1 Second"
+        case .toggleSound: "Sound"
         case .help: "Keyboard Shortcuts"
         }
     }
@@ -121,6 +142,10 @@ enum ViewerCommand: Equatable {
         case .toggleAFOverlay: "A"
         case .toggleFilmstrip: "T"
         case .toggleZoom: "Space"
+        case .zoom: "Z"
+        case .frame(let n): n > 0 ? "." : ","
+        case .second(let n): n > 0 ? "⇧→" : "⇧←"
+        case .toggleSound: "M"
         case .help: "?"
         }
     }
@@ -171,7 +196,8 @@ struct KeyPress: Equatable {
 /// Latin letter (a Russian layout's R key types "к").
 enum KeyMap {
     enum HID {
-        static let a = 0x04, g = 0x0A, i = 0x0C, j = 0x0D, r = 0x15, t = 0x17
+        static let a = 0x04, g = 0x0A, i = 0x0C, j = 0x0D, m = 0x10, r = 0x15, t = 0x17, z = 0x1D
+        static let comma = 0x36, period = 0x37
         /// 1…9 are 0x1E…0x26; 0 is 0x27.
         static let one = 0x1E, zero = 0x27
         static let escape = 0x29, space = 0x2C
@@ -189,8 +215,8 @@ enum KeyMap {
         // Otherwise ⌘ and ⌃ belong to the system and the menus.
         guard !m.contains(.command), !m.contains(.control) else { return nil }
         switch key.code {
-        case HID.right: return m == [] ? .step(1) : m == [.option] ? .step(10) : nil
-        case HID.left: return m == [] ? .step(-1) : m == [.option] ? .step(-10) : nil
+        case HID.right: return m == [] ? .step(1) : m == [.option] ? .step(10) : m == [.shift] ? .second(1) : nil
+        case HID.left: return m == [] ? .step(-1) : m == [.option] ? .step(-10) : m == [.shift] ? .second(-1) : nil
         case HID.home: return m == [] ? .first : nil
         case HID.end: return m == [] ? .last : nil
         case HID.escape: return m == [] ? .grid : nil
@@ -214,6 +240,10 @@ enum KeyMap {
         case "a": return .toggleAFOverlay
         case "t": return .toggleFilmstrip
         case "j": return .jump
+        case "z": return .zoom
+        case "m": return .toggleSound
+        case "," where m == []: return .frame(-1)
+        case "." where m == []: return .frame(1)
         case "[" where m == []: return .previousUnrated
         case "]" where m == []: return .nextUnrated
         default: return nil
@@ -238,8 +268,8 @@ enum KeyMap {
     private static func character(_ key: KeyPress) -> String? {
         let typed = key.base.lowercased()
         if typed.count == 1, typed.unicodeScalars.allSatisfy(\.isASCII) { return typed }
-        return [HID.r: "r", HID.g: "g", HID.i: "i", HID.a: "a", HID.t: "t", HID.j: "j",
-                HID.openBracket: "[", HID.closeBracket: "]"][key.code]
+        return [HID.r: "r", HID.g: "g", HID.i: "i", HID.a: "a", HID.t: "t", HID.j: "j", HID.z: "z", HID.m: "m",
+                HID.openBracket: "[", HID.closeBracket: "]", HID.comma: ",", HID.period: "."][key.code]
     }
 }
 
@@ -267,7 +297,7 @@ enum ViewerKeyCommands {
         // own use of it; letters and digits yield to a text field (they
         // never reach one here anyway).
         switch command {
-        case .step, .grid: key.wantsPriorityOverSystemBehavior = true
+        case .step, .second, .grid: key.wantsPriorityOverSystemBehavior = true
         default: break
         }
         return key
@@ -302,6 +332,10 @@ enum ViewerKeyCommands {
         case .toggleAFOverlay: ("a", [])
         case .toggleFilmstrip: ("t", [])
         case .toggleZoom: (" ", [])
+        case .zoom: ("z", [])
+        case .frame(let n): (n > 0 ? "." : ",", [])
+        case .second(let n): (n > 0 ? UIKeyCommand.inputRightArrow : UIKeyCommand.inputLeftArrow, .shift)
+        case .toggleSound: ("m", [])
         // "?" is ⇧/ on some layouts and its own key on others: KeyMap.
         case .help: nil
         }

@@ -627,6 +627,10 @@ final class WindowModel {
         // A TV picture bigger than this screen: photos decoded for it.
         viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, bursts: shoot.bursts, startAt: id, fs: fileSystem,
                              screenPixels: max(screenPixels, tv.decodePixels), shown: { [weak self] in self?.shownPositions })
+        viewer?.clipStart = { [weak self] in
+            guard let self else { return (false, false) }
+            return (self.settings.autoplayClips && UIAccessibility.isVideoAutoplayEnabled, self.app.clipSoundOn)
+        }
     }
 
     /// The open shoot's grid thumbnails (a new cache with each shoot).

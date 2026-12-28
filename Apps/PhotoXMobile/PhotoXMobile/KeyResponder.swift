@@ -238,7 +238,8 @@ struct KeyboardHelp: View {
         ("Rating", ViewerCommand.ratingCommands),
         ("Label", ViewerCommand.labelCommands),
         ("Go", [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .nextUnrated, .previousUnrated, .jump, .grid]),
-        ("View", [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .help]),
+        ("View", [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .zoom, .help]),
+        ("Video", ViewerCommand.clipCommands),
     ]
 
     var body: some View {
@@ -288,7 +289,9 @@ struct ViewerMenuCommands: Commands {
             items([.grid])
         }
         CommandGroup(before: .toolbar) {
-            items([.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom])
+            items([.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .zoom])
+            Divider()
+            items(ViewerCommand.clipCommands)
         }
         CommandGroup(replacing: .help) {
             items([.help])
