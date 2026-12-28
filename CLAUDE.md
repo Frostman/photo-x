@@ -89,6 +89,9 @@ If a design needs to break one of these, raise it with the user before building 
     and reads it natively, no exiftool. Image decodes (full images and sharper grid
     thumbnails) go through one image pipeline with its own bounded cache, the same kind of
     exception as the Mac's full-image decode.
+    Two more, for video clips: the camera's focus frame is read a second at a time while a clip
+    plays, and a clip without the camera's thumbnail gets one frame of its own through
+    AVFoundation.
 - **exiftool is spawned once per batch.** Never use `-stay_open` through Foundation
   `Process` + `Pipe`. Perl buffers stdout in 4 KB chunks when stdout is a pipe, so replies
   stall. The only way around it is a pty via `forkpty`, which isn't worth it.
@@ -161,7 +164,7 @@ call sites stay clean. No `print(…)` in production code.
     (`scripts/smb-test-server.sh`, serving `build/smb/share-<pid>`), never anywhere else.
   - **One test run at a time on the machine.** Several agent sessions may share this checkout
     and the simulators: before a test run or a TestFlight build, check that no other is going
-    (`pgrep -fl "xcodebuild|/swift-test |smb-test-server"`). While a suite runs, don't edit the
+    (`pgrep -fl "xcodebuild|/swift-test |smb-test-server|just (kit|smb|mobile|vm)-"`). While a suite runs, don't edit the
     source it builds from (each phase rebuilds from the working tree).
   - **E2E tests check both the model and the visible UI.** Read model state through a
     test-only snapshot hook (the Mac's Darwin hook; on mobile a Debug-only hook) *and* read
