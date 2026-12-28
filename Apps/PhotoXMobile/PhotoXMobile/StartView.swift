@@ -206,7 +206,10 @@ struct StartView: View {
             .appTextSize()
         }
         .sheet(isPresented: $showingAbout) {
-            AboutSheet(close: { showingAbout = false })
+            AboutSheet(close: { showingAbout = false }, openVideos: { url in
+                showingAbout = false
+                Task { await model.openVideos(url) }
+            })
                 .appTextSize()
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
@@ -231,6 +234,7 @@ struct StartView: View {
 /// and Labs (benchmarks and checks, opened inside this sheet).
 private struct AboutSheet: View {
     var close: () -> Void
+    var openVideos: (URL) -> Void
     @State private var detent: PresentationDetent = .medium
     @State private var path: [Page] = []
     @State private var copied = false
@@ -286,7 +290,7 @@ private struct AboutSheet: View {
             .navigationDestination(for: Page.self) { page in
                 switch page {
                 case .labs:
-                    LabsView(shootFolder: nil)
+                    LabsView(shootFolder: nil, openVideos: openVideos)
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 SheetBarButton(title: "Done", systemImage: "checkmark", action: close).accessibilityIdentifier("labs.done")

@@ -314,7 +314,11 @@ struct SettingsView: View {
                 }
                 Section {
                     NavigationLink {
-                        LabsView(shootFolder: app.openFolder)
+                        LabsView(shootFolder: app.openFolder, openVideos: { url in
+                            dismiss()
+                            let app = app
+                            Task { await app.openVideos(url) }
+                        })
                     } label: {
                         Label("Labs", systemImage: "flask")
                     }
@@ -581,7 +585,7 @@ struct DetailsPanel: View {
 
     private var title: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(photo.photo.stem + (photo.photo.compressed.map { " · " + ViewerView.typeName($0.name) } ?? " · RAW"))
+            Text(photo.photo.stem + " · " + ViewerView.typeName((photo.photo.compressed ?? photo.photo.clip?.main)?.name ?? "x.RAW"))
                 .font(.headline)
             if let t = photo.metadata?.captureTime {
                 Text(String(format: "%04d-%02d-%02d  %02d:%02d:%02d", t.year, t.month, t.day, t.hour, t.minute, t.second)
@@ -670,6 +674,7 @@ struct DetailsPanel: View {
 
     @ViewBuilder private var columns: some View {
         let m = photo.metadata
+        if let clip = photo.clip { videoColumn(clip) }
         column("Focus") {
             if let s = m?.sony {
                 if let v = s.focusMode { Text(SonyAFNames.focusMode(v)) }
@@ -678,18 +683,33 @@ struct DetailsPanel: View {
                 }
                 if let v = s.afTracking { Text("Tracking: " + SonyAFNames.tracking(v)) }
                 if let af = s.focalPlaneAF { Text("\(af.points.count) AF point\(af.points.count == 1 ? "" : "s")") }
+            } else if let distance = photo.clip?.focusDistance {
+                Text("Focused at \(ClipText.distance(distance))").accessibilityIdentifier("details.focusDistance")
             } else {
                 Text("No focus data").foregroundStyle(.secondary)
             }
         }
         column("Files") {
             if let burst { Text(burst).accessibilityIdentifier("details.burst") }
-            ForEach([photo.photo.compressed, photo.photo.raw, photo.photo.sidecar, photo.photo.voiceMemo].compactMap { $0 }, id: \.name) { f in
+            let files = [photo.photo.compressed, photo.photo.raw] + (photo.photo.clip?.files ?? []) + [photo.photo.sidecar, photo.photo.voiceMemo]
+            ForEach(files.compactMap { $0 }, id: \.name) { f in
                 Text("\(f.name) · \(ByteCountFormatter.string(fromByteCount: f.fingerprint.size, countStyle: .file))")
             }
         }
         column("Histogram") {
             Histogram(histogram: histogram).frame(width: 150, height: 52)
+        }
+    }
+
+    /// A video clip's length and format.
+    private func videoColumn(_ clip: ClipInfo) -> some View {
+        column("Video") {
+            Text(ClipText.length(clip.duration) + (ClipText.slow(clip).map { " · " + $0 } ?? ""))
+            Text(ClipText.format(clip)).accessibilityIdentifier("details.videoFormat")
+            if let codec = ClipText.codec(clip) { Text(codec) }
+            if let gamma = ClipText.gamma(clip) { Text(gamma) }
+            Text(ClipText.sound(clip))
+            Text(photo.photo.clip?.proxy == nil ? "No proxy" : "Has a proxy").foregroundStyle(.secondary)
         }
     }
 

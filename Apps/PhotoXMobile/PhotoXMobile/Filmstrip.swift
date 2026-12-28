@@ -153,6 +153,13 @@ struct Filmstrip: View {
                         .padding(2)
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if photo.photo.clip != nil {
+                    Image(systemName: "video.fill").font(.system(size: 7)).foregroundStyle(.white)
+                        .shadow(color: .black, radius: 1.5)
+                        .padding(2)
+                }
+            }
             .clipShape(.rect(cornerRadius: 2))
             .overlay(alignment: .top) {
                 if let mark {

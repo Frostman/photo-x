@@ -172,7 +172,10 @@ struct FolderInfoView: View {
                 }
                 if let contents {
                     Section("Photos") {
-                        item("Photos", contents.photos.formatted(), id: "folderInfo.photos")
+                        item("Photos", (contents.photos - contents.clips).formatted(), id: "folderInfo.photos")
+                        if contents.clips > 0 {
+                            item("Videos", "\(contents.clips.formatted()) · \(ClipText.length(contents.clipSeconds))", id: "folderInfo.videos")
+                        }
                         if contents.pairs > 0 { item("RAW + HIF/JPG", contents.pairs.formatted()) }
                         if contents.rawOnly > 0 { item("RAW only", contents.rawOnly.formatted()) }
                         if contents.compressedOnly > 0 { item("HIF/JPG only", contents.compressedOnly.formatted()) }

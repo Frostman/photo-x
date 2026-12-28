@@ -28,6 +28,9 @@ struct TestSnapshot: Codable, Equatable {
     var viewerShownPosition: Int?
     var viewerIsShown: Bool?
     var viewerStem: String?
+    /// Video clips in the shoot, and whether the viewer shows one.
+    var clipCount: Int?
+    var viewerIsClip: Bool?
     var viewerZoomPercent: Int?
     /// RAW on screen, and RAW asked for.
     var viewerShowsRAW: Bool?
@@ -240,6 +243,7 @@ struct TestSnapshot: Codable, Equatable {
             screen = "shoot"
             folderName = shoot.folderName
             photoCount = shoot.index.photos.count
+            clipCount = shoot.clips
             let stats = shoot.stats
             rated = stats.rated
             rejected = stats.rejected
@@ -262,6 +266,7 @@ struct TestSnapshot: Codable, Equatable {
             savesLeft = model.savesLeft
             if let viewer = model.viewer {
                 viewerStem = viewer.current.photo.stem
+                viewerIsClip = viewer.current.photo.clip != nil
                 let place = viewer.shownPlace
                 viewerShownPosition = place.position + (place.isShown ? 1 : 0)
                 viewerIsShown = place.isShown

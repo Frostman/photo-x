@@ -50,6 +50,8 @@ public enum ImageLoader {
     /// (nil: the whole file). Nil when the photo has no image file.
     public static func source(of photo: Photo, embeddedJPEGs: [Range<Int64>]) -> (file: PhotoFile, range: Range<Int64>?)? {
         if let compressed = photo.compressed { return (compressed, nil) }
+        // A video clip's picture is the camera's thumbnail of it, when it has one.
+        if let clip = photo.clip { return clip.thumbnail.map { ($0, nil) } }
         guard let raw = photo.raw else { return nil }
         return (raw, embeddedJPEGs.last)
     }

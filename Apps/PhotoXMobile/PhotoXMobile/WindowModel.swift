@@ -48,6 +48,9 @@ final class WindowModel {
         /// The subfolders its photos are in (`Photo.folder`), each holding
         /// its own photos' sidecars; just "" when they're all in `folder`.
         let subfolders: [String]
+        /// Video clips among its photos, and their length in seconds.
+        let clips: Int
+        let clipSeconds: Double
         /// Runs of frames from one press of the shutter, by position.
         let bursts: Bursts
         /// Positions in `index.photos` of the photos the filter shows, in
@@ -91,6 +94,8 @@ final class WindowModel {
             positions = Dictionary(index.photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             shootDays = Set(days)
             subfolders = Set(index.photos.map(\.photo.folder)).sorted()
+            clips = index.photos.count { $0.photo.clip != nil }
+            clipSeconds = index.photos.reduce(0) { $0 + ($1.clip?.duration ?? 0) }
             bursts = Bursts(index.photos)
             shown = Array(index.photos.indices)
             burstMarks = Self.marks(shown: shown, bursts: bursts)
@@ -360,7 +365,8 @@ final class WindowModel {
     /// its shoot. Returns when indexing ends, is cancelled or is replaced.
     /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only).
     /// `displayName`: shown instead of the folder's name (the demo's).
-    func open(_ url: URL, dngIsRAW: Bool = false, displayName: String? = nil) async {
+    /// `clips`: for its video clips (Labs → Open Videos), else its photos.
+    func open(_ url: URL, dngIsRAW: Bool = false, clips: Bool = false, displayName: String? = nil) async {
         if export?.isRunning == true { return }
         closePrompt = nil
         // Opening a folder (or the demo) retires the start screen's demo card.
@@ -426,7 +432,7 @@ final class WindowModel {
         }
         let task = Task.detached(priority: .userInitiated) { () -> Result<ShootIndex, any Error> in
             do {
-                return .success(try await Indexer.index(url, using: fs, inFlight: inFlight, dngIsRAW: dngIsRAW,
+                return .success(try await Indexer.index(url, using: fs, inFlight: inFlight, dngIsRAW: dngIsRAW, clips: clips,
                                                         progress: { reporter.report($0) }))
             } catch {
                 return .failure(error)
@@ -446,7 +452,7 @@ final class WindowModel {
             }
             let volume = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
             guard mine == generation else { return }
-            thumbnails = ThumbnailCache()
+            thumbnails = ThumbnailCache(folder: url)
             // On screen first, so the queue's events for it land.
             let opened = Shoot(folder: url, folderName: name, location: location, index: index, volume: volume)
             let subfolders = opened.subfolders
@@ -480,8 +486,18 @@ final class WindowModel {
             releaseAccess()
             app.release(.shoot, for: self)
             endDemo()
-            screen = .start(message: Self.message(for: error, folderName: name, location: location))
+            let noClips = clips && error as? IndexError == .noPhotos
+            screen = .start(message: noClips ? Self.noClipsMessage(name) : Self.message(for: error, folderName: name, location: location))
         }
+    }
+
+    /// Labs → Open Videos. A shoot that's open closes first, asking when
+    /// scores are still being saved; then nothing opens until it's closed.
+    func openVideos(_ url: URL) async {
+        if let viewer { closeViewer(at: viewer.current.id) }
+        if case .shoot = screen { await requestClose() }
+        guard case .start = screen else { return }
+        await open(url, clips: true)
     }
 
     // MARK: Demo
@@ -621,7 +637,8 @@ final class WindowModel {
 
     /// Opens the Export page for the photos the grid shows now.
     func openExport() {
-        guard case .shoot(let shoot) = screen, export == nil, closePrompt == nil else { return }
+        // Export doesn't copy a clip's files yet.
+        guard case .shoot(let shoot) = screen, shoot.clips == 0, export == nil, closePrompt == nil else { return }
         let photos = shoot.shownPhotos
         let state = Self.exportScores(photos, in: shoot)
         export = ExportModel(folder: shoot.folder, photos: photos, filter: shoot.filter,
@@ -864,6 +881,7 @@ final class WindowModel {
         // The folder-wide checks, shared with the folder info's Ratings row.
         if let reason = savingBlocked(shoot) { return reason }
         guard let photo = shoot.photo(id) else { return "Unknown photo." }
+        if photo.photo.clip != nil { return "Videos can’t be rated yet." }
         if case .unreadable = photo.sidecar { return "This photo’s sidecar can’t be read, so its score is unknown." }
         // A change would have to drop the earlier one: only the user does that.
         if shoot.strayChanges.contains(where: { shoot.isSidecar($0.location, of: photo.photo) })
@@ -1618,6 +1636,10 @@ final class WindowModel {
             shoot.pending[id] = event.pending
             shoot.statusLocations[id] = event.location
         }
+    }
+
+    static func noClipsMessage(_ folder: String) -> String {
+        "No videos found in \(folder). Open the card’s M4ROOT folder, or a folder with the MP4 files in it."
     }
 
     static func message(for error: any Error, folderName: String, location: FolderLocation) -> String {

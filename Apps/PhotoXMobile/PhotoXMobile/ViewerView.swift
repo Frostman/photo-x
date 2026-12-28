@@ -365,6 +365,8 @@ final class ViewerModel {
 
     /// Asks for the full-size image of the current photo (zoomed past fit).
     func needFullSize() {
+        // A clip's picture has one size; its video is what's sharp.
+        guard current.photo.clip == nil else { return }
         let key = Key(photoID: current.id, fullSize: true, raw: variant == .raw)
         guard shown != key else { return }
         wantsFull = true
@@ -446,6 +448,10 @@ final class ViewerModel {
     }
 
     private func start(_ photo: IndexedPhoto, _ key: Key) {
+        if let clip = photo.photo.clip, clip.thumbnail == nil {
+            startStill(clip, key)
+            return
+        }
         let file = key.raw ? photo.photo.raw : ImageLoader.source(of: photo.photo, embeddedJPEGs: photo.embeddedJPEGs)?.file
         guard let file else {
             finish(key, .failure(CocoaError(.fileNoSuchFile)), name: photo.photo.stem)
@@ -474,6 +480,22 @@ final class ViewerModel {
                 }
             }
             await MainActor.run { self?.finish(key, result, name: file.name, maxSize: maxSize) }
+        }
+    }
+
+    /// A clip without the camera's thumbnail: a frame of its own.
+    private func startStill(_ clip: Clip, _ key: Key) {
+        loading.insert(key)
+        attempted.insert(key)
+        let folder = self.folder, pixels = screenPixels
+        Task { [weak self] in
+            let result: Result<Decoded, any Error>
+            do {
+                result = .success(Decoded(image: try await ClipStill.make(clip, in: folder, maxPixelSize: pixels)))
+            } catch {
+                result = .failure(error)
+            }
+            self?.finish(key, result, name: clip.main.name)
         }
     }
 
@@ -752,7 +774,7 @@ struct ViewerView: View {
     /// What the photo shows when not RAW: "HIF", "JPG" or a lone ARW's
     /// "embedded JPG".
     private var standardName: String {
-        model.current.photo.compressed.map { Self.typeName($0.name) } ?? "embedded JPG"
+        (model.current.photo.compressed ?? model.current.photo.clip?.main).map { Self.typeName($0.name) } ?? "embedded JPG"
     }
 
     private var tvKey: String { Self.tvKey(model) }
@@ -1158,7 +1180,7 @@ struct ViewerView: View {
     private var infoPill: some View {
         let photo = model.current
         // What's on screen (a lone ARW first shows the JPEG inside it).
-        let type = model.showsRAW ? "RAW" : (photo.photo.compressed.map { Self.typeName($0.name) } ?? "embedded JPG")
+        let type = model.showsRAW ? "RAW" : standardName
             + (model.rawLoading ? " · decoding RAW…" : "")
         let zoom = model.zoom > 0 ? " · \(Int((model.zoom * 100).rounded()))%" : ""
         return Text("\(photo.photo.stem) · \(type)\(zoom)")
@@ -1169,7 +1191,9 @@ struct ViewerView: View {
     }
 
     @ViewBuilder private var exposurePill: some View {
-        if let e = model.current.metadata?.exposure, let text = Self.exposureText(e) {
+        // A clip shows its format there: its exposure can change as it plays.
+        let clip = model.current.clip.map(ClipText.format)
+        if let text = clip ?? model.current.metadata.flatMap({ Self.exposureText($0.exposure) }), !text.isEmpty {
             Text(text)
                 .font(.caption.monospacedDigit())
                 .padding(.horizontal, 10).padding(.vertical, 5)

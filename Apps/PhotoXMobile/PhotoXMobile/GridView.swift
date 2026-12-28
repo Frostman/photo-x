@@ -221,7 +221,7 @@ struct GridView: View {
             }
             .visibilityPriority(.low)
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
+                Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }.disabled(shoot.clips > 0)
                     .disabled(shoot.shown.isEmpty || asking)
                     .accessibilityIdentifier("grid.export")
             }
@@ -282,7 +282,7 @@ struct GridView: View {
         let viewButtons = HStack(spacing: 8) {
             burstButton
             FilterButton(shoot: shoot)
-            Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
+            Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }.disabled(shoot.clips > 0)
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .disabled(shoot.shown.isEmpty)
@@ -312,19 +312,19 @@ struct GridView: View {
         // squeezed), whatever the status says.
         let stats = ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                ShootStats(photos: shoot.index.photos.count, stats: counts).fixedSize()
+                ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, clipSeconds: shoot.clipSeconds, stats: counts).fixedSize()
                 if shoot.filter.isActive { ShownCount(shoot: shoot).fixedSize() }
                 GridSaveStatus().fixedSize()
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .lastTextBaseline, spacing: 10) {
-                    ShootStats(photos: shoot.index.photos.count, stats: counts).fixedSize()
+                    ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, clipSeconds: shoot.clipSeconds, stats: counts).fixedSize()
                     GridSaveStatus().fixedSize()
                 }
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
             VStack(alignment: .leading, spacing: 4) {
-                ShootStats(photos: shoot.index.photos.count, stats: counts)
+                ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, clipSeconds: shoot.clipSeconds, stats: counts)
                 GridSaveStatus()
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
@@ -389,11 +389,15 @@ struct NothingMatches: View {
 /// ✕ rejected, ○ unrated (as on the filter bar).
 struct ShootStats: View {
     var photos: Int
+    /// Video clips among `photos`, and their length in seconds.
+    var clips = 0
+    var clipSeconds = 0.0
     var stats: WindowModel.Shoot.Stats
 
     var body: some View {
         let c = stats
-        let total = Text(photos == 1 ? "1 photo" : "\(photos.formatted()) photos").fontWeight(.semibold)
+        let count = ClipText.count(photos: photos - clips, clips: clips, seconds: clipSeconds)
+        let total = Text(count).fontWeight(.semibold)
         let icons = HStack(spacing: 14) {
             Label(c.rated.formatted(), systemImage: "star.fill").labelStyle(StatLabel(tint: .yellow))
             Label(c.rejected.formatted(), systemImage: "xmark").labelStyle(StatLabel(tint: .red))
@@ -407,7 +411,7 @@ struct ShootStats: View {
         .lineLimit(1)
         .font(.footnote.monospacedDigit())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(photos == 1 ? "1 photo" : "\(photos) photos"), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated")
+        .accessibilityLabel("\(clips > 0 ? count : photos == 1 ? "1 photo" : "\(photos) photos"), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated")
         .accessibilityIdentifier("shoot.stats")
     }
 
@@ -508,7 +512,7 @@ struct Tile: View {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFit()
                 } else {
-                    Image(systemName: "photo").foregroundStyle(.tertiary)
+                    Image(systemName: photo.photo.clip == nil ? "photo" : "video").foregroundStyle(.tertiary)
                 }
             }
             // Rejected: the photo dimmed (as before the filter bar); its
@@ -535,7 +539,11 @@ struct Tile: View {
                         .padding(5)
                 }
             }
-            // The save status, in the corner nothing else uses.
+            .overlay(alignment: .bottomTrailing) {
+                if let clip = photo.clip { ClipBadge(clip: clip) }
+            }
+            // The save status, in the corner nothing else uses (over a
+            // clip's length).
             .overlay(alignment: .bottomTrailing) {
                 if let saveState {
                     SaveGlyph(state: saveState)
@@ -543,12 +551,13 @@ struct Tile: View {
                         .padding(3)
                         .background(.black.opacity(0.55), in: .circle)
                         .padding(3)
+                        .padding(.bottom, photo.clip == nil ? 0 : 16)
                         .transition(.opacity)
                 }
             }
             .animation(.easeInOut(duration: 0.3), value: saveState)
             .overlay(alignment: .topLeading) {
-                if photo.photo.compressed == nil {
+                if photo.photo.compressed == nil, photo.photo.clip == nil {
                     // Below a burst's count, which hangs over this corner.
                     Text("RAW").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
                         .background(.black.opacity(0.6), in: .rect(cornerRadius: 3)).foregroundStyle(.white).padding(4)
@@ -606,6 +615,7 @@ struct Tile: View {
 
     static func accessibilityText(_ photo: IndexedPhoto, score s: Score) -> String {
         var parts = [photo.photo.stem]
+        if photo.photo.clip != nil { parts.append("video" + (photo.clip.map { " " + ClipText.length($0.duration) } ?? "")) }
         if s.isRejected { parts.append("rejected") } else if s.rating.stars > 0 { parts.append("\(s.rating.stars) stars") }
         if let label = s.label { parts.append(label.rawValue) }
         return parts.joined(separator: ", ")
@@ -617,9 +627,45 @@ struct Tile: View {
 /// `WindowModel`, so a trip to the viewer doesn't decode them all again).
 /// Capped by bytes: a 5,000-photo shoot scrolled end to end would
 /// otherwise keep every one.
-@MainActor
+@MainActor @Observable
 final class ThumbnailCache {
-    private let cache: NSCache<NSString, UIImage> = {
+    /// The shoot's folder: a clip without the camera's thumbnail gets one
+    /// frame of its own (`ClipStill`).
+    @ObservationIgnored private let folder: URL?
+    /// Bumped with each such frame, for the views that asked.
+    private var stills = 0
+    /// Clips still to do, the latest asked for last (done first: the ones on
+    /// screen); each is tried once.
+    @ObservationIgnored private var wanted: [(clip: Clip, key: String)] = []
+    @ObservationIgnored private var asked: Set<String> = []
+    @ObservationIgnored private var making = 0
+
+    init(folder: URL? = nil) { self.folder = folder }
+
+    private func wantStill(_ clip: Clip, key: String) {
+        _ = stills
+        guard folder != nil, asked.insert(key).inserted else { return }
+        wanted.append((clip, key))
+        makeStills()
+    }
+
+    /// Two at a time: each reads a few megabytes.
+    private func makeStills() {
+        guard let folder, making < 2, let next = wanted.popLast() else { return }
+        making += 1
+        Task { [weak self] in
+            let image = try? await ClipStill.make(next.clip, in: folder, maxPixelSize: 480)
+            guard let self else { return }
+            if let image {
+                self.cache.setObject(UIImage(cgImage: image), forKey: next.key as NSString, cost: image.bytesPerRow * image.height)
+                self.stills += 1
+            }
+            self.making -= 1
+            self.makeStills()
+        }
+    }
+
+    @ObservationIgnored private let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
@@ -628,7 +674,10 @@ final class ThumbnailCache {
     func image(for photo: IndexedPhoto) -> UIImage? {
         let key = photo.id as NSString
         if let hit = cache.object(forKey: key) { return hit }
-        guard let data = photo.thumbnail, let decoded = ThumbnailBands.decode(data) else { return nil }
+        guard let data = photo.thumbnail, let decoded = ThumbnailBands.decode(data) else {
+            if let clip = photo.photo.clip, photo.clip != nil { wantStill(clip, key: key as String) }
+            return nil
+        }
         let cg = ThumbnailBands.cropped(decoded, photoSize: photo.metadata?.pixelSize)
         let image = UIImage(cgImage: cg, scale: 1, orientation: Self.orientation(photo.metadata?.displayOrientation ?? .up))
         cache.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)

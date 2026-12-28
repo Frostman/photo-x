@@ -20,6 +20,8 @@ import UniformTypeIdentifiers
 /// - `-PhotoXStillHints YES`: the tour's hints hold still.
 /// - `-PhotoXFixture <absolute path>`: open that folder without the picker,
 ///   read-only: scoring is off there (e.g. `sample/` from the host).
+/// - `-PhotoXFixture videos:<m4root|merged|bare>:<count>`: small playable
+///   clips, as the camera's folders or side by side.
 /// - `-PhotoXLabsFolder synthetic:<count>` or `<absolute path>`: Labs on
 ///   the start screen starts with that folder chosen (no picker).
 /// - `-PhotoXFixtureSidecars <count>`: the first `<count>` synthetic photos
@@ -86,6 +88,8 @@ enum TestLaunch {
         case synthetic(count: Int)
         /// A fresh run of the demo shoot.
         case demo
+        /// Small playable clips, opened as Labs → Open Videos does.
+        case videos(count: Int, TestClips.Layout)
         case path(String)
     }
 
@@ -249,6 +253,11 @@ enum TestLaunch {
             return .synthetic(count: n)
         }
         if value == "demo" { return .demo }
+        // videos:<layout>:<count>
+        let parts = value.split(separator: ":")
+        if parts.count == 3, parts[0] == "videos", let layout = TestClips.Layout(rawValue: String(parts[1])), let n = Int(parts[2]), (1 ... 20).contains(n) {
+            return .videos(count: n, layout)
+        }
         return value.hasPrefix("/") ? .path(value) : nil
     }
 
@@ -259,7 +268,7 @@ enum TestLaunch {
         switch current.labsFolder {
         case .synthetic(let count)?: try? makeSyntheticFolder(count: count, folderName: "PhotoXFixture-labs")
         case .path(let path)?: URL(filePath: path, directoryHint: .isDirectory)
-        case .demo?, nil: nil
+        case .demo?, .videos?, nil: nil
         }
     }
 
@@ -455,6 +464,12 @@ enum TestLaunch {
         case .demo:
             // The real way in: a fresh run of the demo shoot.
             await model.openDemo(tour: current.demoTour)
+        case .videos(let count, let layout):
+            do {
+                await model.openVideos(try await TestClips.makeFolder(count: count, layout: layout))
+            } catch {
+                assertionFailure("fixture: \(error)")
+            }
         case .path(let path):
             // A host folder (the local sample shoot): never written to.
             let url = URL(filePath: path, directoryHint: .isDirectory)

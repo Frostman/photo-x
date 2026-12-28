@@ -16,8 +16,9 @@ analysis). Agent research output never goes in the repo, not even in `reports/` 
 
 If a design needs to break one of these, raise it with the user before building it.
 
-1. **Never modify original images.** ARW/HIF/HEIF/HEIC/JPG files stay byte-identical to
-   what the camera wrote. No re-saves, metadata patches or orientation rewrites.
+1. **Never modify original images or videos.** ARW/HIF/HEIF/HEIC/JPG and MP4 files, and the
+   XML and thumbnail the camera writes with a clip, stay byte-identical to what the camera
+   wrote. No re-saves, metadata patches or orientation rewrites.
 2. **Culling data lives only in XMP sidecars** (`<stem>.xmp` next to the original).
    That covers ratings, labels, pick/reject and keywords. Local caches are fine for speed
    but must be derivable from the sidecars.
@@ -27,6 +28,8 @@ If a design needs to break one of these, raise it with the user before building 
 3. **XMP must interoperate with Lightroom and PhotoCuller** (ideally Photomator too). Use
    the standard Adobe namespaces and Lightroom's vocabularies. Check a tag against
    Lightroom before relying on it.
+   - Exception: video clips. Lightroom is reported to ignore sidecars for video; clips use
+     the same fields and file name (`<stem>.xmp` next to the MP4) all the same.
 4. **XMP write reliability is the #1 goal.** Never lose a culling decision. Every XMP
    mutation goes through the sidecar write queue (`XMPWriteCoordinator` on the Mac,
    `SidecarWriteQueue` in PhotoXKit): written immediately, retried, serialized per photo.
@@ -43,8 +46,10 @@ If a design needs to break one of these, raise it with the user before building 
      never renames, moves, deletes or rewrites originals, folders or any other file. This
      holds on every platform, including cards and NAS folders opened on iOS, through Files or
      PhotoX's own SMB client.
-   - One exception: **Export** copies photos and their sidecars into a folder the user picks,
-     which may be on another card. It never writes into the folder it exports from. It only
+   - One exception: **Export** copies photos and video clips, each with the files that belong
+     to it (its sidecar; for a clip also the camera's XML, proxy and thumbnail), into a folder
+     the user picks, which may be on another card. It never writes into the folder it exports
+     from, nor, for an opened `M4ROOT`, into any folder inside it. It only
      creates new files there, each under a temporary name and renamed once complete, and it
      replaces an existing file only when the user chooses Replace.
    - One more: a saved server's **speed test** (the server's page → Test Speed…). Inside an empty folder
