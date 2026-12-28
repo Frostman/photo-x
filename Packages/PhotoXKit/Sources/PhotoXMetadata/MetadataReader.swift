@@ -37,7 +37,10 @@ public enum MetadataReader {
     }
 
     /// Metadata plus the embedded thumbnail. nil when the file has no EXIF.
-    public static func header(_ file: URL, using fs: some FileSystem, thumbnail wantThumbnail: Bool = true)
+    /// `prefixLength`: a smaller first read, for a file whose header is known
+    /// to be short.
+    public static func header(_ file: URL, using fs: some FileSystem, thumbnail wantThumbnail: Bool = true,
+                              prefixLength: Int = prefixLength)
         throws(FileSystemError) -> PhotoHeader? {
         var prefix = [UInt8](try fs.read(file, offset: 0, length: prefixLength))
         var found = ImageContainer.locate(in: prefix)

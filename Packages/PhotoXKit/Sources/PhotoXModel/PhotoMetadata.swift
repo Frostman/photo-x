@@ -101,6 +101,12 @@ public struct CaptureTime: Sendable, Hashable, Codable {
         self.utcOffsetMinutes = utcOffsetMinutes
     }
 
+    /// The same date and time to the second on the camera's clock, however
+    /// finely each was recorded.
+    public func isSameSecond(as other: CaptureTime) -> Bool {
+        (year, month, day) == (other.year, other.month, other.day) && (hour, minute, second) == (other.hour, other.minute, other.second)
+    }
+
     /// The sub-second part in seconds (0 when absent).
     public var fraction: Double {
         guard let digits = subsecondDigits, !digits.isEmpty, let n = Double("0." + digits) else { return 0 }

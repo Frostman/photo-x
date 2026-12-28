@@ -28,6 +28,8 @@ public struct IndexedPhoto: Sendable, Equatable, Identifiable {
     public var metadata: PhotoMetadata?
     /// The camera's embedded JPEG thumbnail.
     public var thumbnail: Data?
+    /// What a video clip is; nil for a photo.
+    public var clip: ClipInfo?
     /// Embedded JPEGs of the main image file, smallest first.
     public var embeddedJPEGs: [Range<Int64>]
     public var sidecar: SidecarState
@@ -80,8 +82,10 @@ public enum Indexer {
     /// Photos read at a time when opening a folder.
     public static let defaultInFlight = 4
 
-    /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only).
-    public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = defaultInFlight, dngIsRAW: Bool = false,
+    /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only). `clips`:
+    /// the folder is opened for its video clips (`ClipLayout`); otherwise
+    /// videos are other files.
+    public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = defaultInFlight, dngIsRAW: Bool = false, clips: Bool = false,
                              clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
                              progress: @escaping @Sendable (IndexProgress) -> Void = { _ in }) async throws -> ShootIndex {
         var names: [String] = []
@@ -99,10 +103,17 @@ public enum Indexer {
             // An empty first listing is a known iOS quirk: list once more.
             if !names.isEmpty || attempt == 1 { break }
         }
-        let photos = PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) }, dngIsRAW: dngIsRAW)
+        let photos: [Photo], otherFiles: Int
+        if clips {
+            let top = names
+            let layout = await BlockingIO.run { try? ClipLayout.find(in: folder, names: top, using: fs) }
+            guard let layout else { throw IndexError.noPhotos }
+            (photos, otherFiles) = layout.photos()
+        } else {
+            photos = PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) }, dngIsRAW: dngIsRAW)
+            otherFiles = names.count - photos.reduce(0) { $0 + $1.files.count }
+        }
         guard !photos.isEmpty else { throw IndexError.noPhotos }
-        let inPhotos = photos.reduce(0) { $0 + files(of: $1).count }
-        let otherFiles = names.count - inPhotos
 
         var estimator = TimeLeftEstimator(total: photos.count, start: clock())
         progress(IndexProgress(done: 0, total: photos.count, secondsLeft: nil))
@@ -114,7 +125,7 @@ public enum Indexer {
                 let photo = photos[i]
                 // On Dispatch threads: a read stuck on a dropped share must not
                 // hold Swift's pool (the sidecar write queue runs there).
-                group.addTask { (i, await BlockingIO.run { indexPhoto(photo, in: folder, using: fs) }) }
+                group.addTask { (i, await BlockingIO.run { photo.clip == nil ? indexPhoto(photo, in: folder, using: fs) : indexClip(photo, in: folder, using: fs) }) }
                 next += 1
             }
             while next < min(inFlight, photos.count) { add() }
@@ -128,10 +139,6 @@ public enum Indexer {
             }
         }
         return ShootIndex(folder: folder, photos: results.compactMap { $0 }, otherFiles: otherFiles)
-    }
-
-    private static func files(of photo: Photo) -> [PhotoFile] {
-        [photo.raw, photo.compressed, photo.sidecar, photo.voiceMemo].compactMap { $0 } + photo.ignored
     }
 
     /// One photo: fingerprints, header, sidecar. Never throws: what can't be
@@ -177,22 +184,90 @@ public enum Indexer {
             }
         }
 
-        var sidecar = SidecarState.none
-        if let file = photo.sidecar {
-            do {
-                let data = try fs.read(file.url(in: folder), offset: 0, length: 16 * 1024 * 1024 + 1)
-                sidecar = .fields(try SidecarEditor.read(data))
-            } catch let refusal as SidecarEditor.Refusal {
-                sidecar = .unreadable(refusal.description)
-            } catch {
-                sidecar = .unreadable("\(error)")
-            }
-        }
         return IndexedPhoto(photo: photo, metadata: header?.metadata, thumbnail: header?.thumbnail,
-                            embeddedJPEGs: header?.embeddedJPEGs ?? [], sidecar: sidecar,
+                            embeddedJPEGs: header?.embeddedJPEGs ?? [], sidecar: readSidecar(photo.sidecar, in: folder, using: fs),
                             problem: problems.isEmpty ? nil : problems.joined(separator: "; "),
                             // What identifies it: the RAW's size (else the HIF/JPG's) and the header's capture time.
                             unidentified: headerFailed || photo.mainFile.map { noSize.contains($0.name) } ?? false)
+    }
+}
+
+extension Indexer {
+    static func readSidecar(_ file: PhotoFile?, in folder: URL, using fs: some FileSystem) -> SidecarState {
+        guard let file else { return .none }
+        do {
+            let data = try fs.read(file.url(in: folder), offset: 0, length: 16 * 1024 * 1024 + 1)
+            return .fields(try SidecarEditor.read(data))
+        } catch let refusal as SidecarEditor.Refusal {
+            return .unreadable(refusal.description)
+        } catch {
+            return .unreadable("\(error)")
+        }
+    }
+
+    /// The camera's clip thumbnails keep their header and small JPEG within this.
+    static let clipThumbnailPrefix = 16 * 1024
+
+    /// One clip: its files, what its MP4 says about it, the camera's
+    /// thumbnail, and its sidecar. A few small reads, never the video.
+    /// A proxy or thumbnail whose content says it's another clip's (two
+    /// cards' files merged into one folder) isn't used. Never throws, as
+    /// `indexPhoto`.
+    static func indexClip(_ photo: Photo, in folder: URL, using fs: some FileSystem) -> IndexedPhoto {
+        guard var clip = photo.clip else { return indexPhoto(photo, in: folder, using: fs) }
+        var problems: [String] = [], ignored = photo.ignored
+        var unidentified = false
+        /// `file` with its size and time; nil when they can't be looked up.
+        func lookUp(_ file: PhotoFile?) -> PhotoFile? {
+            guard var file, let found = try? fs.fingerprint(of: file.url(in: folder)) else { return nil }
+            file.fingerprint = found
+            return file
+        }
+        func drop(_ slot: WritableKeyPath<Clip, PhotoFile?>) {
+            if let file = clip[keyPath: slot] { ignored.append(file) }
+            clip[keyPath: slot] = nil
+        }
+
+        var header: ClipHeader?
+        do {
+            let size = try fs.fingerprint(of: clip.main.url(in: folder)).size
+            header = try ClipReader.header(clip.main.url(in: folder), size: size, info: clip.info?.url(in: folder), using: fs)
+            if header == nil { problems.append("not a video PhotoX can read") }
+        } catch {
+            problems.append("\(error)")
+        }
+        // Looked up after the read: a read that downloads the file (a
+        // cloud-backed folder) may give it a new modification time.
+        if let main = lookUp(clip.main) { clip.main = main } else { unidentified = true }
+        if header == nil { unidentified = true }
+
+        if let proxy = clip.proxy {
+            // Same recording, or it isn't used: another clip's proxy must
+            // never play while this one is rated.
+            if let found = lookUp(proxy), let mine = header?.info.clipID,
+               (try? ClipReader.clipID(found.url(in: folder), size: found.fingerprint.size, using: fs)) == mine {
+                clip.proxy = found
+            } else {
+                drop(\.proxy)
+            }
+        }
+        var thumbnail: Data?
+        if let file = clip.thumbnail {
+            let picture = try? MetadataReader.header(file.url(in: folder), using: fs, prefixLength: clipThumbnailPrefix)
+            if let mine = header?.metadata.captureTime, picture?.metadata.captureTime?.isSameSecond(as: mine) != true {
+                drop(\.thumbnail)
+            } else {
+                thumbnail = picture?.thumbnail
+                clip.thumbnail = lookUp(file) ?? file
+            }
+        }
+        clip.info = lookUp(clip.info) ?? clip.info
+        ignored = ignored.map { lookUp($0) ?? $0 }
+        let sidecar = photo.sidecar.map { lookUp($0) ?? $0 }
+        let indexed = Photo(stem: photo.stem, sidecar: sidecar, ignored: ignored, clip: clip)
+        return IndexedPhoto(photo: indexed, metadata: header?.metadata, thumbnail: thumbnail, clip: header?.info, embeddedJPEGs: [],
+                            sidecar: readSidecar(sidecar, in: folder, using: fs),
+                            problem: problems.isEmpty ? nil : problems.joined(separator: "; "), unidentified: unidentified)
     }
 }
 

@@ -11,7 +11,8 @@ public enum PhotoGrouping {
     /// Photos in file-name order, ignoring case. Names with no image file
     /// (a sidecar or voice memo alone) aren't photos. `dngIsRAW`: `.dng`
     /// files are RAWs (the demo shoot only; see `PhotoFile.Role.raw`).
-    public static func photos(from files: [FileFingerprint], dngIsRAW: Bool = false) -> [Photo] {
+    /// `folder`: the subfolder the files are in (`PhotoFile.folder`).
+    public static func photos(from files: [FileFingerprint], dngIsRAW: Bool = false, folder: String = "") -> [Photo] {
         struct Slot {
             var raws: [PhotoFile] = []
             var compressed: [PhotoFile] = []
@@ -19,12 +20,17 @@ public enum PhotoGrouping {
             var memos: [PhotoFile] = []
             var ignored: [PhotoFile] = []
         }
+        // The camera's thumbnail of a clip beside it (`C0001T01.JPG`) isn't a photo.
+        let videos = Set(files.compactMap { file -> String? in
+            if case .video(let stem)? = ClipFileName(file.name) { stem.lowercased() } else { nil }
+        })
         var slots: [String: Slot] = [:]
         for fingerprint in files where isVisible(fingerprint.name) {
             let name = fingerprint.name
             guard let role = PhotoFile.Role(fileName: name, dngIsRAW: dngIsRAW), let dot = name.lastIndex(of: ".") else { continue }
+            if !videos.isEmpty, case .thumbnail(let clip)? = ClipFileName(name), videos.contains(clip.lowercased()) { continue }
             var stem = String(name[..<dot])
-            let file = PhotoFile(fingerprint: fingerprint, role: role)
+            let file = PhotoFile(fingerprint: fingerprint, role: role, folder: folder)
             // `<stem>.ARW.xmp` (some apps): noted with the photo, not used.
             if role == .sidecar, let inner = stem.lastIndex(of: "."),
                PhotoFile.Role(fileName: stem, dngIsRAW: dngIsRAW).map({ $0 == .raw || $0 == .compressed }) == true {
@@ -37,6 +43,7 @@ public enum PhotoGrouping {
             case .compressed: slots[stem.lowercased(), default: Slot()].compressed.append(file)
             case .sidecar: slots[stem.lowercased(), default: Slot()].sidecars.append(file)
             case .voiceMemo: slots[stem.lowercased(), default: Slot()].memos.append(file)
+            case .video, .proxy, .clipThumbnail, .clipInfo: break   // never from a name
             }
         }
         var photos: [Photo] = []

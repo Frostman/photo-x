@@ -17,6 +17,9 @@ public struct PhotoFile: Sendable, Hashable, Codable {
         case sidecar
         /// `<stem>.WAV`, the camera's voice memo.
         case voiceMemo
+        /// A video clip's files (`Clip`): only where clips are asked for, so
+        /// `init(fileName:)` never says these.
+        case video, proxy, clipThumbnail, clipInfo
 
         /// The role a file name's extension implies (any case), or nil for
         /// files that aren't part of a photo. `dngIsRAW`: `.dng` is a RAW

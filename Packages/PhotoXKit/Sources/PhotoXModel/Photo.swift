@@ -14,20 +14,24 @@ public struct Photo: Sendable, Hashable, Identifiable {
     /// The existing sidecar, under its name on disk (any case).
     public var sidecar: PhotoFile?
     public var voiceMemo: PhotoFile?
+    /// Set when this is a video clip, not a photo: then there's no RAW or
+    /// HIF/JPG. Scores, sidecar and place in the shoot work the same.
+    public let clip: Clip?
     /// Files of this photo PhotoX doesn't use: a JPG next to a HIF, or a
     /// sidecar named `<stem>.ARW.xmp`.
     public var ignored: [PhotoFile]
 
     public init(stem: String, raw: PhotoFile? = nil, compressed: PhotoFile? = nil, sidecar: PhotoFile? = nil,
-                voiceMemo: PhotoFile? = nil, ignored: [PhotoFile] = []) {
+                voiceMemo: PhotoFile? = nil, ignored: [PhotoFile] = [], clip: Clip? = nil) {
         self.stem = stem
-        folder = (raw ?? compressed)?.folder ?? ""
+        folder = (raw ?? compressed ?? clip?.main)?.folder ?? ""
         id = Self.id(folder: folder, stem: stem)
         self.raw = raw
         self.compressed = compressed
         self.sidecar = sidecar
         self.voiceMemo = voiceMemo
         self.ignored = ignored
+        self.clip = clip
     }
 
     /// Stems match ignoring case, so this is unique within a folder; a
@@ -44,9 +48,15 @@ public struct Photo: Sendable, Hashable, Identifiable {
     /// The file metadata and thumbnails come from: HIF/JPG, else the ARW.
     public var mainImage: PhotoFile? { compressed ?? raw }
 
-    /// The file that identifies the photo: the RAW, else the HIF/JPG. A
-    /// sidecar is written only while this one is still what was indexed.
-    public var mainFile: PhotoFile? { raw ?? compressed }
+    /// The file that identifies the photo: the RAW, else the HIF/JPG, else
+    /// the clip's full video. A sidecar is written only while this one is
+    /// still what was indexed.
+    public var mainFile: PhotoFile? { raw ?? compressed ?? clip?.main }
+
+    /// Every file of it, used or not.
+    public var files: [PhotoFile] {
+        [raw, compressed].compactMap { $0 } + (clip?.files ?? []) + [sidecar, voiceMemo].compactMap { $0 } + ignored
+    }
 
     /// The sidecar's file name: the existing one, or `<stem>.xmp`.
     public var sidecarName: String { sidecar?.name ?? stem + ".xmp" }
