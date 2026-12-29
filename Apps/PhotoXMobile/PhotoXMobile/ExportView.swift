@@ -327,7 +327,7 @@ struct ExportView: View {
             targetRow(target)
             if let progress = model.readingProgress { readingTarget(progress) }
             if model.sameFolder {
-                Text("That’s the folder these photos are in. Choose another one.")
+                Text("That’s the folder that’s open, or one inside it. Choose another one.")
                     .font(.caption).foregroundStyle(.red)
                     .accessibilityIdentifier("export.sameFolder")
             } else if let problem = model.targetProblem {

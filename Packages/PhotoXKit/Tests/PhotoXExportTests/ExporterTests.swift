@@ -284,11 +284,24 @@ struct ExporterTests {
         let link = s.root.appending(path: "link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: s.source)
         #expect(fs.isSameFolder(link, as: s.source))
-        for target in [s.source, sameByOtherPath, link] {
+        // Nor into a folder anywhere inside it, however it's reached.
+        let inside = s.source.appending(path: "Selects/Best", directoryHint: .isDirectory), beside = s.root.appending(path: "100MSDCF 2", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: beside, withIntermediateDirectories: true)
+        let insideLink = s.root.appending(path: "inside")
+        try FileManager.default.createSymbolicLink(at: insideLink, withDestinationURL: inside)
+        #expect(!fs.isFolder(s.root, in: s.source) && !fs.isFolder(s.target, in: s.source) && !fs.isFolder(beside, in: s.source))
+        #expect(!fs.isSameFolder(inside, as: s.source))
+        for target in [s.source, sameByOtherPath, link, inside, insideLink, inside.deletingLastPathComponent(), link.appending(path: "Selects")] {
+            #expect(fs.isFolder(target, in: s.source) && fs.isFolder(target, in: link), "\(target.path)")
             let outcome = Exporter.run(plan([a]), from: s.source, to: target, check: empty, confirmed: empty.conflicts, choice: .skip, read: fs, write: fs)
-            #expect(outcome.copied == 0 && outcome.failure?.contains("folder these photos are in") == true)
+            #expect(outcome.copied == 0 && outcome.failure?.contains("folder that’s open") == true)
         }
-        #expect(s.names(in: s.source) == ["DSC00001.HIF"])
+        #expect(s.names(in: s.source) == ["DSC00001.HIF", "Selects"] && s.names(in: inside) == [])
+        // The folder it's in is fine, and so is one whose name only starts the same.
+        for target in [s.root, beside] {
+            #expect(Exporter.run(plan([a]), from: s.source, to: target, check: empty, confirmed: [], choice: .skip, read: fs, write: fs).copied == 1)
+        }
     }
 
     @Test func leavesEverythingElseAloneEvenUnfinishedCopies() throws {
@@ -396,6 +409,7 @@ struct SmallDisk: ExportFileSystem {
     func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
     func isSameFolder(_ target: URL, as source: URL) -> Bool { base.isSameFolder(target, as: source) }
+    func isFolder(_ target: URL, in source: URL) -> Bool { base.isFolder(target, in: source) }
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
         try base.withExportFolder(target, from: source) { try body(Limited(inner: $0, free: free)) }
     }
@@ -463,6 +477,7 @@ final class Probe: ExportFileSystem, @unchecked Sendable {
         return data
     }
     func isSameFolder(_ target: URL, as source: URL) -> Bool { base.isSameFolder(target, as: source) }
+    func isFolder(_ target: URL, in source: URL) -> Bool { base.isFolder(target, in: source) }
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
         try base.withExportFolder(target, from: source, body)
     }

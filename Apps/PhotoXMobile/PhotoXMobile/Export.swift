@@ -419,7 +419,7 @@ final class ExportModel {
             guard mine == generation else { return }
             let result = await BlockingIO.run { () -> (Bool, Result<Exporter.Reading, FileSystemError>, Int64?) in
                 let empty = Exporter.Reading(listing: .init(files: [], leftovers: []), owners: TargetOwners())
-                if write.isSameFolder(target, as: folder) { return (true, .success(empty), nil) }
+                if write.isFolder(target, in: folder) { return (true, .success(empty), nil) }
                 // Free space as the run reads it (the folder is only opened).
                 let free = try? write.withExportFolder(target, from: folder) { try $0.availableBytes() }
                 do throws(FileSystemError) {

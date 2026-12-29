@@ -471,6 +471,11 @@ extension SMBServerTests {
         // entry for the same server.
         #expect(write.isSameFolder(target, as: target))
         #expect(throws: FileSystemError.self) { try write.withExportFolder(target, from: target) { _ in } }
+        // Nor one inside it.
+        let inside = target.appending(path: "Selects")
+        #expect(write.isFolder(inside, in: target) && write.isFolder(target, in: target) && !write.isSameFolder(inside, as: target))
+        #expect(!write.isFolder(target, in: inside) && !write.isFolder(target.deletingLastPathComponent().appending(path: outName + " 2"), in: target))
+        #expect(throws: FileSystemError.self) { try write.withExportFolder(inside, from: target) { _ in } }
         let t = SMBTestServer.target!
         let again = SavedServer(name: "Same server", host: t.server.host, port: t.server.port, user: t.server.user)
         s.app.serverStore.save(again)
@@ -498,6 +503,13 @@ struct SameFolderBothRoutesTests {
             AppFileSystem.sameShare(mountSource: source, mountPoint: mount, folder: folder, host: host, place: place)
         }
         #expect(same("smb://editor@nas.local/Shoots", mount + "/2026/12-20 Shoot"))
+        // One inside the other, either way round.
+        func inside(_ folder: String, _ which: AppFileSystem.Inside) -> Bool {
+            AppFileSystem.sameShare(mountSource: "smb://editor@nas.local/Shoots", mountPoint: mount, folder: folder, host: "nas.local", place: place, orInside: which)
+        }
+        #expect(inside(mount + "/2026/12-20 Shoot/Selects", .folder) && inside(mount + "/2026/12-20 Shoot", .folder))
+        #expect(!inside(mount + "/2026/12-20 Shoot 2", .folder) && !inside(mount + "/2026", .folder) && !inside(mount + "/2026/12-20 Shoot/Selects", .place))
+        #expect(inside(mount + "/2026", .place) && inside(mount, .place) && !inside(mount + "/2026/12-20 Shoot/Selects", .neither))
         #expect(same("smb://editor@NAS.local/shoots", mount + "/2026/12-20 shoot/"))
         #expect(!same("smb://editor@nas.local/Shoots", mount + "/2026"))
         #expect(!same("smb://editor@nas.local/Archive", mount + "/2026/12-20 Shoot"))

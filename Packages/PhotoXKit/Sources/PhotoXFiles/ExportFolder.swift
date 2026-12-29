@@ -97,13 +97,18 @@ public protocol ExportFileSystem: FileSystem {
     /// the volume reports none. A folder that can't be opened is not.
     func isSameFolder(_ target: URL, as source: URL) -> Bool
 
-    /// Opens `target`, refuses it if it's `source` (`FileSystemError` with
-    /// operation `.target` and `EPERM`), runs `body`, and closes it.
+    /// Whether `target` is `source` or a folder anywhere inside it, however
+    /// each was reached: Export never writes there.
+    func isFolder(_ target: URL, in source: URL) -> Bool
+
+    /// Opens `target`, refuses it if it's `source` or inside it
+    /// (`FileSystemError` with operation `.target` and `EPERM`), runs
+    /// `body`, and closes it.
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T
 }
 
 extension FileSystemError {
-    /// The export target is the folder the photos are in.
+    /// The export target is the folder the photos are in, or inside it.
     public static func sameFolder(_ target: URL) -> FileSystemError {
         FileSystemError(.target, name: target.lastPathComponent, code: EPERM)
     }
@@ -127,46 +132,73 @@ extension LocalFileSystem: ExportFileSystem {
         return Self.same(t, s, target, source)
     }
 
+    public func isFolder(_ target: URL, in source: URL) -> Bool {
+        let t = Darwin.open(target.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard t >= 0 else { return Self.isPath(Self.path(target), in: Self.path(source)) }
+        defer { Darwin.close(t) }
+        return Self.isOpen(t, target, in: source)
+    }
+
+    /// `isFolder(_:in:)` for the open folder `t`. Two ways, either is
+    /// enough: up from it folder by folder (iOS lets the app open the ones
+    /// under a folder it was given, whatever path it took), and the paths.
+    private static func isOpen(_ t: Int32, _ target: URL, in source: URL) -> Bool {
+        if isPath(path(target), in: path(source)) { return true }
+        let s = Darwin.open(source.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard s >= 0 else { return false }
+        defer { Darwin.close(s) }
+        if let there = realPath(t), let here = realPath(s), isPath(there, in: here) { return true }
+        var fd = dup(t)
+        defer { if fd >= 0 { Darwin.close(fd) } }
+        for _ in 0 ..< 256 where fd >= 0 {
+            if sameFile(fd, s) { return true }
+            let up = openat(fd, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            // The top is its own parent.
+            let top = up >= 0 && sameFile(up, fd)
+            Darwin.close(fd)
+            fd = up
+            if top { break }
+        }
+        return false
+    }
+
+    private static func isPath(_ path: String, in folder: String) -> Bool {
+        path == folder || path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")
+    }
+
     public func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
         let fd = Darwin.open(target.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw FileSystemError(.open, name: target.lastPathComponent, code: errno) }
         let folder = LocalExportFolder(fd: fd, run: ExportName.newRun())
         defer { folder.close() }
-        let s = Darwin.open(source.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        if s >= 0 {
-            defer { Darwin.close(s) }
-            if Self.same(fd, s, target, source) { throw FileSystemError.sameFolder(target) }
-        } else if Self.samePath(target, source) {
-            throw FileSystemError.sameFolder(target)
-        }
+        if Self.isOpen(fd, target, in: source) { throw FileSystemError.sameFolder(target) }
         return try body(folder)
     }
 
     /// One folder: the same device and file number (when the volume has
     /// real file numbers), or the same path.
     private static func same(_ a: Int32, _ b: Int32, _ aURL: URL, _ bURL: URL) -> Bool {
-        var sa = stat(), sb = stat()
-        if fstat(a, &sa) == 0, fstat(b, &sb) == 0, sa.st_ino != 0, sb.st_ino != 0,
-           sa.st_dev == sb.st_dev, sa.st_ino == sb.st_ino {
-            return true
-        }
+        if sameFile(a, b) { return true }
         // Different numbers can still be one folder where a share reports
         // none or made-up ones: the paths decide then.
-        return samePath(aURL, bURL) || sameRealPath(a, b)
-    }
-
-    private static func samePath(_ a: URL, _ b: URL) -> Bool {
-        a.standardizedFileURL.resolvingSymlinksInPath().path == b.standardizedFileURL.resolvingSymlinksInPath().path
-    }
-
-    private static func sameRealPath(_ a: Int32, _ b: Int32) -> Bool {
-        func path(_ fd: Int32) -> String? {
-            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-            guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
-            return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        }
-        guard let pa = path(a), let pb = path(b) else { return false }
+        if samePath(aURL, bURL) { return true }
+        guard let pa = realPath(a), let pb = realPath(b) else { return false }
         return pa == pb
+    }
+
+    private static func sameFile(_ a: Int32, _ b: Int32) -> Bool {
+        var sa = stat(), sb = stat()
+        return fstat(a, &sa) == 0 && fstat(b, &sb) == 0 && sa.st_ino != 0 && sb.st_ino != 0
+            && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino
+    }
+
+    private static func path(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+    private static func samePath(_ a: URL, _ b: URL) -> Bool { path(a) == path(b) }
+
+    private static func realPath(_ fd: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }
 

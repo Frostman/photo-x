@@ -114,32 +114,52 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
         return local.isSameFolder(target, as: source)
     }
 
+    /// The same, also when `target` is anywhere inside `source`.
+    func isFolder(_ target: URL, in source: URL) -> Bool {
+        let a = SMBLocation(target), b = SMBLocation(source)
+        if let a, let b { return sameServerFolder(a, b, orInside: true) }
+        if let place = a ?? b { return filesShare(a == nil ? target : source, is: place, orInside: a == nil ? .folder : .place) }
+        if SMBLocation.isServerURL(target) || SMBLocation.isServerURL(source) { return false }
+        return local.isFolder(target, in: source)
+    }
+
     /// Two server folders: the same saved server's, or two saved servers
     /// that are one machine (the same pinned ID, or the same address), with
-    /// the same share and path, ignoring case. Refusing too much is fine.
-    private func sameServerFolder(_ a: SMBLocation, _ b: SMBLocation) -> Bool {
-        guard a.share.lowercased() == b.share.lowercased(), a.path.lowercased() == b.path.lowercased() else { return false }
+    /// the same share and path, ignoring case (`orInside`: or `a` inside
+    /// `b`). Refusing too much is fine.
+    private func sameServerFolder(_ a: SMBLocation, _ b: SMBLocation, orInside: Bool = false) -> Bool {
+        guard a.share.lowercased() == b.share.lowercased(),
+              Self.isPath(a.path.lowercased(), b.path.lowercased(), orInside: orInside) else { return false }
         if a.server == b.server { return true }
         guard let one = servers.server(a.server), let other = servers.server(b.server) else { return false }
         if let id = one.serverID, id == other.serverID { return true }
         return one.host.lowercased() == other.host.lowercased() && one.port == other.port
     }
 
+    /// `path` is `other`, or a path inside it; "" is the share's top level.
+    private static func isPath(_ path: String, _ other: String, orInside: Bool) -> Bool {
+        path == other || orInside && (other.isEmpty || path.hasPrefix(other + "/"))
+    }
+
+    /// Which of the two may be inside the other.
+    enum Inside { case neither, folder, place }
+
     /// Whether `folder`, on a share the Files app mounted, is `place`.
-    private func filesShare(_ folder: URL, is place: SMBLocation) -> Bool {
+    private func filesShare(_ folder: URL, is place: SMBLocation, orInside: Inside = .neither) -> Bool {
         guard folder.isFileURL, let server = servers.server(place.server) else { return false }
         var s = statfs()
         guard statfs(folder.path, &s) == 0, s.f_flags & UInt32(MNT_LOCAL) == 0 else { return false }
         let source = withUnsafeBytes(of: &s.f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         let mountPoint = withUnsafeBytes(of: &s.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         return Self.sameShare(mountSource: source, mountPoint: mountPoint, folder: folder.path,
-                              host: server.host, place: place)
+                              host: server.host, place: place, orInside: orInside)
     }
 
     /// The Files mount (`smb://user@host/share` at `mountPoint`) holding
     /// `folder` is `place` on a server reached as `host`: the same host as
     /// typed, share and path, ignoring case.
-    static func sameShare(mountSource: String, mountPoint: String, folder: String, host: String, place: SMBLocation) -> Bool {
+    static func sameShare(mountSource: String, mountPoint: String, folder: String, host: String, place: SMBLocation,
+                          orInside: Inside = .neither) -> Bool {
         guard let mount = FolderDetails.mountSource(mountSource), let share = mount.share else { return false }
         func clean(_ path: String) -> String { path.split(separator: "/").joined(separator: "/").lowercased() }
         let base = clean(mountPoint), full = clean(folder)
@@ -149,18 +169,21 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
         // A mount of a folder inside the share: its path comes first.
         let mounted = shareParts.dropFirst().joined(separator: "/")
         let path = [mounted, inside].filter { !$0.isEmpty }.joined(separator: "/")
-        return mount.server.lowercased() == host.lowercased()
-            && shareParts.first == place.share.lowercased()
-            && path == clean(place.path)
+        guard mount.server.lowercased() == host.lowercased(), shareParts.first == place.share.lowercased() else { return false }
+        return switch orInside {
+        case .neither: path == clean(place.path)
+        case .folder: isPath(path, clean(place.path), orInside: true)
+        case .place: isPath(clean(place.path), path, orInside: true)
+        }
     }
 
     /// Export into a folder on a saved server (SR18), on connections of
-    /// its own, never into the photos' own folder; a local target as
-    /// always.
+    /// its own, never into the photos' own folder or one inside it; a
+    /// local target as always.
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
         // Every pair, local, server or mixed (a Files share and a server
         // folder, SR10), is refused here, the run's own gate.
-        if isSameFolder(target, as: source) { throw FileSystemError.sameFolder(target) }
+        if isFolder(target, in: source) { throw FileSystemError.sameFolder(target) }
         guard let location = try Self.location(target, .target) else {
             let localSource = source.isFileURL ? source : URL(fileURLWithPath: "/", isDirectory: true).appending(path: UUID().uuidString)
             return try local.withExportFolder(target, from: localSource, body)

@@ -334,7 +334,7 @@ public enum Exporter {
                 }
             }
         } catch let error as FileSystemError where error.isSameFolder {
-            outcome.failure = "That's the folder these photos are in. Choose another one."
+            outcome.failure = "That’s the folder that’s open, or one inside it. Choose another one."
         } catch let error as FileSystemError {
             outcome.failure = "Couldn't export: \(error)."
         } catch {

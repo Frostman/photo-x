@@ -785,6 +785,7 @@ final class HeldLookup: ExportFileSystem, @unchecked Sendable {
     }
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
     func isSameFolder(_ target: URL, as source: URL) -> Bool { base.isSameFolder(target, as: source) }
+    func isFolder(_ target: URL, in source: URL) -> Bool { base.isFolder(target, in: source) }
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
         try base.withExportFolder(target, from: source, body)
     }
@@ -861,6 +862,7 @@ final class RecordingQueues: ExportFileSystem, @unchecked Sendable {
     func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { note(); return try base.fingerprint(of: file) }
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { note(); return try base.read(file, offset: offset, length: length) }
     func isSameFolder(_ target: URL, as source: URL) -> Bool { note(); return base.isSameFolder(target, as: source) }
+    func isFolder(_ target: URL, in source: URL) -> Bool { note(); return base.isFolder(target, in: source) }
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
         note()
         return try base.withExportFolder(target, from: source, body)
@@ -876,6 +878,7 @@ struct SmallDisk: ExportFileSystem {
     func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try base.fingerprint(of: file) }
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
     func isSameFolder(_ target: URL, as source: URL) -> Bool { base.isSameFolder(target, as: source) }
+    func isFolder(_ target: URL, in source: URL) -> Bool { base.isFolder(target, in: source) }
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
         try base.withExportFolder(target, from: source) { try body(Limited(inner: $0, free: free)) }
     }
