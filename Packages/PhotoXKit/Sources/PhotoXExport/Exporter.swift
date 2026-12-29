@@ -166,6 +166,8 @@ public enum Exporter {
         public var bytes: Int64 = 0
         /// Copied over a different file of the same name, as the user confirmed.
         public var replaced = 0
+        /// Of those, sidecars of photos that were there already and stayed.
+        public var updatedSidecars = 0
         /// Already there unchanged.
         public var identical = 0
         /// Old sidecars of replaced photos, deleted as the user confirmed.
@@ -489,6 +491,7 @@ public enum Exporter {
                 outcome.bytes += file.fingerprint.size
                 outcome.expected.append(ExpectedFile(fingerprint: written[i], role: file.role, captureTime: photo.item.captureTime, copied: true))
                 if over { outcome.replaced += 1 }
+                if over, photo.replacing?.replacesImage == false { outcome.updatedSidecars += 1 }
                 state.filesDone += 1
                 progress(state)
             }

@@ -54,9 +54,10 @@ public struct PhotoConflict: Sendable, Equatable {
 
     public var canReplace: Bool { inTheWay.isEmpty }
 
-    /// The conflict the user said yes to, unchanged in the target.
+    /// The conflict the user said yes to, unchanged on both sides: a rating
+    /// changed since is another change than the one they saw.
     func isSame(as other: PhotoConflict) -> Bool {
-        id == other.id && kind == other.kind && there == other.there && overwritten == other.overwritten && removed == other.removed
+        id == other.id && files == other.files && kind == other.kind && there == other.there && overwritten == other.overwritten && removed == other.removed
             && inTheWay == other.inTheWay
     }
 }

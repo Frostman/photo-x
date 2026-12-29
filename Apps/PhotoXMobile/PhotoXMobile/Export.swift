@@ -88,6 +88,14 @@ final class ExportModel {
     private(set) var check: TargetCheck?
     /// Whose the files under the photos' names in the target are.
     private var owners = TargetOwners()
+    /// What putting ours over the .xmp there would change, for each one that
+    /// differs of photos that are there already; nil while they're read.
+    private(set) var changes: [SidecarChange]?
+    /// Both sides' .xmp files are being read to compare them.
+    var isComparing: Bool { destination == .folder && changes == nil && check?.sidecarPairs.isEmpty == false }
+    /// Those read so far (by both files' size and date), and the reading.
+    private var compared: [SidecarChange.Pair: SidecarChange] = [:]
+    private var comparing: StopFlag?
     /// Set to drop the reading of the target under way.
     private var reading: StopFlag?
 
@@ -162,6 +170,30 @@ final class ExportModel {
         everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:], captureTimes: captureTimes)
         check = listing.map { TargetCheck(plan, listing: $0, owners: owners) }
         photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
+        compareSidecars()
+    }
+
+    /// Reads the .xmp files that differ, ours and the ones there (a few KB
+    /// each, only those), to say which ratings change.
+    private func compareSidecars() {
+        comparing?.set(true)
+        comparing = nil
+        guard destination == .folder else { return changes = nil }
+        let pairs = check?.sidecarPairs ?? [], new = pairs.filter { compared[$0] == nil }
+        guard !new.isEmpty, let target else { return changes = pairs.compactMap { compared[$0] } }
+        changes = nil
+        let cancelled = StopFlag()
+        comparing = cancelled
+        let folder = folder, read = read
+        Task {
+            let found = await SidecarChange.compare(new, from: folder, in: target, using: read, shouldStop: { cancelled.isSet })
+            // What was read is kept, also when a newer comparison took over
+            // (scores can land one by one); one that couldn't be read is
+            // tried again the next time.
+            if target == self.target { compared.merge(found.filter { $0.value.kind != .unreadable }) { _, now in now } }
+            guard !cancelled.isSet else { return }
+            changes = pairs.compactMap { found[$0] ?? compared[$0] }
+        }
     }
 
     /// Score changes landed (or failed) while the page is open: the shown
@@ -255,6 +287,7 @@ final class ExportModel {
         target = url
         targetLocation = SMBLocation(url).map { FolderLocation(kind: .networkShare, volumeName: $0.share) } ?? FolderLocation.of(url)
         targetDetails = nil
+        compared = [:]
         rescan()
     }
 
@@ -274,6 +307,8 @@ final class ExportModel {
         listing = nil
         owners = TargetOwners()
         reading?.set(true)
+        comparing?.set(true)
+        changes = nil
         check = nil
         targetProblem = nil
         sameFolder = false
@@ -455,6 +490,8 @@ final class ExportModel {
     /// The target as the confirm alerts show it, frozen when the first one
     /// opened: only the conflicts they showed are skipped or replaced.
     private(set) var confirming: TargetCheck?
+    /// The rating changes they show; nil when they weren't read yet.
+    private(set) var confirmingChanges: [SidecarChange]?
     /// Choices that don't fit (then the alert doesn't offer them).
     private(set) var tooBig: [ConflictChoice: (need: Int64, free: Int64)] = [:]
 
@@ -467,6 +504,7 @@ final class ExportModel {
     /// Export needs a yes (`needsConfirmation`): freezes what the alert shows.
     func askToConfirm() {
         confirming = check
+        confirmingChanges = changes
         tooBig = [:]
         for choice in ConflictChoice.allCases { tooBig[choice] = bytesShort(choice) }
         confirmingUnsaved = Set(unsaved)
@@ -726,6 +764,7 @@ final class ExportModel {
         lookups += 1
         lookup?.set(true)
         reading?.set(true)
+        comparing?.set(true)
         waiting = nil
         releaseTarget()
     }

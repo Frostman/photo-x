@@ -1,4 +1,5 @@
 import PhotoXExport
+import PhotoXModel
 
 /// The words for an export's conflicts: what's skipped, replaced or deleted
 /// is always said with its names, before anything happens. Nothing is done
@@ -12,7 +13,17 @@ struct ConflictQuestion: Equatable {
     var choice: ConflictChoice
 
     /// The second question, for `choice` on what the first one showed.
-    init(_ check: TargetCheck, choice: ConflictChoice, target: String) {
+    /// `changes`: what differs in the .xmp files, when it was read.
+    init(_ check: TargetCheck, choice: ConflictChoice, target: String, changes: [SidecarChange]? = nil) {
+        // Only when it can say what changes; else the files are named below.
+        if let ratings = RatingsText(check, changes), changes?.count == ratings.n, choice != .skip {
+            self.choice = choice
+            replaces = true
+            title = "Update \(ratings.count) in “\(target)”?"
+            message = ratings.lines.joined(separator: "\n")
+            button = "Update"
+            return
+        }
         let going = check.conflicts.filter(choice.replaces), staying = check.conflicts.filter { !choice.replaces($0) }
         let changed = going.filter { $0.kind == .changed }.flatMap(\.overwritten)
         let others = going.filter { $0.kind == .otherPhoto }
@@ -23,6 +34,8 @@ struct ConflictQuestion: Equatable {
         }
         let removed = going.flatMap(\.removed)
         if !removed.isEmpty { parts.append("Deleted, \(removed.count == 1 ? "its old sidecar" : "their old sidecars"): \(Self.names(removed)).") }
+        let overwritten = Set(changed)
+        if let lost = RatingsText.lost((changes ?? []).filter { overwritten.contains($0.name) }) { parts.append(lost) }
         if !going.isEmpty { parts.append("This can’t be undone.") }
         let kept = staying.filter { $0.kind == .changed }.flatMap(\.overwritten)
         if !kept.isEmpty { parts.append("Kept as they are there: \(Self.names(kept)).") }
@@ -90,4 +103,108 @@ struct CheckedText: Equatable {
             }
         }
     }
+}
+
+/// The words when the photos there are the same ones and only their .xmp
+/// files differ: about ratings, not about photos that changed.
+struct RatingsText: Equatable {
+    /// How many .xmp files differ, and whether each is a rating or label.
+    let n: Int
+    let onlyScores: Bool
+    let changes: [SidecarChange]?
+    /// Photos exported, all there; or how many files are new.
+    let photos: Int
+    let newFiles: Int
+
+    /// nil when anything else differs, or nothing does.
+    init?(_ check: TargetCheck?, _ changes: [SidecarChange]?, photos: Int = 0) {
+        guard let check, check.onlySidecarsDiffer, check.sameNamed.isEmpty else { return nil }
+        n = check.sidecarPairs.count
+        self.changes = changes
+        self.photos = photos
+        onlyScores = Self.onlyScores(changes)
+        newFiles = check.files(.skip).count
+    }
+
+    static func onlyScores(_ changes: [SidecarChange]?) -> Bool {
+        guard let changes, !changes.isEmpty else { return false }
+        return changes.allSatisfy { if case .score = $0.kind { true } else { false } }
+    }
+
+    /// "4 ratings", or "4 .xmp files" when it isn't only that (or not known).
+    static func count(_ n: Int, _ changes: [SidecarChange]?) -> String {
+        "\(n.formatted()) \(onlyScores(changes) ? n == 1 ? "rating" : "ratings" : n == 1 ? ".xmp file" : ".xmp files")"
+    }
+
+    var count: String { Self.count(n, changes) }
+
+    /// "4 ratings are different".
+    var differ: String { "\(count) \(n == 1 ? "is" : "are") different" }
+
+    /// "All 60 photos are already here".
+    var allHere: String { photos == 1 ? "The photo is already here" : "All \(photos.formatted()) photos are already here" }
+
+    /// The first question.
+    func question(_ target: String) -> String { newFiles > 0 ? "Export into “\(target)”?" : "Update \(onlyScores ? "ratings" : ".xmp files") in “\(target)”?" }
+    /// "1 of them also has edits yours doesn’t."
+    var alsoLost: String? {
+        let lost = (changes ?? []).filter(\.losesEdits).count
+        guard lost > 0 else { return nil }
+        return n == 1 ? "It also has edits yours doesn’t." : "\(lost.formatted()) of them also \(lost == 1 ? "has" : "have") edits yours \(lost == 1 ? "doesn’t" : "don’t")."
+    }
+    var message: String {
+        let there = newFiles == 0 ? photos == 1 ? "The photo is already there." : "All \(photos.formatted()) photos are already there."
+            : "\(newFiles.formatted()) new \(newFiles == 1 ? "file is" : "files are") copied."
+        let what = onlyScores ? "a different rating or label" : "a different .xmp (rating, label or other edits)"
+        return "\(there) \(n.formatted()) \(newFiles == 0 ? "" : "already there ")\(n == 1 ? "has" : "have") \(what)." + (alsoLost.map { " " + $0 } ?? "")
+    }
+    var update: String { "Update \(count)" }
+    var keep: String { n == 1 ? "Keep the one there" : "Keep the ones there" }
+
+    /// The second one: what changes, photo by photo.
+    var lines: [String] {
+        var lines: [String] = []
+        if let changes {
+            let most = changes.count > ConflictQuestion.most ? ConflictQuestion.most - 1 : changes.count
+            lines = changes.prefix(most).map(Self.line)
+            if changes.count > most { lines.append("and \((changes.count - most).formatted()) more, all listed on the page under Details") }
+            if let lost = Self.lost(changes) { lines.append(lost) }
+        }
+        lines.append("The photos \(newFiles > 0 ? "already there " : "")aren’t touched. This can’t be undone.")
+        if newFiles > 0 { lines.append("\(newFiles.formatted()) new \(newFiles == 1 ? "file is" : "files are") copied too.") }
+        return lines
+    }
+
+    /// Edits there that ours don't have.
+    static func lost(_ changes: [SidecarChange]) -> String? {
+        let lost = changes.filter(\.losesEdits)
+        guard !lost.isEmpty else { return nil }
+        return "\(lost.count == 1 ? "1 .xmp there also has edits" : "\(lost.count.formatted()) .xmp files there also have edits") yours \(lost.count == 1 ? "doesn’t" : "don’t") (from Lightroom, for example). They’d be lost: \(ConflictQuestion.names(lost.map(\.stem)))."
+    }
+
+    /// "DSC04176: ★★★ → ★★★★★".
+    static func line(_ change: SidecarChange) -> String {
+        "\(change.stem): " + {
+            switch change.kind {
+            case .score(let from, let to): scores(from, to)
+            case .otherEdits: "same rating, other edits"
+            case .dateOnly: "same rating, saved at another time"
+            case .unreadable: "couldn’t be compared"
+            }
+        }()
+    }
+
+    /// Only the part that changes; both when both do.
+    static func scores(_ from: Score, _ to: Score) -> String {
+        let (a, b) = (rating(from), rating(to)), (x, y) = (label(from), label(to))
+        if a == b { return "\(x) → \(y)" }
+        if from.label == to.label { return "\(a) → \(b)" }
+        return "\(a), \(x) → \(b), \(y)"
+    }
+
+    private static func rating(_ score: Score) -> String {
+        score.isRejected ? "rejected" : score.rating == .unrated ? "unrated" : String(repeating: "★", count: score.rating.stars)
+    }
+
+    private static func label(_ score: Score) -> String { score.label.map { $0.rawValue } ?? "no label" }
 }

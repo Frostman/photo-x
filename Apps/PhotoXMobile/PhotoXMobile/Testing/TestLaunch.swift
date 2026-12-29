@@ -55,12 +55,12 @@ import UniformTypeIdentifiers
 ///   sidecar but an interrupted save's temp file that's a whole sidecar
 ///   (3★ Red, keywords), and once the shoot is open it's rated 5★: its
 ///   write finds the temp file, the sidecar's only copy (Restore it).
-/// - `-PhotoXExportTarget empty|existing|clash|complete|source`: the Export page starts
+/// - `-PhotoXExportTarget empty|existing|clash|complete|ratings|source`: the Export page starts
 ///   with a target chosen (no picker): a fresh empty folder in the app's
 ///   temp directory; one holding a copy of DSC00001.HIF (identical), a
 ///   different DSC00001.xmp and notes.txt; the same, but with another
 ///   photo's DSC00002.ARW for the sidecar; one holding every file of the
-///   shoot; or the shoot's own folder.
+///   shoot; the same, but DSC00001.xmp with 5★ Red; or the shoot's own folder.
 /// - `-PhotoXExportCheck missing|gone`: once the files are copied, and
 ///   before they're checked, DSC00004.HIF is removed from the target, or the
 ///   target itself.
@@ -556,10 +556,14 @@ enum TestLaunch {
         let dir = fm.temporaryDirectory.appendingPathComponent("PhotoXExport-target", isDirectory: true)
         try? fm.removeItem(at: dir)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        if kind == "complete" {
+        if kind == "complete" || kind == "ratings" {
             for name in (try? fm.contentsOfDirectory(atPath: model.folder.path)) ?? [] {
                 try? fm.copyItem(at: model.folder.appendingPathComponent(name), to: dir.appendingPathComponent(name))
             }
+        }
+        if kind == "ratings" {
+            let sidecar = dir.appendingPathComponent("DSC00001.xmp")
+            try? Data(sidecarText(rating: "5", label: "Red").utf8).write(to: sidecar)
         }
         if kind == "existing" || kind == "clash" {
             try? fm.copyItem(at: model.folder.appendingPathComponent("DSC00001.HIF"), to: dir.appendingPathComponent("DSC00001.HIF"))

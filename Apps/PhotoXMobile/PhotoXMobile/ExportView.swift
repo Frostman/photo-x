@@ -493,9 +493,37 @@ struct ExportView: View {
         .accessibilityIdentifier("export.allThere")
     }
 
+    /// Every photo is there, and only ratings (.xmp files) differ.
+    private var ratingsDiffer: RatingsText? {
+        guard model.sidecars != nil, let ratings = RatingsText(model.check, model.changes, photos: model.plan.items.count), ratings.newFiles == 0 else { return nil }
+        return ratings
+    }
+
+    private func ratingsCard(_ ratings: RatingsText) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "star.circle.fill").foregroundStyle(.tint).font(.title3)
+            VStack(alignment: .leading, spacing: 4) {
+                Group {
+                    Text(ratings.allHere).fontWeight(.semibold)
+                    Text(model.isComparing ? "Comparing ratings…" : [ratings.differ + ".", ratings.alsoLost].compactMap(\.self).joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                Button("Check Again") { model.rescan() }
+                    .font(.caption.weight(.semibold))
+                    .accessibilityIdentifier("export.checkAgain")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 14))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("export.ratingsDiffer")
+    }
+
     @ViewBuilder private func targetSummary(_ check: TargetCheck, leftovers: Int) -> some View {
-        let all = model.allThere
+        let all = model.allThere, ratings = ratingsDiffer
         if let all { allThereCard(all) }
+        if let ratings { ratingsCard(ratings) }
         if all != nil && Self.otherFiles(check) == 0 && leftovers == 0 {
             EmptyView()
         } else if check.isEmpty && leftovers == 0 {
@@ -504,7 +532,7 @@ struct ExportView: View {
         } else {
             // The folded line says what happens; the details only add to it.
             let other = Self.otherFiles(check)
-            Note(text: Self.targetLine(check, of: all == nil ? model.plan.files.count : nil, leftovers: leftovers), tint: .primary, open: $targetOpen, id: "export.targetSummary") {
+            Note(text: Self.targetLine(check, of: all == nil ? model.plan.files.count : nil, changes: model.changes, leftovers: leftovers), tint: .primary, open: $targetOpen, id: "export.targetSummary") {
                 VStack(alignment: .leading, spacing: 6) {
                     if !check.identical.isEmpty {
                         Text("**Already there**: same name, size and date, images with the same capture time too.")
@@ -514,13 +542,20 @@ struct ExportView: View {
                         let count = other > 0 ? "\(check.existingFiles.formatted()) files, " : ""
                         Text("**In the folder**: \(count)\(ExportModel.size(check.existingBytes))\(newest)")
                     }
-                    if !check.differing.isEmpty {
+                    if check.sidecarPairs.count > 0, let changes = model.changes {
+                        Text("**The photos are the same**, their .xmp files differ. There → yours:")
+                        // All of them: the question names only a few.
+                        Text(changes.map(RatingsText.line).joined(separator: "\n"))
+                        if let lost = RatingsText.lost(changes) { Text(lost).foregroundStyle(.orange) }
+                    }
+                    if check.differing.count > check.sidecarPairs.count {
                         Text("**Differ**: the same photo, but not the same file. Export asks first:").foregroundStyle(.orange)
-                        ForEach(Array(check.differing.prefix(20).enumerated()), id: \.offset) { _, d in
+                        let sidecars = Set(check.sidecarPairs.map(\.theirs.name)), differing = check.differing.filter { !sidecars.contains($0.theirs.name) }
+                        ForEach(Array(differing.prefix(20).enumerated()), id: \.offset) { _, d in
                             Text("\(Text(d.ours.name).monospaced()) \(ExportModel.size(d.ours.size)) · \(Self.date(d.ours.modificationTimeNanos)), there \(ExportModel.size(d.theirs.size)) · \(Self.date(d.theirs.modificationTimeNanos))")
                         }
-                        if check.differing.count > 20 {
-                            NameList(title: "And \(check.differing.count - 20) more", names: check.differing.dropFirst(20).map(\.ours.name), most: .max)
+                        if differing.count > 20 {
+                            NameList(title: "And \(differing.count - 20) more", names: differing.dropFirst(20).map(\.ours.name), most: .max)
                         }
                         let old = check.changed.flatMap(\.removed)
                         if !old.isEmpty { NameList(title: "Old sidecars Replace deletes", names: old, most: .max) }
@@ -539,13 +574,15 @@ struct ExportView: View {
         max(0, check.existingFiles - check.identical.count - check.differing.count)
     }
 
-    /// "32 of 284 already there · 4 differ · 5 other files"; without the
+    /// "32 of 284 already there · 4 ratings differ · 5 other files"; without the
     /// first part when the card above says that all are (`total` nil).
-    static func targetLine(_ check: TargetCheck, of total: Int?, leftovers: Int) -> String {
+    static func targetLine(_ check: TargetCheck, of total: Int?, changes: [SidecarChange]?, leftovers: Int) -> String {
         let other = otherFiles(check)
         var parts: [String] = []
         if let total, !check.identical.isEmpty { parts.append("\(check.identical.count.formatted()) of \(total.formatted()) already there") }
-        if !check.differing.isEmpty { parts.append("\(check.differing.count.formatted()) \(check.differing.count == 1 ? "differs" : "differ")") }
+        let sidecars = check.sidecarPairs.count, files = check.differing.count - sidecars
+        if sidecars > 0 { parts.append("\(RatingsText.count(sidecars, changes)) \(sidecars == 1 ? "differs" : "differ")") }
+        if files > 0 { parts.append("\(files.formatted()) \(files == 1 ? "file differs" : "files differ")") }
         if other > 0 { parts.append("\(other.formatted()) other \(other == 1 ? "file" : "files")") }
         if parts.isEmpty { parts.append("\(leftovers) unfinished \(leftovers == 1 ? "copy" : "copies")") }
         return parts.joined(separator: " · ")
@@ -566,10 +603,10 @@ struct ExportView: View {
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
-                .disabled(model.blocked != nil)
+                .disabled(model.blocked != nil || model.isComparing)
                 .accessibilityIdentifier("export.start")
                 // The card above says it already.
-                if let why = model.blocked, model.allThere != .yes {
+                if let why = model.blocked ?? (model.isComparing ? "Comparing ratings…" : nil), model.allThere != .yes {
                     Text(why).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .accessibilityIdentifier("export.blocked")
                 }
@@ -679,7 +716,9 @@ struct ExportView: View {
         let files = "\(o.copied.formatted()) \(o.copied == 1 ? "file" : "files")"
         var extra: [String] = model.target.map { ["to \($0.lastPathComponent)"] } ?? []
         if o.identical > 0 { extra.append("\(o.identical) identical skipped") }
-        if o.replaced > 0 { extra.append("\(o.replaced) replaced") }
+        let updated = RatingsText.count(o.updatedSidecars, model.confirmingChanges), onlyUpdated = o.copied > 0 && o.copied == o.updatedSidecars
+        if o.updatedSidecars > 0, !onlyUpdated { extra.append("\(updated) updated") }
+        if o.replaced > o.updatedSidecars { extra.append("\(o.replaced - o.updatedSidecars) replaced") }
         if o.removed > 0 { extra.append("\(o.removed) old \(o.removed == 1 ? "sidecar" : "sidecars") deleted") }
         if !o.kept.isEmpty { extra.append("\(o.kept.count) kept as they were") }
         var lines = [extra.joined(separator: " · ")]
@@ -688,13 +727,14 @@ struct ExportView: View {
         if !left.isEmpty { lines.append("Not exported: \(ConflictQuestion.names(left)).") }
         let open = o.unconfirmed + o.unfinished
         if !o.unconfirmed.isEmpty {
-            lines.append("Not touched, something changed in the folder: \(ConflictQuestion.names(o.unconfirmed)).")
+            lines.append("Not touched, something changed since you were asked: \(ConflictQuestion.names(o.unconfirmed)).")
         }
         if !o.unfinished.isEmpty { lines.append("Not finished, check \(o.unfinished.count == 1 ? "it" : "them") in the folder: \(ConflictQuestion.names(o.unfinished)).") }
-        var title = ended ? "\(files) exported · \(ExportModel.size(o.bytes))" : o.failure != nil ? "Export stopped" : "Stopped"
+        let done = onlyUpdated ? "\(updated) updated" : "\(files) exported"
+        var title = ended ? onlyUpdated ? done : "\(files) exported · \(ExportModel.size(o.bytes))" : o.failure != nil ? "Export stopped" : "Stopped"
         let checked = CheckedText(o.check)
         if ended, let checked {
-            if let problem = checked.title { title = problem == CheckedText.notChecked ? "\(files) exported, not checked" : problem }
+            if let problem = checked.title { title = problem == CheckedText.notChecked ? "\(done), not checked" : problem }
             lines += checked.lines
         }
         let good = open.isEmpty && checked?.good != false
@@ -723,6 +763,7 @@ struct ExportView: View {
         let files = [.replaceChanged, .replaceAll].lazy.compactMap { model.filesToCopy($0) }.first { !$0.isEmpty }
             ?? (model.check == nil ? model.plan.files : [])
         if files.isEmpty, model.allThere != nil { return "Nothing to export" }
+        if let ratings = ratingsDiffer { return ratings.update }
         let bytes = files.reduce(0) { $0 + $1.fingerprint.size }
         return "Export \(files.count.formatted()) \(files.count == 1 ? "file" : "files") · \(ExportModel.size(bytes))"
     }
@@ -736,6 +777,10 @@ struct ExportView: View {
         guard let ask = model.takeReask() else { return }
         guard await alertsGone() else { return }
         confirming = false
+        // What changes is said, so it has to be read first.
+        while model.isComparing, model.stillAsks(ask) {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+        }
         guard await settled() else { return }
         // Only while this window's page is open and in front now.
         guard model.stillAsks(ask), canAsk else { return }
@@ -752,7 +797,7 @@ struct ExportView: View {
             if !Task.isCancelled { self.second = nil }
             return
         }
-        secondQuestion = ConflictQuestion(check, choice: second, target: target.lastPathComponent)
+        secondQuestion = ConflictQuestion(check, choice: second, target: target.lastPathComponent, changes: model.confirmingChanges)
         confirmingSecond = true
         // Until it's answered: the same choice made again asks again.
         while confirmingSecond { do { try await Task.sleep(for: .milliseconds(100)) } catch { return } }
@@ -826,7 +871,11 @@ struct ExportView: View {
     /// The first alert's choices. With conflicts, each leads to the second
     /// question.
     @ViewBuilder private var firstChoices: some View {
-        if model.destination == .folder, let check = model.confirming, check.asksTwice {
+        if model.destination == .folder, let ratings = RatingsText(model.confirming, model.confirmingChanges) {
+            // The photos are the same: it's about their ratings.
+            if model.tooBig[.replaceChanged] == nil { Button(ratings.update) { second = .replaceChanged } }
+            if ratings.newFiles > 0 { Button(ratings.keep) { second = .skip } }
+        } else if model.destination == .folder, let check = model.confirming, check.asksTwice {
             let changed = check.changed.flatMap(\.overwritten).count, others = check.otherPhotos
             let replaceable = others.filter(\.canReplace).count, conflicts = changed + others.count
             if conflicts == 0 {
@@ -836,6 +885,7 @@ struct ExportView: View {
             }
             if changed > 0, model.tooBig[.replaceChanged] == nil {
                 Button(others.isEmpty ? changed == 1 ? "Replace it" : "Replace those \(changed)"
+                       : check.sidecarPairs.count == changed ? "Update the \(RatingsText.count(changed, model.confirmingChanges))"
                        : "Replace the \(changed == 1 ? "changed file" : "\(changed) changed files")", role: .destructive) { second = .replaceChanged }
             }
             if replaceable > 0, model.tooBig[.replaceAll] == nil {
@@ -849,6 +899,9 @@ struct ExportView: View {
     }
 
     private var confirmTitle: String {
+        if !toPhotos, let ratings = RatingsText(model.confirming, model.confirmingChanges), let target = model.target {
+            return ratings.question(target.lastPathComponent)
+        }
         if !toPhotos, let check = model.confirming, !check.isEmpty, let target = model.target {
             return "Export into “\(target.lastPathComponent)”?"
         }
@@ -857,13 +910,21 @@ struct ExportView: View {
 
     private var confirmMessage: String {
         var parts: [String] = []
-        if !toPhotos, let check = model.confirming {
+        if !toPhotos, let ratings = RatingsText(model.confirming, model.confirmingChanges, photos: model.plan.items.count) {
+            parts.append(ratings.message)
+            if let short = model.tooBig[.replaceChanged] {
+                parts.append("There isn’t space to update them: it needs \(ExportModel.size(short.need)), and \(ExportModel.size(short.free)) is free.")
+            }
+        } else if !toPhotos, let check = model.confirming {
             if !check.isEmpty {
                 parts.append("It already has \(check.existingFiles.formatted()) \(check.existingFiles == 1 ? "file" : "files").")
                 if !check.identical.isEmpty { parts.append("\(check.identical.count) identical \(check.identical.count == 1 ? "one is" : "ones are") skipped.") }
             }
             let changed = check.changed.flatMap(\.overwritten).count, others = check.otherPhotos
-            if changed > 0 { parts.append("\(changed) \(changed == 1 ? "file of the same photo differs" : "files of the same photos differ").") }
+            if changed > 0 {
+                parts.append(check.sidecarPairs.count == changed ? "Photos that are the same: \(RatingsText.count(changed, model.confirmingChanges)) \(changed == 1 ? "differs" : "differ")."
+                    : "\(changed) \(changed == 1 ? "file of the same photo differs" : "files of the same photos differ").")
+            }
             if !others.isEmpty {
                 parts.append("\(others.count) \(others.count == 1 ? "name is used by a different photo" : "names are used by different photos") there.")
                 let stuck = others.filter { !$0.canReplace }.count

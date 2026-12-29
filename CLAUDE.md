@@ -96,7 +96,8 @@ If a design needs to break one of these, raise it with the user before building 
     plays, and a clip without the camera's thumbnail gets one frame of its own through
     AVFoundation.
     And Export may read the capture time of a file already in its target, to tell whether it's
-    the same photo.
+    the same photo, and an `.xmp` there that differs from the one it would copy, to say what
+    would change.
 - **exiftool is spawned once per batch.** Never use `-stay_open` through Foundation
   `Process` + `Pipe`. Perl buffers stdout in 4 KB chunks when stdout is a pipe, so replies
   stall. The only way around it is a pty via `forkpty`, which isn't worth it.

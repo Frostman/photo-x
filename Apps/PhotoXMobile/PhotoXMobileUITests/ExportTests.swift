@@ -37,6 +37,7 @@ final class ExportTests: XCTestCase {
         var exportChecked: Int?
         var exportCheckProblems: Int?
         var exportAllThere: Bool?
+        var exportRatings: [String]?
         var exportFailure: String?
         var exportDestination: String?
         var exportAlbum: String?
@@ -118,6 +119,44 @@ final class ExportTests: XCTestCase {
         XCTAssertTrue(element(app, "export.targetSummary").label.contains("6 other files"))
         element(app, "export.checkAgain").tap()
         _ = try waitFor(app, "read again") { $0.exportScanning == false && $0.exportAllThere == true }
+    }
+
+    /// Every photo is there and one rating changed: the page, both
+    /// questions and the result are about the rating, not about a photo
+    /// that differs.
+    @MainActor
+    func testAChangedRatingIsSaidAsOne() throws {
+        let app = try openExport(fixture(target: "ratings"))
+        let line = "DSC00001: ★★★★★, red → ★★, no label"
+        _ = try waitFor(app, "compared") { $0.exportRatings == [line] && $0.exportIdentical == 13 && $0.exportBlocked == nil }
+        XCTAssertTrue(element(app, "export.ratingsDiffer").waitForExistence(timeout: 5))
+        for said in ["All 6 photos are already here", "1 rating is different"] {
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", said)).firstMatch.exists, said)
+        }
+        let start = element(app, "export.start")
+        XCTAssertTrue(start.label.contains("Update 1 rating") && start.isEnabled, start.label)
+        let summary = element(app, "export.targetSummary")
+        XCTAssertTrue(summary.label.contains("13 of 14 already there · 1 rating differs"), summary.label)
+        screenshot(app, "export-ratings")
+        start.tap()
+        let update = app.alerts.buttons["Update 1 rating"]
+        XCTAssertTrue(update.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.alerts.buttons["Keep the one there"].exists, "nothing else to export: that's Cancel")
+        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS 'All 6 photos are already there. 1 has a different rating or label.'")).firstMatch.exists)
+        screenshot(app, "export-ratings-first")
+        update.tap()
+        _ = try waitFor(app, "asked again") { $0.exportSecondQuestion != nil }
+        screenshot(app, "export-ratings-second")
+        let asked = try answerSecondQuestion(app, "Update")
+        XCTAssertTrue(asked.contains(line) && asked.contains("The photos aren’t touched."), asked)
+        let s = try waitFor(app, "export done") { $0.exportState == "done" }
+        XCTAssertEqual(s.exportCopied, 1)
+        XCTAssertEqual(s.exportReplaced, 1)
+        XCTAssertEqual(s.exportCheckProblems, 0)
+        let result = element(app, "export.result")
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(result.label.contains("1 rating updated") && result.label.contains("Checked: all 14 files are there."), result.label)
+        screenshot(app, "export-ratings-done")
     }
 
     /// Something goes wrong in the folder right after the copy: a missing
@@ -211,15 +250,15 @@ final class ExportTests: XCTestCase {
         }
         let summary = element(app, "export.targetSummary")
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        XCTAssertTrue(summary.label.contains("1 of 14 already there · 1 differs · 1 other file"), summary.label)
+        XCTAssertTrue(summary.label.contains("1 of 14 already there · 1 .xmp file differs · 1 other file"), summary.label)
         summary.tap()
         XCTAssertTrue(element(app, "export.targetSummary.details").waitForExistence(timeout: 5))
         screenshot(app, "export-existing-details")
 
         element(app, "export.start").tap()
-        let skip = app.alerts.buttons["Skip it"]
+        let skip = app.alerts.buttons["Keep the one there"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5), "asks first: a different DSC00001.xmp is there")
-        XCTAssertTrue(app.alerts.buttons["Replace it"].exists)
+        XCTAssertTrue(app.alerts.buttons["Update 1 .xmp file"].exists)
         screenshot(app, "export-confirm")
         skip.tap()
         try answerSecondQuestion(app, "Export the Rest")
@@ -296,8 +335,8 @@ final class ExportTests: XCTestCase {
         let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "conflict"])
         _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
         element(app, "export.start").tap()
-        XCTAssertTrue(app.alerts.buttons["Skip it"].waitForExistence(timeout: 5))
-        app.alerts.buttons["Skip it"].tap()
+        XCTAssertTrue(app.alerts.buttons["Keep the one there"].waitForExistence(timeout: 5))
+        app.alerts.buttons["Keep the one there"].tap()
         try answerSecondQuestion(app, "Export the Rest")
         var s = try waitFor(app, "export done") { $0.exportState == "done" }
         XCTAssertEqual(s.exportUnconfirmed, 1)
@@ -322,7 +361,7 @@ final class ExportTests: XCTestCase {
         let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "saving"])
         _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
         element(app, "export.start").tap()
-        let skip = app.alerts.buttons["Skip it"]
+        let skip = app.alerts.buttons["Keep the one there"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         skip.tap()
         try answerSecondQuestion(app, "Export the Rest")
@@ -357,7 +396,7 @@ final class ExportTests: XCTestCase {
         let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "saving"])
         _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
         element(app, "export.start").tap()
-        let skip = app.alerts.buttons["Skip it"]
+        let skip = app.alerts.buttons["Keep the one there"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         skip.tap()
         try answerSecondQuestion(app, "Export the Rest")
@@ -382,7 +421,7 @@ final class ExportTests: XCTestCase {
         let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "unsaved", "-PhotoXExportReaskDelay", "4000"])
         _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
         element(app, "export.start").tap()
-        let skip = app.alerts.buttons["Skip it"]
+        let skip = app.alerts.buttons["Keep the one there"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         _ = try waitFor(app, "looked up again, alert up") { $0.exportBlocked == nil && $0.exportAlertsShown == 1 }
         skip.tap()
@@ -399,7 +438,7 @@ final class ExportTests: XCTestCase {
         XCTAssertEqual(s.exportState, "idle")
         // Export still works: it asks again when tapped.
         element(app, "export.start").tap()
-        XCTAssertTrue(app.alerts.buttons["Skip it"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts.buttons["Keep the one there"].waitForExistence(timeout: 5))
         _ = try waitFor(app, "asked on Export") { $0.exportAlertsShown == 2 }
     }
 
@@ -411,7 +450,7 @@ final class ExportTests: XCTestCase {
         let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "unsaved"])
         _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
         element(app, "export.start").tap()
-        var skip = app.alerts.buttons["Skip it"]
+        var skip = app.alerts.buttons["Keep the one there"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         // The sidecars are looked up again meanwhile: done before the tap.
         _ = try waitFor(app, "looked up again, alert up") {
@@ -421,7 +460,7 @@ final class ExportTests: XCTestCase {
         try answerSecondQuestion(app, "Export the Rest")
         // The alert shown a second time (not the first one still closing).
         _ = try waitFor(app, "asked again") { $0.exportReconfirm == 1 && $0.exportAlertsShown == 2 && $0.exportAlertUp == true }
-        skip = app.alerts.buttons["Skip it"]
+        skip = app.alerts.buttons["Keep the one there"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5), "the second alert is on screen")
         XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "score changes not saved")).firstMatch.exists)
         screenshot(app, "export-asked-again")
@@ -438,10 +477,11 @@ final class ExportTests: XCTestCase {
         let app = try openExport(fixture(target: "existing"))
         _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
         element(app, "export.start").tap()
-        let replace = app.alerts.buttons["Replace it"]
+        let replace = app.alerts.buttons["Update 1 .xmp file"]
         XCTAssertTrue(replace.waitForExistence(timeout: 5))
         replace.tap()
-        try answerSecondQuestion(app, "Replace")
+        let asked = try answerSecondQuestion(app, "Update")
+        XCTAssertTrue(asked.contains("12 new files are copied too.") && asked.contains("DSC00001: couldn’t be compared"), asked)
         let s = try waitFor(app, "export done") { $0.exportState == "done" }
         XCTAssertEqual(s.exportCopied, 13, "14 less the identical DSC00001.HIF")
         XCTAssertEqual(s.exportReplaced, 1)

@@ -130,6 +130,7 @@ struct TestSnapshot: Codable, Equatable {
     var exportChecked: Int?
     var exportCheckProblems: Int?
     var exportAllThere: Bool?
+    var exportRatings: [String]?
     var exportFailure: String?
     var exportDestination: String?
     var exportAlbum: String?
@@ -192,6 +193,7 @@ struct TestSnapshot: Codable, Equatable {
             exportAlertsShown = export.testAlertsShown
             exportSecondQuestion = export.testSecondQuestion
             exportAllThere = export.allThere == .yes
+            exportRatings = export.changes?.map(RatingsText.line)
             exportDestination = export.destination == .photos ? "photos" : "folder"
             exportAlbum = export.album?.title
             exportAlreadyInPhotos = export.alreadyInPhotos.count

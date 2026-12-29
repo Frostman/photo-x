@@ -434,7 +434,7 @@ struct ExportModelTests {
     /// for a second at least.
     @Test func theCheckCanBeStoppedAndIsSaidWhenSlow() async throws {
         let f = try Folders()
-        for i in 1 ... 24 { try f.write(String(format: "DSC%05d.HIF", i), 100, seed: UInt8(i)) }
+        for i in 1 ... 64 { try f.write(String(format: "DSC%05d.HIF", i), 100, seed: UInt8(i)) }
         for stops in [true, false] {
             try? FileManager.default.removeItem(at: f.target)
             try FileManager.default.createDirectory(at: f.target, withIntermediateDirectories: true)
@@ -442,17 +442,18 @@ struct ExportModelTests {
             model.choose(f.target)
             try await until { model.check != nil }
             model.start(.skip)
-            // 24 files, 8 at a time, half a second each: 1.5 s.
+            // 64 files, 8 at a time, half a second each: 4 s, so there's
+            // plenty left when it's first said.
             try await until { if case .copying(let p) = model.run { p.checking } else { false } }
             let said = ContinuousClock.now
             if stops { model.requestStop() }
             try await until { model.isDone }
             guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
-            #expect(outcome.copied == 24 && !outcome.stopped && f.names().count == 24)
+            #expect(outcome.copied == 64 && !outcome.stopped && f.names().count == 64)
             if stops {
                 #expect(outcome.check == .stopped)
             } else {
-                #expect(outcome.check == .done(with(ExportCheck.Report()) { $0.checked = 24 }) && ContinuousClock.now - said > .milliseconds(900))
+                #expect(outcome.check == .done(with(ExportCheck.Report()) { $0.checked = 64 }) && ContinuousClock.now - said > .milliseconds(900))
             }
             model.close()
         }
@@ -462,6 +463,78 @@ struct ExportModelTests {
         var value = value
         change(&value)
         return value
+    }
+
+    /// The photos are the same and only ratings changed: PhotoX reads those
+    /// .xmp files, just them, and says what changes. A rating that changes
+    /// while the page is open is read again; edits only the copy has are
+    /// said to be lost.
+    @Test func changedRatingsAreSaidAsRatings() async throws {
+        func xmp(_ rating: Int, _ label: String? = nil, more: String = "") -> Data {
+            let label = label.map { " xmp:Label=\"\($0)\"" } ?? ""
+            return Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""\
+                 xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmp:Rating="\(rating)"\(label)\(more)/></rdf:RDF></x:xmpmeta>
+                """.utf8)
+        }
+        let f = try Folders()
+        for i in 1 ... 9 {
+            let stem = "DSC0000\(i)"
+            try f.write(stem + ".HIF", 100, seed: UInt8(i))
+            try xmp(i == 9 ? 2 : 5, i == 2 ? "Green" : nil).write(to: f.source.appending(path: stem + ".xmp"))
+            for name in [stem + ".HIF", stem + ".xmp"] {
+                try FileManager.default.copyItem(at: f.source.appending(path: name), to: f.target.appending(path: name))
+            }
+        }
+        func there(_ i: Int, _ data: Data) throws { try data.write(to: f.target.appending(path: "DSC0000\(i).xmp")) }
+        try there(1, xmp(3, more: " crs:Tint=\"+12\""))
+        try there(2, xmp(5, "Red", more: "    "))
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.changes?.count == 2 }
+        let first = try #require(RatingsText(model.check, model.changes, photos: 9))
+        #expect(first.allHere == "All 9 photos are already here" && first.differ == "2 ratings are different" && first.update == "Update 2 ratings")
+        #expect(first.message == "All 9 photos are already there. 2 have a different rating or label. 1 of them also has edits yours doesn’t.")
+        #expect(first.lines == ["DSC00001: ★★★ → ★★★★★", "DSC00002: red → green",
+                                "1 .xmp there also has edits yours doesn’t (from Lightroom, for example). They’d be lost: DSC00001.",
+                                "The photos aren’t touched. This can’t be undone."])
+
+        // The rating changes while the page is open: compared again.
+        try xmp(1).write(to: f.source.appending(path: "DSC00001.xmp"))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: f.source.appending(path: "DSC00001.xmp").path)
+        model.scoresChanged(scores: [:], unsaved: [], saving: false)
+        try await until { model.changes?.map(RatingsText.line).first == "DSC00001: ★★★ → ★" }
+
+        // Not read yet, or not all: the question names the files instead.
+        #expect(ConflictQuestion(try #require(model.check), choice: .replaceChanged, target: "Picks").message
+                == "Overwritten: DSC00001.xmp, DSC00002.xmp.\nThis can’t be undone.")
+        // To Photos it doesn't matter, and nothing waits for it.
+        model.destination = .photos
+        #expect(!model.isComparing && model.changes == nil)
+        model.destination = .folder
+        try await until { model.changes?.count == 2 }
+
+        // More than the question can name, one of them with no rating change.
+        for i in 3 ... 8 { try there(i, xmp(4, more: "     ")) }
+        try there(9, xmp(2, more: " crs:Tint=\"+3\""))
+        model.rescan()
+        try await until { model.changes?.count == 9 }
+        let many = try #require(RatingsText(model.check, model.changes, photos: 9))
+        #expect(many.count == "9 .xmp files" && many.lines.contains("and 4 more, all listed on the page under Details"))
+        #expect(model.changes?.last.map(RatingsText.line) == "DSC00009: same rating, other edits")
+
+        model.askToConfirm()
+        #expect(ConflictQuestion(try #require(model.confirming), choice: .replaceChanged, target: "Picks", changes: model.confirmingChanges).title
+                == "Update 9 .xmp files in “Picks”?")
+        model.start(.replaceChanged)
+        try await until { model.isDone }
+        guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
+        #expect(outcome.updatedSidecars == 9 && outcome.copied == 9 && outcome.unconfirmed.isEmpty)
+        model.close()
+        // Said some other way when a photo's image differs too.
+        #expect(RatingsText(nil, nil) == nil)
+        #expect(RatingsText.scores(Score(label: .red), Score(rating: Rating(4)!, label: .blue)) == "unrated, red → ★★★★, blue")
+        #expect(RatingsText.scores(Score(rating: Rating(2)!), Score(isRejected: true)) == "★★ → rejected")
     }
 
     /// What the second question says for each choice.
