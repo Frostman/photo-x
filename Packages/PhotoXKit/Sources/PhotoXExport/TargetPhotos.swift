@@ -85,33 +85,53 @@ public struct TargetOwners: Sendable, Equatable {
     /// Images there that are ours by size and capture time though their
     /// date differs (some drives and shares shift or don't keep it).
     public var same: Set<FileFingerprint>
+    /// Photos that are there under a name, as far as can be told; `certain`:
+    /// those by milliseconds, or the clip's ID.
+    public var own: Set<String>
+    public var certain: Set<String>
+    /// Those of which a file of the same name, size and date is there.
+    public var copied: Set<String>
 
-    public init(others: Set<String> = [], same: Set<FileFingerprint> = []) {
+    /// `others`, `own`, `certain`: `ExportPlan.Item.claim`.
+    public init(others: Set<String> = [], same: Set<FileFingerprint> = [], own: Set<String> = [], certain: Set<String> = [], copied: Set<String> = []) {
         self.others = others
         self.same = same
+        self.own = own
+        self.certain = certain
+        self.copied = copied
     }
 }
 
 /// Whether the files under a photo's name in the target are that photo's,
 /// or another photo's (two cameras, a counter that started over).
 enum TargetPhotos {
+    /// The files there are the photo's.
+    struct Own {
+        var same: Set<FileFingerprint>
+        var certain: Bool
+        /// An image there has our name, size and date.
+        var copied: Bool
+    }
+
     /// `there`: every file in the target with the photo's stem, whatever its
     /// kind. The photo's own when at least one image shows it and none
     /// speaks against it; a lone sidecar, or anything that can't be told, is
     /// another photo's (nil). Every image's capture time is compared, also
     /// when name, size and date match; without one, size and date decide.
     /// `identity` reads it from a file in the target. Returns the images
-    /// that are the same file under another date.
+    /// that are the same file under another date, and whether it's the
+    /// photo for certain.
     static func own(_ item: ExportPlan.Item, there: [FileFingerprint], names: TargetNames,
-                    identity: (FileFingerprint) throws(FileSystemError) -> FileIdentity?) throws(FileSystemError) -> Set<FileFingerprint>? {
+                    identity: (FileFingerprint) throws(FileSystemError) -> FileIdentity?) throws(FileSystemError) -> Own? {
         if item.isClip { return try ownClip(item, there: there, names: names, identity: identity) }
-        var shown = false, shifted: Set<FileFingerprint> = []
+        var shown = false, certain = false, copied = false, shifted: Set<FileFingerprint> = []
         for theirs in there {
             let known = item.images.first { $0.name.lowercased() == theirs.name.lowercased() }
             guard let role = known?.role ?? PhotoFile.Role(fileName: theirs.name), role.isImage else { continue }
             let time = item.captureTime == nil ? nil : try identity(theirs)?.captureTime
             if let ours = known?.fingerprint, ours.sameContents(as: theirs) {
                 if let a = item.captureTime, let b = time, !same(a, b) { return nil }
+                copied = true
             } else {
                 // Another date (some drives shift them), size (a cut-off
                 // copy, an edited JPG) or kind: only the capture time shows
@@ -127,8 +147,9 @@ enum TargetPhotos {
                 }
             }
             shown = true
+            if let a = item.captureTime, let b = time, a.subsecondDigits != nil, b.subsecondDigits != nil { certain = true }
         }
-        return shown ? shifted : nil
+        return shown ? Own(same: shifted, certain: certain, copied: copied) : nil
     }
 
     /// The same for a clip: the full video there decides. The ID the camera
@@ -138,9 +159,9 @@ enum TargetPhotos {
     /// side files of the same size are the same files too, whatever their
     /// date (a proxy by its own ID).
     private static func ownClip(_ item: ExportPlan.Item, there: [FileFingerprint], names: TargetNames,
-                                identity: (FileFingerprint) throws(FileSystemError) -> FileIdentity?) throws(FileSystemError) -> Set<FileFingerprint>? {
+                                identity: (FileFingerprint) throws(FileSystemError) -> FileIdentity?) throws(FileSystemError) -> Own? {
         guard let ours = item.images.first?.fingerprint else { return nil }
-        var shown = false, proven = false, shifted: Set<FileFingerprint> = []
+        var shown = false, proven = false, copied = false, shifted: Set<FileFingerprint> = []
         for theirs in there where names.side(theirs.name) == nil {
             guard case .video? = ClipFileName(theirs.name) else {
                 if PhotoFile.Role(fileName: theirs.name)?.isImage == true { return nil }
@@ -156,6 +177,7 @@ enum TargetPhotos {
                 guard ours.size == theirs.size, sameTime ?? ours.sameContents(as: theirs) else { return nil }
             }
             shown = true
+            if ours.sameContents(as: theirs) { copied = true }
         }
         guard shown else { return nil }
         for theirs in there where proven && names.side(theirs.name) != nil {
@@ -164,7 +186,7 @@ enum TargetPhotos {
             if ours.role == .proxy { guard try identity(theirs)?.clipID == item.clipID else { continue } }
             shifted.insert(theirs)
         }
-        return shifted
+        return Own(same: shifted, certain: proven, copied: copied)
     }
 
     /// The same moment on the camera's clock, as finely as both have it.

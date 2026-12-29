@@ -33,6 +33,10 @@ struct ExportView: View {
     @State private var targetOpen = false
     @State private var clashesOpen = false
     @State private var sameNamedOpen = false
+    @State private var suffixedOpen = false
+    @State private var keptBothOpen = false
+    @State private var alreadyNamedOpen = false
+    @State private var maybeThereOpen = false
     @State private var photosOpen = false
     /// The open folder's path inside its card, share or this device.
     @State private var source: FolderDetails?
@@ -345,6 +349,7 @@ struct ExportView: View {
                 if toPhotos {
                     photosTarget
                 } else {
+                    sharedNamesNote
                     folderTarget
                 }
             }
@@ -365,6 +370,7 @@ struct ExportView: View {
                     .accessibilityIdentifier("export.targetProblem")
             } else if let check = model.check {
                 if !check.otherPhotos.isEmpty { otherPhotosNote(check.otherPhotos) }
+                otherNamesNotes
                 if !check.sameNamed.isEmpty {
                     Note(text: "\(check.sameNamed.count.formatted()) \(noun.many) left out: they share names with each other", tint: .orange,
                          open: $sameNamedOpen, id: "export.sameNamed") {
@@ -533,6 +539,64 @@ struct ExportView: View {
         .overlay { if model.sameFolder { RoundedRectangle(cornerRadius: 14).stroke(.red, lineWidth: 1.5) } }
     }
 
+    /// Photos of the shoot that share a name: what they're called there.
+    @ViewBuilder private var sharedNamesNote: some View {
+        let n = model.naming.suffixed.count
+        if n > 0 {
+            Note(text: "\(noun.count(n)) \(n == 1 ? "shares its name" : "share names") in this shoot: capture time added", tint: .primary,
+                 open: $suffixedOpen, id: "export.suffixed") {
+                VStack(alignment: .leading, spacing: 6) {
+                    RenamedList(lines: suffixedOpen ? model.renamed(model.naming.suffixed) : [])
+                    Text("The same for all files of a \(noun.one), and the same in every export. Your originals keep their names.")
+                    Button("Leave Them Out") { model.addsSuffixes = false }
+                        .accessibilityIdentifier("export.leaveOut")
+                }
+            }
+        } else if !model.addsSuffixes, model.sharingNames > 0 {
+            Note(text: "\(noun.count(model.sharingNames)) share a name with another \(noun.one) of this shoot", tint: .orange,
+                 open: $suffixedOpen, id: "export.notSuffixed") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("One folder can’t hold two \(noun.many) with the same name. With the capture time in their names, all of them can go.")
+                    Button("Add the Capture Time") { model.addsSuffixes = true }
+                        .accessibilityIdentifier("export.addSuffixes")
+                }
+            }
+        }
+    }
+
+    /// Photos called something else in this folder than the camera calls them.
+    @ViewBuilder private var otherNamesNotes: some View {
+        let naming = model.naming, both = model.keepsBoth ? naming.keepBoth.count : 0
+        if both > 0 {
+            Note(text: "\(both.formatted()) \(both == 1 ? "name is" : "names are") used by \(both == 1 ? "another \(noun.one)" : "other \(noun.many)") there: capture time added to yours", tint: .primary,
+                 open: $keptBothOpen, id: "export.keptBoth") {
+                VStack(alignment: .leading, spacing: 6) {
+                    RenamedList(lines: keptBothOpen ? model.renamed(naming.keepBoth.keys) : [])
+                    Button("Ask Again") { model.dontKeepBoth() }
+                }
+            }
+        }
+        if !naming.alreadyNamed.isEmpty {
+            let n = naming.alreadyNamed.count
+            Note(text: "\(noun.count(n)) \(n == 1 ? "is" : "are") already here and \(n == 1 ? "keeps its name" : "keep their names") there", tint: .primary,
+                 open: $alreadyNamedOpen, id: "export.alreadyNamed") {
+                VStack(alignment: .leading, spacing: 6) {
+                    NameList(title: "There as", names: naming.alreadyNamed.values.sorted(), most: .max)
+                }
+            }
+        }
+        if !naming.maybeThere.isEmpty {
+            let n = naming.maybeThere.count
+            Note(text: "\(noun.count(n)) may already be here under another name", tint: .orange,
+                 open: $maybeThereOpen, id: "export.maybeThere") {
+                VStack(alignment: .leading, spacing: 6) {
+                    NameList(title: "Maybe the same:", names: naming.maybeThere.values.sorted(), most: .max)
+                    Text("Their capture times have no fractions of a second, so PhotoX can’t be certain. Yours \(n == 1 ? "is" : "are") exported under \(n == 1 ? "its" : "their") own name, and what’s there isn’t touched.")
+                }
+            }
+        }
+    }
+
     /// Photos whose name another photo has there: Export asks, twice.
     private func otherPhotosNote(_ photos: [PhotoConflict]) -> some View {
         let n = photos.count, stuck = photos.filter { !$0.canReplace }
@@ -541,6 +605,8 @@ struct ExportView: View {
             VStack(alignment: .leading, spacing: 6) {
                 NameList(title: "Different \(noun.many), same names", names: photos.map(\.stem), most: .max)
                 Text("Export asks first. Skip leaves these \(noun.many) out. Replace puts yours in and takes the other \(noun.one) out, with its old .xmp: files of two \(noun.many) are never mixed.")
+                let both = photos.compactMap { model.naming.keepBoth[$0.id] }
+                if !both.isEmpty { NameList(title: "Keep Both leaves theirs alone and exports yours as", names: both, most: .max) }
                 let over = photos.filter(\.canReplace).flatMap(\.overwritten), old = photos.filter(\.canReplace).flatMap(\.removed)
                 if !over.isEmpty { NameList(title: "Replace overwrites", names: over, most: .max) }
                 if !old.isEmpty { NameList(title: "Replace deletes", names: old, most: .max) }
@@ -976,6 +1042,11 @@ struct ExportView: View {
             if conflicts == 0 {
                 Button("Export the Rest") { second = .skip }
             } else {
+                let both = model.canKeepBoth
+                if both > 0 {
+                    // The only yes for these: nothing there changes.
+                    Button(both == others.count ? "Keep Both" : "Keep Both for \(both) of them") { if model.keepBoth() { model.start(.skip) } }
+                }
                 Button(conflicts == 1 ? "Skip it" : changed > 0 && !others.isEmpty ? "Skip All" : "Skip those \(conflicts)") { second = .skip }
             }
             if changed > 0, model.tooBig[.replaceChanged] == nil {
@@ -1023,6 +1094,8 @@ struct ExportView: View {
             if !others.isEmpty {
                 parts.append("\(others.count) \(others.count == 1 ? "name is used by a different \(noun.one)" : "names are used by different \(noun.many)") there.")
                 let stuck = others.filter { !$0.canReplace }.count
+                if let example = others.lazy.compactMap({ model.naming.keepBoth[$0.id] }).first, model.canKeepBoth > 0 { parts.append("Keep Both adds the capture time to yours: \(example).") }
+                if let short = model.keepBothShort { parts.append("There isn’t space to keep both: that needs \(ExportModel.size(short.need)), and \(ExportModel.size(short.free)) is free.") }
                 if stuck > 0 { parts.append("\(stuck == others.count ? stuck == 1 ? "It" : "They" : "\(stuck) of them") can’t be replaced: other files are in the way.") }
             }
             if !check.sameNamed.isEmpty { parts.append("\(check.sameNamed.count) \(noun.many) share names with each other and aren’t exported.") }
@@ -1097,6 +1170,19 @@ private struct Note<Details: View>: View {
                     .padding(.horizontal, 10)
                     .accessibilityIdentifier(id + ".details")
             }
+        }
+    }
+}
+
+/// "100MSDCF/DSC00012 → DSC00012-091540", a line each.
+private struct RenamedList: View {
+    var lines: [String]
+    var most = 60
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(lines.prefix(most), id: \.self) { Text($0).monospaced() }
+            if lines.count > most { Text("and \((lines.count - most).formatted()) more") }
         }
     }
 }

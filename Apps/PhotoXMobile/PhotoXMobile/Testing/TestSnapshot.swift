@@ -115,6 +115,8 @@ struct TestSnapshot: Codable, Equatable {
     var exportIdentical: Int?
     var exportDiffering: Int?
     var exportClashes: Int?
+    var exportRenamed: [String]?
+    var exportSameNamed: Int?
     var exportBlocked: String?
     var exportWaiting: Bool?
     var exportReconfirm: Int?
@@ -188,6 +190,8 @@ struct TestSnapshot: Codable, Equatable {
             exportIdentical = export.check?.identical.count
             exportDiffering = export.check?.differing.count
             exportClashes = export.check?.otherPhotos.count
+            exportRenamed = export.naming.names.values.sorted()
+            exportSameNamed = export.check?.sameNamed.count
             exportBlocked = export.blocked
             exportWaiting = export.waiting != nil
             exportReconfirm = export.reconfirm

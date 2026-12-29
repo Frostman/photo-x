@@ -53,7 +53,8 @@ If a design needs to break one of these, raise it with the user before building 
      and renamed once complete. It changes what's already there only after the user chose Replace
      and confirmed a second time. A photo and its `.xmp` are one unit: files of two photos that
      share a name are never mixed, an `.xmp` never goes without its photo, and replacing a photo
-     also deletes its old `.xmp`. Export deletes nothing else.
+     also deletes its old `.xmp`. Export deletes nothing else. The copies may get another name,
+     the same for all files of a photo; originals are never renamed.
    - One more: a saved server's **speed test** (the server's page → Test Speed…). Inside an empty folder
      the user picks on that server, never a share's top level, it may create one
      `photox-speed-<run>` folder with its own synthetic files, then delete exactly what it

@@ -106,13 +106,16 @@ public enum Exporter {
         var owners = TargetOwners()
         for item in items {
             if unreadable.contains(item.key) || folders[item.key]?.contains(where: item.uses) == true {
-                owners.others.insert(item.id)
+                owners.others.insert(item.claim)
             } else if let theirs = there[item.key] {
                 // Everything was read already: nothing here can fail.
                 if let same = try? TargetPhotos.own(item, there: theirs, names: names, identity: { (file) throws(FileSystemError) in identities[file.name] }) {
-                    owners.same.formUnion(same)
+                    owners.same.formUnion(same.same)
+                    owners.own.insert(item.claim)
+                    if same.certain { owners.certain.insert(item.claim) }
+                    if same.copied { owners.copied.insert(item.claim) }
                 } else {
-                    owners.others.insert(item.id)
+                    owners.others.insert(item.claim)
                 }
             }
         }
@@ -175,7 +178,7 @@ public enum Exporter {
         }
 
         /// `files` won't be copied after all.
-        fileprivate mutating func leaveOut(_ files: [PhotoFile]) {
+        fileprivate mutating func leaveOut(_ files: [ExportFile]) {
             filesTotal -= files.count
             bytesTotal -= files.reduce(0) { $0 + $1.fingerprint.size }
         }
@@ -224,7 +227,8 @@ public enum Exporter {
         public var description: String
     }
 
-    /// Copies `plan`'s photos from `source` into `target`. `check` is the
+    /// Copies `plan`'s photos from `source` into `target`, under the names
+    /// the plan gives them; the originals are only read. `check` is the
     /// target as the page read it, `confirmed` the conflicts the user said
     /// yes to (twice) and `choice` what they chose for them. Every photo's
     /// name is looked at again first, once more before it's copied when the
@@ -265,18 +269,18 @@ public enum Exporter {
                 if let conflict = found.conflict {
                     guard let seen = confirmed[item.id], seen.isSame(as: conflict) else {
                         outcome.identical -= found.identical.count
-                        outcome.unconfirmed.append(item.stem)
+                        outcome.unconfirmed.append(item.target)
                         continue
                     }
                     if choice.replaces(conflict) {
                         photo.files = conflict.files
                         photo.replacing = conflict
                     } else if conflict.kind == .otherPhoto {
-                        outcome.leftOut.append(item.stem)
+                        outcome.leftOut.append(item.target)
                     } else {
                         outcome.kept += conflict.overwritten
                         // An image is kept: nothing else of the photo goes.
-                        if conflict.replacesImage { outcome.leftOut.append(item.stem) }
+                        if conflict.replacesImage { outcome.leftOut.append(item.target) }
                     }
                 }
                 outcome.expected += expected(found, item)
@@ -309,7 +313,7 @@ public enum Exporter {
                             let found = try look.at(photo.item, names)
                             let left = found.conflict == nil && photo.replacing == nil ? photo.files.filter(found.missing.contains) : []
                             if found.conflict != nil || photo.replacing != nil {
-                                outcome.unconfirmed.append(photo.item.stem)
+                                outcome.unconfirmed.append(photo.item.target)
                             } else {
                                 outcome.identical += photo.files.count - left.count
                                 outcome.expected += expected(found, photo.item).filter { new in
@@ -358,7 +362,7 @@ public enum Exporter {
     /// One photo's files to copy, its images first.
     private struct Queued {
         var item: ExportPlan.Item
-        var files: [PhotoFile]
+        var files: [ExportFile]
         /// What was in the target under the photo's name when it was queued.
         var names: Set<String>
         /// The confirmed conflict the files go over.
@@ -469,8 +473,8 @@ public enum Exporter {
                 do throws(FileSystemError) {
                     let same: Set<FileFingerprint>? = if !odd.isEmpty { nil }
                         else if there.isEmpty { [] }
-                        else if there == seen { check.owners.others.contains(item.id) ? nil : check.owners.same }
-                        else { try TargetPhotos.own(item, there: Array(there), names: named, identity: identity) }
+                        else if there == seen { check.owners.others.contains(item.claim) ? nil : check.owners.same }
+                        else { try TargetPhotos.own(item, there: Array(there), names: named, identity: identity)?.same }
                     return PhotoAssessment(item, there: there, odd: odd, own: same != nil, same: same ?? [])
                 } catch where error.code == ENOENT && again {
                     again = false   // one was removed just then: once more
@@ -509,7 +513,7 @@ public enum Exporter {
         }
 
         func leave() {
-            outcome.unconfirmed.append(photo.item.stem)
+            outcome.unconfirmed.append(photo.item.target)
             state.filesTotal -= files.count
             progress(state)
         }
@@ -550,7 +554,7 @@ public enum Exporter {
                 if over { touched = true }
                 guard try folder.commit(name, replacing: over) != .taken else {
                     // Taken in this very moment: nothing more of the photo goes.
-                    if touched { outcome.unfinished.append(photo.item.stem) } else { outcome.unconfirmed.append(photo.item.stem) }
+                    if touched { outcome.unfinished.append(photo.item.target) } else { outcome.unconfirmed.append(photo.item.target) }
                     state.filesTotal -= files.count - i
                     progress(state)
                     return
@@ -567,7 +571,7 @@ public enum Exporter {
                 progress(state)
             }
         } catch {
-            if touched { outcome.unfinished.append(photo.item.stem) }
+            if touched { outcome.unfinished.append(photo.item.target) }
             throw error
         }
     }
@@ -575,14 +579,14 @@ public enum Exporter {
     /// Writes `file` to its temp file, finished but not in place, and says
     /// what it wrote (under `name`); nil when stopped. The caller removes
     /// the temp file unless it's committed.
-    private static func stage(_ file: PhotoFile, as name: String, from source: URL, into folder: any ExportFolder,
+    private static func stage(_ file: ExportFile, as name: String, from source: URL, into folder: any ExportFolder,
                               read: any FileSystem, chunk: Int, state: inout Progress,
                               progress: (Progress) -> Void, shouldStop: () -> Bool) throws -> FileFingerprint? {
         let url = file.url(in: source)
         let fresh = try read.fingerprint(of: url)
         // A sidecar may have been saved again since it was looked up: it's
         // copied as it is now. A photo's image never changes.
-        guard fresh.size == file.fingerprint.size || file.role == .sidecar else { throw changed(file.name) }
+        guard fresh.size == file.fingerprint.size || file.role == .sidecar else { throw changed(file.source.name) }
         let writer = try folder.begin(name, size: fresh.size)
         do {
             var offset: Int64 = 0
@@ -598,7 +602,7 @@ public enum Exporter {
                 state.bytesDone += Int64(data.count)
                 progress(state)
             }
-            guard offset == fresh.size else { throw changed(file.name) }
+            guard offset == fresh.size else { throw changed(file.source.name) }
             try writer.finish(modificationTimeNanos: fresh.modificationTimeNanos)
             return FileFingerprint(name: name, size: fresh.size, modificationTimeNanos: fresh.modificationTimeNanos)
         } catch {

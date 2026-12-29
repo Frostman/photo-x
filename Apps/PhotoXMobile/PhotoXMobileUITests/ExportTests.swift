@@ -22,6 +22,8 @@ final class ExportTests: XCTestCase {
         var exportIdentical: Int?
         var exportDiffering: Int?
         var exportClashes: Int?
+        var exportRenamed: [String]?
+        var exportSameNamed: Int?
         var exportBlocked: String?
         var exportWaiting: Bool?
         var exportReconfirm: Int?
@@ -330,6 +332,28 @@ final class ExportTests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertTrue(result.label.contains("DSC00002"), result.label)
         screenshot(app, "export-clash-skipped")
+    }
+
+    /// Keep Both: ours goes beside it with its capture time in the name,
+    /// after one question; the page then finds it there.
+    @MainActor
+    func testKeepBothAddsTheCaptureTime() throws {
+        let app = try openExport(fixture(target: "clash") + ["-PhotoXFixtureDated", "YES"])
+        _ = try waitFor(app, "folder read") { $0.exportExisting == 2 && $0.exportClashes == 1 && $0.exportFiles == 8 && $0.exportRenamed == [] }
+        element(app, "export.start").tap()
+        let keep = app.alerts.buttons["Keep Both"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS 'DSC00002-100002'")).firstMatch.exists)
+        screenshot(app, "export-keep-both")
+        keep.tap()
+        let s = try waitFor(app, "export done, nothing more asked") { $0.exportState == "done" }
+        XCTAssertEqual(s.exportCopied, 8)
+        XCTAssertEqual(s.exportReplaced, 0)
+        XCTAssertEqual(s.exportLeftOut, 0)
+        XCTAssertEqual(s.exportRenamed, ["DSC00002-100002"])
+        XCTAssertEqual(s.exportCheckProblems, 0)
+        XCTAssertNil(s.exportFailure)
+        screenshot(app, "export-kept-both")
     }
 
     /// The same, with Replace: the whole photo is swapped.

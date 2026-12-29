@@ -29,7 +29,7 @@ public struct TargetCheck: Sendable, Equatable {
     /// nowhere.
     let odd: [String: Set<String>]
     /// Files to copy whatever is chosen, by photo ID.
-    private let missing: [String: [PhotoFile]]
+    private let missing: [String: [ExportFile]]
     private let order: [String]
 
     public struct Difference: Sendable, Equatable {
@@ -51,7 +51,7 @@ public struct TargetCheck: Sendable, Equatable {
         let unreadable = Dictionary(grouping: listing.unreadable.map(\.name)) { names.stem($0) }
         var odd: [String: Set<String>] = [:]
         var identical: [String] = [], differing: [Difference] = [], conflicts: [PhotoConflict] = [], sameNamed: [String] = []
-        var seen: [String: Set<FileFingerprint>] = [:], missing: [String: [PhotoFile]] = [:], order: [String] = []
+        var seen: [String: Set<FileFingerprint>] = [:], missing: [String: [ExportFile]] = [:], order: [String] = []
         for item in plan.items {
             let theirs = Set(there[item.key] ?? [])
             seen[item.key] = theirs
@@ -61,7 +61,7 @@ public struct TargetCheck: Sendable, Equatable {
             }
             let inTheWay = Set((folders[item.key] ?? []).filter(item.uses) + (unreadable[item.key] ?? []))
             if !inTheWay.isEmpty { odd[item.id] = inTheWay }
-            let found = PhotoAssessment(item, there: theirs, odd: Array(inTheWay), own: !owners.others.contains(item.id), same: owners.same)
+            let found = PhotoAssessment(item, there: theirs, odd: Array(inTheWay), own: !owners.others.contains(item.claim), same: owners.same)
             identical += found.identical.map(\.name)
             differing += found.differing
             if let conflict = found.conflict { conflicts.append(conflict) }
@@ -80,7 +80,7 @@ public struct TargetCheck: Sendable, Equatable {
     }
 
     /// The files an export with `choice` copies.
-    public func files(_ choice: ConflictChoice) -> [PhotoFile] {
+    public func files(_ choice: ConflictChoice) -> [ExportFile] {
         let conflicts = Dictionary(uniqueKeysWithValues: conflicts.map { ($0.id, $0) })
         return order.flatMap { id in
             if let conflict = conflicts[id], choice.replaces(conflict) { return conflict.files }
@@ -96,7 +96,7 @@ public struct TargetCheck: Sendable, Equatable {
 
     /// The file there under `file`'s name, in any case; the same one when a
     /// share holds two spellings.
-    static func find(_ file: PhotoFile, in there: some Sequence<FileFingerprint>) -> FileFingerprint? {
+    static func find(_ file: ExportFile, in there: some Sequence<FileFingerprint>) -> FileFingerprint? {
         let named = there.filter { $0.name.lowercased() == file.name.lowercased() }.sorted { $0.name < $1.name }
         return named.first { same(file.fingerprint, $0) } ?? named.first
     }

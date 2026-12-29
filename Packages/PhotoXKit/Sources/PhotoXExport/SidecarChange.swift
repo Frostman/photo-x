@@ -48,7 +48,7 @@ public struct SidecarChange: Sendable, Equatable {
     /// The sidecars to compare: of photos whose conflict is only that.
     public struct Pair: Sendable, Hashable {
         public var stem: String
-        public var ours: PhotoFile
+        public var ours: ExportFile
         public var theirs: FileFingerprint
     }
 

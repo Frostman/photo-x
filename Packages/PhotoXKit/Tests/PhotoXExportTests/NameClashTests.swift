@@ -469,7 +469,7 @@ struct NameClashTests {
             let counting = Probe()
             var seen: [(Int, Int)] = []
             let reading = try Exporter.read(s.target, for: exported.items, using: counting, lanes: lanes, progress: { seen.append(($0, $1)) })
-            #expect(reading.owners == TargetOwners(others: others) && reading.listing.files.count == 35)
+            #expect(reading.owners.others == others && reading.owners.same.isEmpty && reading.listing.files.count == 35)
             #expect(counting.lookups == 35 && counting.reads == 30 && counting.bytesRead == 30 * TargetPhotos.rawPrefix, "only what's under our names")
             #expect(seen.allSatisfy { $0.1 == 35 } && seen.last?.0 == 35 && seen.map(\.0) == seen.map(\.0).sorted())
         }

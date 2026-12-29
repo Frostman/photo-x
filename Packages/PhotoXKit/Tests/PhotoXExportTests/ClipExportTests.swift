@@ -384,6 +384,38 @@ struct ClipExportTests {
         let outcome = Exporter.run(plan, from: s.source, to: s.target, check: try check(plan, s.target), confirmed: [], choice: .skip, read: fs, write: SmallFiles())
         #expect(outcome.copied == 0 && s.names().isEmpty && outcome.failure?.contains("C0001.MP4 is") == true, "\(outcome)")
     }
+
+    /// Two cards' C0001 in one folder: the second keeps its files together
+    /// under a name with its start time, and is found there the next time.
+    @Test func keepBothRenamesAWholeClip() async throws {
+        let s = try Scratch()
+        let other = s.root.appending(path: "Other", directoryHint: .isDirectory)
+        try clip(material: 1, in: other, created: "2026-01-01T10:00:00-08:00")
+        _ = try export(try await plan(other), s, from: other)
+        try clip(material: 2, in: s.source, rated: "4")
+        let before = s.names()
+        func named(_ keepingBoth: Bool) async throws -> (ExportPlan, ExportNaming, TargetCheck) {
+            let index = try await Indexer.index(s.source, using: fs, clips: true), photos = index.photos.map(\.photo)
+            let sidecars = Dictionary(uniqueKeysWithValues: index.photos.compactMap { p in p.photo.sidecar.map { (p.id, $0.fingerprint) } })
+            let times = Dictionary(uniqueKeysWithValues: index.photos.compactMap { p in p.metadata?.captureTime.map { (p.id, $0) } })
+            let ids = Dictionary(uniqueKeysWithValues: index.photos.compactMap { p in p.clip?.clipID.map { (p.id, $0) } })
+            let all = ExportPlan(photos, kind: .both, sidecars: sidecars, captureTimes: times, clipIDs: ids)
+            let reading = try Exporter.read(s.target, for: ExportNaming.candidates(all.items), using: fs)
+            let naming = ExportNaming(all.items, shared: SharedNames(photos, captureTimes: times), owners: reading.owners, suffixes: true, keepingBoth: keepingBoth)
+            let plan = ExportPlan(photos, kind: .both, sidecars: sidecars, captureTimes: times, clipIDs: ids, names: naming.names)
+            return (plan, naming, TargetCheck(plan, listing: reading.listing, owners: reading.owners))
+        }
+        #expect(try await named(false).1.keepBoth.values.sorted() == ["C0001-030405"])
+        let (plan, _, check) = try await named(true)
+        let outcome = Exporter.run(plan, from: s.source, to: s.target, check: check, confirmed: [], choice: .skip, read: fs, write: fs)
+        #expect(outcome.copied == 5 && outcome.failure == nil)
+        #expect(Set(s.names()).subtracting(before) == ["C0001-030405.MP4", "C0001-030405S03.MP4", "C0001-030405M01.XML", "C0001-030405T01.JPG", "C0001-030405.xmp"])
+        let again = try await named(false)
+        #expect(again.2.conflicts.isEmpty && again.2.files(.skip).isEmpty && again.1.alreadyNamed.count == 1)
+        // The folder opened for its videos shows two clips, each with its own files.
+        let opened = try await Indexer.index(s.target, using: fs, clips: true)
+        #expect(opened.photos.map(\.photo.stem) == ["C0001", "C0001-030405"] && opened.photos.allSatisfy { $0.photo.clip?.proxy != nil && $0.photo.clip?.thumbnail != nil })
+    }
 }
 
 /// A drive that holds files of up to 1,000 bytes.

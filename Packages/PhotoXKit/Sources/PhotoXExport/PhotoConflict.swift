@@ -34,6 +34,7 @@ public struct PhotoConflict: Sendable, Equatable {
 
     /// `Photo.id`.
     public var id: String
+    /// What the photo is called in the target.
     public var stem: String
     public var kind: Kind
     /// Files there that ours would go over, by their names there.
@@ -48,7 +49,7 @@ public struct PhotoConflict: Sendable, Equatable {
     let there: Set<FileFingerprint>
     /// What Replace copies: of another photo's name all of ours, with the
     /// images there that weren't asked for, so none of theirs stays.
-    let files: [PhotoFile]
+    let files: [ExportFile]
     /// An image (or a clip's full video) there is replaced: no sidecar there
     /// may outlive it.
     public let replacesImage: Bool
@@ -67,12 +68,12 @@ public struct PhotoConflict: Sendable, Equatable {
 
 /// One exported photo against what the target has under its name.
 struct PhotoAssessment {
-    var identical: [PhotoFile] = []
+    var identical: [ExportFile] = []
     /// The same files as they are there.
     var identicalThere: [FileFingerprint] = []
     /// Not there, and free to go when there's no conflict. With a skipped
     /// one too, unless an image is part of it: then nothing goes.
-    var missing: [PhotoFile] = []
+    var missing: [ExportFile] = []
     var differing: [TargetCheck.Difference] = []
     var conflict: PhotoConflict?
 
@@ -90,12 +91,12 @@ struct PhotoAssessment {
             let files = more + item.files
             let overwritten = files.compactMap { TargetCheck.find($0, in: there)?.name }
             let left = names.filter { !overwritten.contains($0) }
-            conflict = PhotoConflict(id: item.id, stem: item.stem, kind: .otherPhoto, overwritten: overwritten.sorted(),
+            conflict = PhotoConflict(id: item.id, stem: item.target, kind: .otherPhoto, overwritten: overwritten.sorted(),
                                      removed: left.filter(isSidecar), inTheWay: left.filter { !isSidecar($0) } + odd.sorted(),
                                      there: there, files: files, replacesImage: true)
             return
         }
-        var over: [PhotoFile] = [], ours: Set<String> = []   // names there
+        var over: [ExportFile] = [], ours: Set<String> = []   // names there
         for file in item.files {
             if let found = TargetCheck.find(file, in: there) {
                 if TargetCheck.same(file.fingerprint, found) || same.contains(found) {
@@ -112,7 +113,7 @@ struct PhotoAssessment {
         }
         guard !over.isEmpty else { return }
         let image = over.contains(where: \.role.isMain), overwritten = differing.map(\.theirs.name)
-        conflict = PhotoConflict(id: item.id, stem: item.stem, kind: .changed, overwritten: overwritten.sorted(),
+        conflict = PhotoConflict(id: item.id, stem: item.target, kind: .changed, overwritten: overwritten.sorted(),
                                  removed: image ? names.filter { isSidecar($0) && !overwritten.contains($0) && !ours.contains($0) } : [],
                                  inTheWay: [], there: there,
                                  files: item.files.filter { file in over.contains(file) || missing.contains(file) }, replacesImage: image)

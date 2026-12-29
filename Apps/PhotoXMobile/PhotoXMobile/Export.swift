@@ -62,7 +62,8 @@ final class ExportModel {
     }
 
     var kind = ExportKind.both {
-        didSet { if kind != oldValue { waiting = nil; rebuild() } }
+        // Keep Both was said to the photos of the other choice.
+        didSet { if kind != oldValue { waiting = nil; keepsBoth = false; nameThem(); rebuild() } }
     }
 
     /// Each photo's sidecar on disk, by photo ID; nil while being looked up.
@@ -107,6 +108,18 @@ final class ExportModel {
     private(set) var check: TargetCheck?
     /// Whose the files under the photos' names in the target are.
     private var owners = TargetOwners()
+    /// The shoot's photos that share a name with another one, exported or not.
+    private let shared: SharedNames
+    /// What the photos are called in the target.
+    private(set) var naming = ExportNaming()
+    /// Photos that share a name get their capture time added; off: they're
+    /// left out. The user's choice on the page.
+    var addsSuffixes = true {
+        didSet { if addsSuffixes != oldValue { waiting = nil; nameThem(); rebuild() } }
+    }
+    /// The user chose to keep both where another photo has a name in this
+    /// target: ours get a suffix. Asked for each target.
+    private(set) var keepsBoth = false
     /// What putting ours over the .xmp there would change, for each one that
     /// differs of photos that are there already; nil while they're read.
     private(set) var changes: [SidecarChange]?
@@ -131,6 +144,8 @@ final class ExportModel {
     private(set) var run = Run.idle
     private(set) var startedAt: Double?
 
+    /// The photos under the camera's names (what a target is read for).
+    private let cameraItems: [ExportPlan.Item]
     /// By photo ID, as indexed.
     private let captureTimes: [String: CaptureTime]
     private let clipIDs: [String: String]
@@ -160,7 +175,7 @@ final class ExportModel {
     private var finished = DispatchSemaphore(value: 0)
 
     init(folder: URL, photos: [IndexedPhoto], filter: PhotoFilter, scores: [String: Score], unsaved: [String], saving: Bool,
-         settings: Settings = Settings(), read: any FileSystem, write: any ExportFileSystem,
+         shared: SharedNames = .none, settings: Settings = Settings(), read: any FileSystem, write: any ExportFileSystem,
          photosLibrary: any PhotosLibrary, photosAlbums: any PhotosAlbums, record: PhotosRecord) {
         self.folder = folder
         self.photos = photos
@@ -168,6 +183,7 @@ final class ExportModel {
         self.scores = scores
         self.unsaved = unsaved
         self.saving = saving
+        self.shared = shared
         self.settings = settings
         self.read = read
         self.write = write
@@ -176,7 +192,10 @@ final class ExportModel {
         self.record = record
         captureTimes = Dictionary(photos.compactMap { p in p.metadata?.captureTime.map { (p.id, $0) } }, uniquingKeysWith: { a, _ in a })
         clipIDs = Dictionary(photos.compactMap { p in p.clip.flatMap { $0.idInFile ? $0.clipID : nil }.map { (p.id, $0) } }, uniquingKeysWith: { a, _ in a })
-        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes, clipIDs: clipIDs)
+        cameraItems = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes, clipIDs: clipIDs).items
+        let names = ExportNaming(cameraItems, shared: shared, owners: nil, suffixes: true, keepingBoth: false)
+        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes, clipIDs: clipIDs, names: names.names)
+        naming = names
         plan = all
         everything = all
         photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
@@ -201,9 +220,20 @@ final class ExportModel {
         }
     }
 
+    /// What the photos are called in the target: from what's there, for all
+    /// of a photo's files, whatever the kind. Follows only the target and
+    /// the user's choices, not the scores.
+    private func nameThem() {
+        naming = names(keepingBoth: keepsBoth)
+    }
+
+    private func names(keepingBoth: Bool) -> ExportNaming {
+        ExportNaming(cameraItems, shared: shared, owners: listing == nil ? nil : owners, suffixes: addsSuffixes, keepingBoth: keepingBoth)
+    }
+
     private func rebuild() {
-        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs)
-        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs)
+        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs, names: naming.names)
+        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs, names: naming.names)
         check = listing.map { TargetCheck(plan, listing: $0, owners: owners) }
         photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
         compareSidecars()
@@ -386,6 +416,8 @@ final class ExportModel {
         listing = nil
         readingProgress = nil
         owners = TargetOwners()
+        keepsBoth = false
+        nameThem()
         reading?.set(true)
         comparing?.set(true)
         changes = nil
@@ -405,7 +437,7 @@ final class ExportModel {
         scanning = true
         let cancelled = StopFlag()
         reading = cancelled
-        let folder = folder, read = read, write = write, items = everything.items, lanes = settings.inFlight(target)
+        let folder = folder, read = read, write = write, items = ExportNaming.candidates(cameraItems), lanes = settings.inFlight(target)
         let show = { @Sendable [weak self] (progress: ReadingProgress) in
             _ = Task { @MainActor in
                 self?.show(progress, of: mine)
@@ -451,6 +483,7 @@ final class ExportModel {
                 if !sameFolder {
                     listing = reading.listing
                     owners = reading.owners
+                    nameThem()
                 }
             case .failure(let error):
                 targetProblem = "Couldn’t read \(target.lastPathComponent): \(String(cString: strerror(error.code)))."
@@ -504,6 +537,8 @@ final class ExportModel {
         listing = nil
         changes = nil
         check = nil
+        nameThem()
+        rebuild()
     }
 
     private func releaseTarget() {
@@ -585,7 +620,8 @@ final class ExportModel {
             guard target != nil else { return "Choose a folder first." }
             if scanning { return "Reading the folder first." }
             if sameFolder || targetProblem != nil { return "Choose another folder." }
-            if filesToCopy(.replaceAll)?.isEmpty == true {
+            // Keep Both can still take those that can't be replaced.
+            if filesToCopy(.replaceAll)?.isEmpty == true, check?.otherPhotos.contains(where: { naming.keepBoth[$0.id] != nil }) != true {
                 if check?.conflicts.isEmpty == false { return "Nothing else to export here. Choose a new folder for the \(noun.many) that can’t go into this one." }
                 if check?.sameNamed.isEmpty == false { return "Nothing else to export. \(noun.many.capitalized) that share a name can’t go into one folder." }
                 return "Everything is there already."
@@ -613,7 +649,7 @@ final class ExportModel {
 
     /// Files an export with `choice` would copy: all but those already
     /// there and those it skips.
-    func filesToCopy(_ choice: ConflictChoice) -> [PhotoFile]? { check?.files(choice) }
+    func filesToCopy(_ choice: ConflictChoice) -> [ExportFile]? { check?.files(choice) }
 
     /// What an export with `choice` needs and what's free, when it doesn't
     /// fit. Counted as the run counts it: every file it writes, a replaced
@@ -630,6 +666,8 @@ final class ExportModel {
     private(set) var confirmingChanges: [SidecarChange]?
     /// Choices that don't fit (then the alert doesn't offer them).
     private(set) var tooBig: [ConflictChoice: (need: Int64, free: Int64)] = [:]
+    /// The same for Keep Both.
+    private(set) var keepBothShort: (need: Int64, free: Int64)?
 
     /// Stems with unsaved scores when the alert opened (it warned of them).
     private var confirmingUnsaved: Set<String> = []
@@ -643,6 +681,12 @@ final class ExportModel {
         confirmingChanges = changes
         tooBig = [:]
         for choice in ConflictChoice.allCases { tooBig[choice] = bytesShort(choice) }
+        keepBothShort = nil
+        if !keepsBoth, !naming.keepBoth.isEmpty, let listing, let free = targetFree {
+            let both = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs, names: names(keepingBoth: true).names)
+            let need = TargetCheck(both, listing: listing, owners: owners).files(.skip).reduce(Int64(0)) { $0 + $1.fingerprint.size }
+            if need > free { keepBothShort = (need, free) }
+        }
         confirmingUnsaved = Set(unsaved)
         #if DEBUG
         if let lands = testScoreLands, let first = photos.first {
@@ -655,6 +699,49 @@ final class ExportModel {
             scoresChanged(scores: scores, unsaved: lands == "unsaved" ? unsaved + [first.photo.stem] : unsaved, saving: lands == "saving")
         }
         #endif
+    }
+
+    /// Keep both, chosen in the first question: ours get a suffix. What's
+    /// there isn't touched, so that's the only yes for them; other conflicts
+    /// are asked about as always. True when nothing is left to ask.
+    func keepBoth() -> Bool {
+        guard confirming != nil, !locksPage else { return false }
+        // What the question warned of: a score that couldn't be saved since
+        // is still asked about (`start`).
+        let warned = confirmingUnsaved
+        keepsBoth = true
+        nameThem()
+        rebuild()
+        askToConfirm()
+        confirmingUnsaved = warned
+        guard check?.asksTwice == true else { return true }
+        reconfirm += 1   // the page shows it again, for the rest
+        return false
+    }
+
+    /// Back to asking about photos whose name another one has there.
+    func dontKeepBoth() {
+        guard !locksPage else { return }
+        keepsBoth = false
+        nameThem()
+        rebuild()
+    }
+
+    /// How many of the conflicts the first question shows can keep both.
+    var canKeepBoth: Int {
+        guard let confirming, !keepsBoth, keepBothShort == nil else { return 0 }
+        return confirming.otherPhotos.count { naming.keepBoth[$0.id] != nil }
+    }
+
+    /// Exported photos that share a name with another one of the shoot and
+    /// can be told apart by their capture time.
+    var sharingNames: Int { cameraItems.count { shared.names[$0.id] != nil } }
+
+    /// Photos that get another name here, "100/DSC00012 → DSC00012-091540",
+    /// for `ids` in the page's order.
+    func renamed(_ ids: some Collection<String>) -> [String] {
+        let ids = Set(ids)
+        return everything.items.filter { ids.contains($0.id) }.map { "\($0.place) → \($0.target)" }
     }
 
     #if DEBUG

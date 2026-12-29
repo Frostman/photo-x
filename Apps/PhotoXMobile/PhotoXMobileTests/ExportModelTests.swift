@@ -713,6 +713,104 @@ struct ExportModelTests {
         }
     }
 
+    /// The same with capture times: both go, each named by its own, with
+    /// nothing to ask; the user can leave them out instead, and change back.
+    @Test func photosThatShareANameGetTheirCaptureTime() async throws {
+        let f = try Folders()
+        var photos: [IndexedPhoto] = []
+        for (folder, name, seconds) in [("A", "DSC00001.JPG", 5.2), ("B", "DSC00001.JPG", 65.4), ("B", "DSC00002.JPG", 70)] {
+            let dir = f.source.appending(path: folder, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try TestLaunch.burstJPEG(seconds: seconds, sequence: 1).write(to: dir.appending(path: name))
+            var photo = try #require(try await Indexer.index(dir, using: LocalFileSystem()).photos.first { $0.photo.compressed?.name == name })
+            photo.photo = Photo(stem: photo.photo.stem, compressed: PhotoFile(fingerprint: try #require(photo.photo.compressed).fingerprint, role: .compressed, folder: folder))
+            photos.append(photo)
+        }
+        let shared = SharedNames(photos.map(\.photo), captureTimes: Dictionary(uniqueKeysWithValues: photos.compactMap { p in p.metadata?.captureTime.map { (p.id, $0) } }))
+        // One twin alone gets the same name: it doesn't depend on the filter.
+        for (exported, names) in [(Array(photos[1...]), ["DSC00001-100105.JPG", "DSC00002.JPG"]),
+                                  (photos, ["DSC00001-100005.JPG", "DSC00001-100105.JPG", "DSC00002.JPG"])] {
+            let model = ExportModel(folder: f.source, photos: exported, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false, shared: shared,
+                                    read: LocalFileSystem(), write: LocalFileSystem(), photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
+                                    record: PhotosRecord(url: f.root.appending(path: "photos.log")))
+            model.choose(f.target)
+            try await until { model.sidecars != nil && model.check != nil }
+            #expect(model.check?.asksTwice == false && model.plan.files.map(\.name).sorted() == names)
+            if exported.count == 3 {
+                #expect(model.renamed(model.naming.suffixed) == ["A/DSC00001 → DSC00001-100005", "B/DSC00001 → DSC00001-100105"])
+                model.addsSuffixes = false
+                #expect(model.check?.sameNamed == ["A/DSC00001", "B/DSC00001"])
+                model.addsSuffixes = true
+                #expect(model.check?.identical.count == 2, "exported before: found under the same names")
+            }
+            model.askToConfirm()
+            model.start(.skip)
+            try await until { model.isDone }
+            guard case .copied(let outcome) = model.run, case .done(let report) = outcome.check else { Issue.record("not checked"); continue }
+            #expect(outcome.failure == nil && report.problems.isEmpty && f.names() == names)
+            model.close()
+        }
+    }
+
+    /// Another photo has the name in the target: Keep Both is its only
+    /// question, and other conflicts are still asked about after it.
+    @Test func keepBothAsksOnceAndTouchesNothingThere() async throws {
+        for ratingDiffers in [false, true] {
+            let f = try Folders()
+            for (name, seconds) in [("DSC00001.JPG", 5.2), ("DSC00002.JPG", 6.4)] {
+                try TestLaunch.burstJPEG(seconds: seconds, sequence: 1).write(to: f.source.appending(path: name))
+            }
+            try TestLaunch.burstJPEG(seconds: 900.1, sequence: 1).write(to: f.target.appending(path: "DSC00001.JPG"))
+            if ratingDiffers {
+                try FileManager.default.copyItem(at: f.source.appending(path: "DSC00002.JPG"), to: f.target.appending(path: "DSC00002.JPG"))
+                try f.write("DSC00002.xmp", 40, seed: 2)
+                try f.write("DSC00002.xmp", 50, seed: 3, in: f.target)
+            }
+            let theirs = f.contents("DSC00001.JPG")
+            let model = try await model(f)
+            model.choose(f.target)
+            try await until { model.check != nil }
+            #expect(model.check?.otherPhotos.map(\.stem) == ["DSC00001"] && !model.keepsBoth)
+            model.askToConfirm()
+            #expect(model.canKeepBoth == 1)
+            #expect(model.keepBoth() == !ratingDiffers && model.keepsBoth && model.canKeepBoth == 0)
+            #expect(model.reconfirm == (ratingDiffers ? 1 : 0), "asked again for the rating")
+            #expect(model.confirming?.otherPhotos.isEmpty == true && model.confirming?.changed.count == (ratingDiffers ? 1 : 0))
+            model.start(.skip)
+            try await until { model.isDone }
+            #expect(f.contents("DSC00001.JPG") == theirs && f.contents("DSC00001-100005.JPG") == f.contents("DSC00001.JPG", in: f.source))
+            #expect(f.names() == ["DSC00001-100005.JPG", "DSC00001.JPG", "DSC00002.JPG"] + (ratingDiffers ? ["DSC00002.xmp"] : []))
+            // Read again, it's found under its name there: nothing to ask.
+            model.review()
+            try await until { model.check != nil }
+            #expect(!model.keepsBoth && model.check?.otherPhotos.isEmpty == true && model.naming.alreadyNamed.values.sorted() == ["DSC00001-100005"])
+            model.close()
+        }
+    }
+
+    /// A score that couldn't be saved while the question was up is still
+    /// warned about after Keep Both; and Keep Both isn't offered when it
+    /// doesn't fit.
+    @Test func keepBothStillWarnsOfUnsavedScoresAndSpace() async throws {
+        for free in [Int64(10_000_000), 1] {
+            let f = try Folders()
+            try TestLaunch.burstJPEG(seconds: 5.2, sequence: 1).write(to: f.source.appending(path: "DSC00001.JPG"))
+            try TestLaunch.burstJPEG(seconds: 900.1, sequence: 1).write(to: f.target.appending(path: "DSC00001.JPG"))
+            let model = try await model(f, write: SmallDisk(free: free))
+            model.choose(f.target)
+            try await until { model.check != nil }
+            model.askToConfirm()
+            #expect(model.canKeepBoth == (free == 1 ? 0 : 1) && (model.keepBothShort != nil) == (free == 1))
+            if free > 1 {
+                model.scoresChanged(scores: [:], unsaved: ["DSC00001"], saving: false, sidecarWritten: false)
+                #expect(model.keepBoth())
+                model.start(.skip)
+                #expect(model.run == .idle && model.reconfirm == 1, "asks again, with the warning")
+            }
+            model.close()
+        }
+    }
+
     /// Free space that can't be read doesn't stop Export (the run checks
     /// again, and says so if it can't).
     @Test func unknownFreeSpaceDoesNotBlock() async throws {
