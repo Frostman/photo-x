@@ -128,7 +128,9 @@ struct NameClashTests {
                 if confirmed, choice == .replaceAll, let replaced {
                     #expect(s.names() == (replaced + ["DSC00002.HIF"]).sorted())
                     for name in replaced {
-                        #expect(s.contents(name) == s.contents(name.replacingOccurrences(of: "dsc", with: "DSC"), in: s.source), "\(name) is ours")
+                        // By exact names: the simulator's volume tells cases apart.
+                        let ours = try #require((files.map(\.name) + s.names(in: s.source)).first { $0.lowercased() == name.lowercased() })
+                        #expect(s.contents(name) != nil && s.contents(name) == s.contents(ours, in: s.source), "\(name) is ours")
                     }
                     #expect(outcome.copied == replaced.count && outcome.leftOut.isEmpty)
                     #expect(outcome.removed == found.conflicts[0].removed.count && outcome.replaced == found.conflicts[0].overwritten.count)
@@ -546,7 +548,7 @@ struct NameClashTests {
         let outcome = Exporter.run(plan(files), from: s.source, to: s.target, check: found, confirmed: found.conflicts, choice: .replaceChanged,
                                    read: fs, write: names)
         #expect(outcome.replaced == 1 && names.committed == ["dsc00001.XMP"])
-        #expect(s.names().count == 2 && s.contents("DSC00001.xmp") == s.contents("DSC00001.xmp", in: s.source))
+        #expect(s.names() == ["DSC00001.HIF", "dsc00001.XMP"] && s.contents("dsc00001.XMP") == s.contents("DSC00001.xmp", in: s.source))
     }
 
     /// Stop between two photos and inside one: nothing of the photo in hand
