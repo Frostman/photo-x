@@ -715,6 +715,14 @@ final class WindowModel {
         return (scores, unsaved, saving)
     }
 
+    /// Export's result → Review: back to the page, everything read again.
+    func reviewExport() {
+        guard let export, case .shoot(let shoot) = screen else { return }
+        export.review()
+        let state = Self.exportScores(export.photos, in: shoot)
+        export.scoresChanged(scores: state.scores, unsaved: state.unsaved, saving: state.saving)
+    }
+
     /// Closes the Export page (not while it's copying).
     func closeExport() {
         guard let export, !export.isRunning else { return }

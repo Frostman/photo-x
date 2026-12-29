@@ -56,24 +56,26 @@ struct ExportModelTests {
     struct Timeout: Error {}
 
     /// A sidecar saved again while the confirm alert is up differs from
-    /// the copy in the target now, but the alert didn't show it: Export
-    /// keeps it, and Replace goes over only the files the alert showed.
+    /// the copy in the target now, but the alert didn't show it: its photo
+    /// isn't touched, the result says so, and Review asks about it. Replace
+    /// goes over only the files the alert showed.
     @Test func theConfirmAlertNeverReplacesWhatItDidntShow() async throws {
         for replacing in [false, true] {
             let f = try Folders()
             try f.write("DSC00001.HIF", 100)
             try f.write("DSC00001.xmp", 50, seed: 2)
             try f.write("DSC00002.HIF", 100, seed: 4)
+            try f.write("DSC00002.xmp", 50, seed: 5)
             // Exported before: the target has them all, identical.
             let first = try await model(f)
             first.choose(f.target)
             try await until { first.check != nil }
             #expect(!first.needsConfirmation)
-            first.start(.keep)
+            first.start(.skip)
             try await until { first.isDone }
             first.close()
-            // With Replace: another DSC00002.HIF is there now.
-            if replacing { try f.write("DSC00002.HIF", 90, seed: 9, in: f.target) }
+            // With Replace: DSC00002 has another sidecar there now.
+            if replacing { try f.write("DSC00002.xmp", 40, seed: 9, in: f.target) }
 
             let model = try await model(f)
             model.choose(f.target)
@@ -85,15 +87,25 @@ struct ExportModelTests {
             model.askToConfirm()
             try f.write("DSC00001.xmp", 60, seed: 3)
             model.scoresChanged(scores: [:], unsaved: [], saving: false)
-            try await until { model.sidecars != nil && model.check?.differingNames.contains("dsc00001.xmp") == true }
+            try await until { model.sidecars != nil && model.check?.changed.contains { $0.stem == "DSC00001" } == true }
             #expect(model.confirming?.differing.count == (replacing ? 1 : 0), "the alert shows what it showed")
 
-            model.start(.replace)   // "Export", or "Replace it"
+            model.start(.replaceAll)   // "Export", or "Replace it"
             try await until { model.isDone }
             #expect(f.contents("DSC00001.xmp") == before, "kept: the alert didn't offer to replace it")
-            #expect(f.contents("DSC00002.HIF") == f.contents("DSC00002.HIF", in: f.source) || !replacing)
+            #expect(f.contents("DSC00002.xmp") == f.contents("DSC00002.xmp", in: f.source))
             guard case .copied(let outcome) = model.run else { Issue.record("not copied"); continue }
-            #expect(outcome.failure == nil && outcome.skipped == ["DSC00001.xmp"])
+            #expect(outcome.failure == nil && outcome.unconfirmed == ["DSC00001"] && outcome.kept.isEmpty && outcome.replaced == (replacing ? 1 : 0))
+            // Review: back on the page, which asks about it now.
+            model.review()
+            #expect(model.run == .idle)
+            model.scoresChanged(scores: [:], unsaved: [], saving: false)
+            try await until { model.sidecars != nil && model.check != nil }
+            #expect(model.check?.conflicts.map(\.stem) == ["DSC00001"] && model.blocked == nil && model.needsConfirmation)
+            model.askToConfirm()
+            model.start(.replaceChanged)
+            try await until { model.isDone }
+            #expect(f.contents("DSC00001.xmp") == f.contents("DSC00001.xmp", in: f.source))
             model.close()
         }
     }
@@ -112,7 +124,7 @@ struct ExportModelTests {
         model.askToConfirm()
         model.scoresChanged(scores: [:], unsaved: [], saving: false)
         #expect(model.blocked != nil, "looking the sidecars up again")
-        model.start(.keep)
+        model.start(.skip)
         try await until { model.isDone }
         guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
         #expect(outcome.failure == nil && outcome.copied == 1)
@@ -151,8 +163,8 @@ struct ExportModelTests {
             model.askToConfirm()
             // A score lands (and, for "unsaved", is still being saved).
             model.scoresChanged(scores: [:], unsaved: [], saving: change == "unsaved")
-            model.start(.keep)
-            #expect(model.waiting == .keep, "\(change): the choice waits")
+            model.start(.skip)
+            #expect(model.waiting == .skip, "\(change): the choice waits")
             switch change {
             case "photos": model.destination = .photos
             case "kind": model.kind = .raw
@@ -183,8 +195,8 @@ struct ExportModelTests {
             try await until { model.check != nil }
             model.askToConfirm()
             model.scoresChanged(scores: [:], unsaved: [], saving: false)
-            model.start(.keep)
-            #expect(model.waiting == .keep && model.locksPage, "\(how)")
+            model.start(.skip)
+            #expect(model.waiting == .skip && model.locksPage, "\(how)")
             if how == "cancel" { model.cancelWaiting() } else { model.choose(other) }
             #expect(model.waiting == nil && !model.locksPage, "\(how)")
             if how == "choose" { #expect(model.confirming == nil, "the old folder's alert is gone") }
@@ -208,7 +220,7 @@ struct ExportModelTests {
             model.askToConfirm()
             model.scoresChanged(scores: [:], unsaved: ["DSC00001"], saving: false)   // a save failed
             try await until { model.sidecars != nil }
-            model.start(.keep)
+            model.start(.skip)
             #expect(model.reconfirm == 1 && model.run == .idle, "\(change)")
             switch change {
             case "close": model.close()
@@ -233,7 +245,7 @@ struct ExportModelTests {
         try await until { model.check != nil }
         #expect(model.blocked == nil)
         model.close()
-        model.start(.keep)
+        model.start(.skip)
         try await Task.sleep(for: .milliseconds(300))
         #expect(model.run == .idle && f.names().isEmpty)
     }
@@ -250,11 +262,11 @@ struct ExportModelTests {
         model.askToConfirm()
         model.scoresChanged(scores: [:], unsaved: ["DSC00001"], saving: false)   // a save failed
         try await until { model.sidecars != nil }
-        model.start(.keep)
+        model.start(.skip)
         #expect(model.run == .idle && model.reconfirm == 1)
         // Asked again (it warns of them now): the choice there exports.
         model.askToConfirm()
-        model.start(.keep)
+        model.start(.skip)
         try await until { model.isDone }
         guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
         #expect(outcome.failure == nil && outcome.copied == 1)
@@ -268,8 +280,11 @@ struct ExportModelTests {
         for free: Int64 in [150, 200] {
             let f = try Folders()
             try f.write("DSC00001.HIF", 100)
+            // There already, but for its sidecar, which differs.
             try f.write("DSC00002.HIF", 100, seed: 4)
-            try f.write("DSC00002.HIF", 90, seed: 9, in: f.target)
+            try FileManager.default.copyItem(at: f.source.appending(path: "DSC00002.HIF"), to: f.target.appending(path: "DSC00002.HIF"))
+            try f.write("DSC00002.xmp", 100, seed: 4)
+            try f.write("DSC00002.xmp", 90, seed: 9, in: f.target)
             let model = try await model(f, write: SmallDisk(free: free))
             model.choose(f.target)
             try await until { model.check != nil }
@@ -277,12 +292,151 @@ struct ExportModelTests {
             #expect(model.blocked == nil, "the new file fits")
             model.askToConfirm()
             let fits = free >= 200
-            #expect((model.replaceShort == nil) == fits, "Replace is offered only when it fits")
-            if !fits { #expect(model.replaceShort?.need == 200 && model.replaceShort?.free == free) }
-            model.start(fits ? .replace : .keep)
+            #expect((model.tooBig[.replaceChanged] == nil) == fits, "Replace is offered only when it fits")
+            if !fits { #expect(model.tooBig[.replaceChanged]?.need == 200 && model.tooBig[.replaceChanged]?.free == free) }
+            model.start(fits ? .replaceChanged : .skip)
             try await until { model.isDone }
             guard case .copied(let outcome) = model.run else { Issue.record("not copied"); continue }
-            #expect(outcome.failure == nil && outcome.copied == (fits ? 2 : 1) && outcome.skipped == (fits ? [] : ["DSC00002.HIF"]))
+            #expect(outcome.failure == nil && outcome.copied == (fits ? 2 : 1) && outcome.kept == (fits ? [] : ["DSC00002.xmp"]))
+            model.close()
+        }
+    }
+
+    /// Another photo has DSC00001's name in the target: left out of the
+    /// counts, the space and the run unless Replace All is chosen, and then
+    /// the whole photo is swapped, its old sidecar gone.
+    @Test func aPhotoWhoseNameAnotherHas() async throws {
+        for (choice, replaced) in [(ConflictChoice.skip, false), (.replaceChanged, false), (.replaceAll, true)] {
+            let f = try Folders()
+            try f.write("DSC00001.HIF", 100)
+            try f.write("DSC00002.HIF", 100, seed: 4)
+            try f.write("DSC00001.HIF", 70, seed: 9, in: f.target)
+            try f.write("DSC00001.xmp", 30, seed: 9, in: f.target)
+            let model = try await model(f, write: SmallDisk(free: 220))
+            model.choose(f.target)
+            try await until { model.check != nil }
+            for kind in [ExportKind.compressed, .both] {
+                model.kind = kind
+                #expect(model.check?.otherPhotos.map(\.stem) == ["DSC00001"] && model.check?.changed.isEmpty == true)
+                #expect(model.filesToCopy(choice)?.count == (replaced ? 2 : 1) && model.blocked == nil)
+            }
+            #expect(model.needsConfirmation && model.check?.asksTwice == true)
+            model.askToConfirm()
+            #expect(model.tooBig.isEmpty)
+            model.start(choice)
+            try await until { model.isDone }
+            guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
+            #expect(outcome.copied == (replaced ? 2 : 1) && outcome.removed == (replaced ? 1 : 0) && outcome.leftOut == (replaced ? [] : ["DSC00001"]))
+            #expect(f.names() == (replaced ? ["DSC00001.HIF", "DSC00002.HIF"] : ["DSC00001.HIF", "DSC00001.xmp", "DSC00002.HIF"]))
+            #expect((f.contents("DSC00001.HIF") == f.contents("DSC00001.HIF", in: f.source)) == replaced)
+            model.close()
+        }
+        // One that can't be replaced, and nothing else: Export says why.
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        try f.write("DSC00001.ARW", 70, seed: 9, in: f.target)
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        #expect(model.blocked?.contains("new folder") == true)
+        model.close()
+    }
+
+    /// What the second question says for each choice.
+    @Test func theSecondQuestionNamesWhatHappens() async throws {
+        let f = try Folders()
+        for i in 1 ... 3 { try f.write("DSC0000\(i).HIF", 100, seed: UInt8(i)) }
+        try f.write("DSC00001.xmp", 50, seed: 2)
+        try FileManager.default.copyItem(at: f.source.appending(path: "DSC00001.HIF"), to: f.target.appending(path: "DSC00001.HIF"))
+        try f.write("DSC00001.xmp", 40, seed: 9, in: f.target)
+        try f.write("DSC00002.HIF", 40, seed: 9, in: f.target)
+        try f.write("DSC00002.xmp", 30, seed: 9, in: f.target)
+        try f.write("DSC00003.ARW", 30, seed: 9, in: f.target)   // can't be replaced
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        let check = try #require(model.check)
+        let skip = ConflictQuestion(check, choice: .skip, target: "Picks")
+        #expect(!skip.replaces && skip.message == "Kept as they are there: DSC00001.xmp.\nNot exported: DSC00002, DSC00003.")
+        let changed = ConflictQuestion(check, choice: .replaceChanged, target: "Picks")
+        #expect(changed.title == "Replace 1 file in “Picks”?" && changed.replaces)
+        #expect(changed.message == "Overwritten: DSC00001.xmp.\nThis can’t be undone.\nNot exported: DSC00002, DSC00003.")
+        let all = ConflictQuestion(check, choice: .replaceAll, target: "Picks")
+        #expect(all.title == "Replace 3 files in “Picks”?")
+        #expect(all.message == "Overwritten: DSC00001.xmp.\nA different photo is replaced: DSC00002.\nDeleted, its old sidecar: DSC00002.xmp.\nThis can’t be undone.\nNot exported: DSC00003.")
+        #expect(ConflictQuestion.names((1 ... 9).map(String.init)) == "1, 2, 3, 4, 5 and 4 more")
+        // More names than fit: the page lists them all.
+        for i in 1 ... 8 {
+            try f.write("DSC0010\(i).HIF", 100, seed: UInt8(i))
+            try f.write("DSC0010\(i).HIF", 40, seed: 9, in: f.target)
+        }
+        let many = try await self.model(f)
+        many.choose(f.target)
+        try await until { many.check != nil }
+        let long = ConflictQuestion(try #require(many.check), choice: .replaceAll, target: "Picks").message
+        #expect(long.contains("DSC00102, DSC00103, DSC00104 and 4 more") && long.contains("listed on the page"))
+        many.close()
+        model.close()
+    }
+
+    /// The capture times the index read reach the comparison: another
+    /// photo of the same name, size and date is seen, and the same photo is
+    /// known on a drive that shifted its date, or by a cut-off copy.
+    @Test func theIndexedCaptureTimeTellsPhotosApart() async throws {
+        let photo = TestLaunch.burstJPEG(seconds: 5.2, sequence: 1), other = TestLaunch.burstJPEG(seconds: 5.4, sequence: 1)
+        #expect(photo.count == other.count)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        for (there, shift, clash) in [(other, 0.0, true), (photo, 0, false), (photo, 3600, false), (other, 3600, true), (photo.dropLast(9), 0, false)] {
+            let f = try Folders()
+            // Its header is read whatever the name says; a RAW is what
+            // can have another photo's size.
+            for (folder, data, date) in [(f.source, photo, date), (f.target, there, date + shift)] {
+                let url = folder.appending(path: "DSC00001.ARW")
+                try data.write(to: url)
+                try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+            }
+            let model = try await model(f)
+            #expect(model.photos.first?.metadata?.captureTime?.subsecondDigits != nil)
+            model.choose(f.target)
+            try await until { model.check != nil }
+            #expect(model.check?.otherPhotos.map(\.stem) == (clash ? ["DSC00001"] : []))
+            #expect(model.check?.identical.count == (!clash && there.count == photo.count ? 1 : 0))
+            model.close()
+        }
+    }
+
+    /// Two subfolders' photos with one name: neither goes, also into an
+    /// empty folder; the page asks first, and with nothing else to copy it
+    /// says why and doesn't send the user to another folder.
+    @Test func photosThatShareANameInTheExportAreLeftOut() async throws {
+        for others in [true, false] {
+            let f = try Folders()
+            var photos: [IndexedPhoto] = []
+            for (folder, name) in [("A", "DSC00001.HIF"), ("B", "DSC00001.HIF")] + (others ? [("B", "DSC00002.HIF")] : []) {
+                let dir = f.source.appending(path: folder, directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try f.write(name, 100, in: dir)
+                let file = PhotoFile(fingerprint: try LocalFileSystem().fingerprint(of: dir.appending(path: name)), role: .compressed, folder: folder)
+                var photo = try #require(try await Indexer.index(dir, using: LocalFileSystem()).photos.first { $0.photo.compressed?.name == name })
+                photo.photo = Photo(stem: photo.photo.stem, compressed: file)
+                photos.append(photo)
+            }
+            let model = ExportModel(folder: f.source, photos: photos, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false,
+                                    read: LocalFileSystem(), write: LocalFileSystem(), photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
+                                    record: PhotosRecord(url: f.root.appending(path: "photos.log")))
+            model.choose(f.target)
+            try await until { model.sidecars != nil && model.check != nil }
+            #expect(model.check?.sameNamed == ["A/DSC00001", "B/DSC00001"] && model.check?.conflicts.isEmpty == true && model.needsConfirmation)
+            #expect(model.filesToCopy(.replaceAll)?.count == (others ? 1 : 0))
+            if others {
+                model.askToConfirm()
+                model.start(.skip)
+                try await until { model.isDone }
+                guard case .copied(let outcome) = model.run else { Issue.record("not copied"); continue }
+                #expect(outcome.copied == 1 && outcome.sameNamed.count == 2 && f.names() == ["DSC00002.HIF"])
+            } else {
+                #expect(model.blocked?.contains("share a name") == true)
+            }
             model.close()
         }
     }
@@ -335,7 +489,7 @@ struct ExportModelTests {
         let model = try await model(f, read: fs, write: fs)
         model.choose(f.target)
         try await until { model.check != nil }
-        model.start(.keep)
+        model.start(.skip)
         try await until { model.isDone }
         model.close()
         #expect(fs.calls > 0)
@@ -410,6 +564,7 @@ struct SmallDisk: ExportFileSystem {
         func begin(_ name: String) throws -> any ExportFileWriter { try inner.begin(name) }
         func commit(_ name: String, replacing: Bool) throws -> ExportCommit { try inner.commit(name, replacing: replacing) }
         func removeTemp(for name: String) throws { try inner.removeTemp(for: name) }
+        func removeSidecar(_ name: String) throws { try inner.removeSidecar(name) }
         func sync() throws { try inner.sync() }
     }
 }

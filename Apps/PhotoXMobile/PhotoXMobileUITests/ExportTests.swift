@@ -20,6 +20,7 @@ final class ExportTests: XCTestCase {
         var exportExisting: Int?
         var exportIdentical: Int?
         var exportDiffering: Int?
+        var exportClashes: Int?
         var exportBlocked: String?
         var exportWaiting: Bool?
         var exportReconfirm: Int?
@@ -29,6 +30,10 @@ final class ExportTests: XCTestCase {
         var exportCopied: Int?
         var exportReplaced: Int?
         var exportKept: Int?
+        var exportLeftOut: Int?
+        var exportRemoved: Int?
+        var exportUnconfirmed: Int?
+        var exportSecondQuestion: String?
         var exportFailure: String?
         var exportDestination: String?
         var exportAlbum: String?
@@ -91,6 +96,19 @@ final class ExportTests: XCTestCase {
         return app
     }
 
+    /// Skip or Replace always asks once more, with names; nothing is copied
+    /// until then. Returns what it said.
+    @MainActor @discardableResult
+    private func answerSecondQuestion(_ app: XCUIApplication, _ button: String) throws -> String {
+        let s = try waitFor(app, "asked a second time") { $0.exportSecondQuestion != nil }
+        XCTAssertEqual(s.exportState, "idle", "nothing copied before the second yes")
+        let answer = app.alerts.buttons[button]
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts.buttons["Cancel"].exists)
+        answer.tap()
+        return try XCTUnwrap(s.exportSecondQuestion)
+    }
+
     @MainActor
     func testExportsWhatTheGridShowsIntoAnEmptyFolder() throws {
         let app = try openExport(fixture(target: "empty"))
@@ -149,15 +167,100 @@ final class ExportTests: XCTestCase {
 
         element(app, "export.start").tap()
         let skip = app.alerts.buttons["Skip it"]
-        XCTAssertTrue(skip.waitForExistence(timeout: 5), "asks first: a different DSC00002.HIF is there")
+        XCTAssertTrue(skip.waitForExistence(timeout: 5), "asks first: a different DSC00001.xmp is there")
         XCTAssertTrue(app.alerts.buttons["Replace it"].exists)
         screenshot(app, "export-confirm")
         skip.tap()
+        try answerSecondQuestion(app, "Export the Rest")
         let s = try waitFor(app, "export done") { $0.exportState == "done" }
-        XCTAssertEqual(s.exportCopied, 12, "14 less the identical DSC00001.HIF and the kept DSC00002.HIF")
+        XCTAssertEqual(s.exportCopied, 12, "14 less the identical DSC00001.HIF and the kept DSC00001.xmp")
         XCTAssertEqual(s.exportKept, 1)
         XCTAssertEqual(s.exportReplaced, 0)
         XCTAssertNil(s.exportFailure)
+    }
+
+    /// Another photo's DSC00002.ARW is there. Skip: nothing of ours goes
+    /// beside it. Cancel on the second question: nothing at all happens.
+    @MainActor
+    func testAPhotoWhoseNameAnotherHasIsSkipped() throws {
+        let app = try openExport(fixture(target: "clash"))
+        _ = try waitFor(app, "folder read") {
+            $0.exportExisting == 3 && $0.exportIdentical == 1 && $0.exportDiffering == 0 && $0.exportClashes == 1 && $0.exportFiles == 14
+        }
+        let note = element(app, "export.clashes")
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.label.contains("1 name is used by another photo"), note.label)
+        note.tap()
+        XCTAssertTrue(element(app, "export.clashes.details").waitForExistence(timeout: 5))
+        screenshot(app, "export-clash-details")
+        let start = element(app, "export.start")
+        XCTAssertTrue(start.label.contains("Export 10 files"), start.label)
+        start.tap()
+        XCTAssertTrue(app.alerts.buttons["Skip it"].waitForExistence(timeout: 5))
+        screenshot(app, "export-clash-first")
+        app.alerts.buttons["Skip it"].tap()
+        try answerSecondQuestion(app, "Cancel")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(try snapshot(app).exportState, "idle", "cancelled: nothing happened")
+
+        start.tap()
+        XCTAssertTrue(app.alerts.buttons["Skip it"].waitForExistence(timeout: 5))
+        app.alerts.buttons["Skip it"].tap()
+        let asked = try answerSecondQuestion(app, "Export the Rest")
+        XCTAssertTrue(asked.contains("Not exported: DSC00002"), asked)
+        let s = try waitFor(app, "export done") { $0.exportState == "done" }
+        XCTAssertEqual(s.exportCopied, 10, "14 less the identical DSC00001.HIF and the 3 files of DSC00002")
+        XCTAssertEqual(s.exportLeftOut, 1)
+        XCTAssertNil(s.exportFailure)
+        let result = element(app, "export.result")
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(result.label.contains("DSC00002"), result.label)
+        screenshot(app, "export-clash-skipped")
+    }
+
+    /// The same, with Replace: the whole photo is swapped.
+    @MainActor
+    func testReplaceSwapsAnotherPhoto() throws {
+        let app = try openExport(fixture(target: "clash"))
+        _ = try waitFor(app, "folder read") { $0.exportClashes == 1 && $0.exportFiles == 14 }
+        element(app, "export.start").tap()
+        XCTAssertTrue(app.alerts.buttons["Replace it"].waitForExistence(timeout: 5))
+        app.alerts.buttons["Replace it"].tap()
+        _ = try waitFor(app, "asked again") { $0.exportSecondQuestion != nil }
+        screenshot(app, "export-clash-second")
+        let asked = try answerSecondQuestion(app, "Replace")
+        XCTAssertTrue(asked.contains("A different photo is replaced: DSC00002") && asked.contains("can’t be undone"), asked)
+        let s = try waitFor(app, "export done") { $0.exportState == "done" }
+        XCTAssertEqual(s.exportCopied, 13)
+        XCTAssertEqual(s.exportReplaced, 1)
+        XCTAssertEqual(s.exportLeftOut, 0)
+        XCTAssertNil(s.exportFailure)
+    }
+
+    /// Another photo's file lands in the folder after the question was
+    /// asked: its namesake isn't touched, the result is orange, and Review
+    /// leads back to the page, which asks about it.
+    @MainActor
+    func testAConflictThatTurnsUpLaterIsReviewed() throws {
+        let app = try openExport(fixture(target: "existing") + ["-PhotoXExportScoreLands", "conflict"])
+        _ = try waitFor(app, "folder read") { $0.exportDiffering == 1 && $0.exportFiles == 14 }
+        element(app, "export.start").tap()
+        XCTAssertTrue(app.alerts.buttons["Skip it"].waitForExistence(timeout: 5))
+        app.alerts.buttons["Skip it"].tap()
+        try answerSecondQuestion(app, "Export the Rest")
+        var s = try waitFor(app, "export done") { $0.exportState == "done" }
+        XCTAssertEqual(s.exportUnconfirmed, 1)
+        XCTAssertEqual(s.exportCopied, 10, "14 less DSC00001's identical HIF and kept .xmp, and the 2 files of DSC00003")
+        let result = element(app, "export.result")
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(result.label.contains("Not touched") && result.label.contains("DSC00003"), result.label)
+        screenshot(app, "export-review")
+        element(app, "export.review").tap()
+        s = try waitFor(app, "back on the page, read again") {
+            $0.exportState == "idle" && $0.exportScanning == false && $0.exportClashes == 1 && $0.exportBlocked == nil
+        }
+        XCTAssertNil(s.exportSecondQuestion)
+        XCTAssertTrue(element(app, "export.start").isEnabled)
     }
 
     /// A score change lands while the confirm alert is up and is still
@@ -171,6 +274,7 @@ final class ExportTests: XCTestCase {
         let skip = app.alerts.buttons["Skip it"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         skip.tap()
+        try answerSecondQuestion(app, "Export the Rest")
         var s = try waitFor(app, "the choice waits") { $0.exportWaiting == true }
         XCTAssertEqual(s.exportState, "idle")
         let note = element(app, "export.waiting")
@@ -205,6 +309,7 @@ final class ExportTests: XCTestCase {
         let skip = app.alerts.buttons["Skip it"]
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         skip.tap()
+        try answerSecondQuestion(app, "Export the Rest")
         _ = try waitFor(app, "the choice waits") { $0.exportWaiting == true }
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
@@ -230,6 +335,7 @@ final class ExportTests: XCTestCase {
         XCTAssertTrue(skip.waitForExistence(timeout: 5))
         _ = try waitFor(app, "looked up again, alert up") { $0.exportBlocked == nil && $0.exportAlertsShown == 1 }
         skip.tap()
+        try answerSecondQuestion(app, "Export the Rest")
         _ = try waitFor(app, "asked again") { $0.exportReconfirm == 1 }
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
@@ -261,6 +367,7 @@ final class ExportTests: XCTestCase {
             $0.exportBlocked == nil && $0.exportAlertUp == true && $0.exportAlertsShown == 1
         }
         skip.tap()
+        try answerSecondQuestion(app, "Export the Rest")
         // The alert shown a second time (not the first one still closing).
         _ = try waitFor(app, "asked again") { $0.exportReconfirm == 1 && $0.exportAlertsShown == 2 && $0.exportAlertUp == true }
         skip = app.alerts.buttons["Skip it"]
@@ -268,6 +375,7 @@ final class ExportTests: XCTestCase {
         XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "score changes not saved")).firstMatch.exists)
         screenshot(app, "export-asked-again")
         skip.tap()
+        try answerSecondQuestion(app, "Export the Rest")
         let s = try waitFor(app, "export done") { $0.exportState == "done" }
         XCTAssertEqual(s.exportReconfirm, 1)
         XCTAssertEqual(s.exportCopied, 12)
@@ -282,6 +390,7 @@ final class ExportTests: XCTestCase {
         let replace = app.alerts.buttons["Replace it"]
         XCTAssertTrue(replace.waitForExistence(timeout: 5))
         replace.tap()
+        try answerSecondQuestion(app, "Replace")
         let s = try waitFor(app, "export done") { $0.exportState == "done" }
         XCTAssertEqual(s.exportCopied, 13, "14 less the identical DSC00001.HIF")
         XCTAssertEqual(s.exportReplaced, 1)

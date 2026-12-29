@@ -50,8 +50,11 @@ If a design needs to break one of these, raise it with the user before building 
      to it (its sidecar; for a clip also the camera's XML, proxy and thumbnail), into a folder
      the user picks, which may be on another card. It never writes into the folder it exports
      from, nor, for an opened `M4ROOT`, into any folder inside it. It only
-     creates new files there, each under a temporary name and renamed once complete, and it
-     replaces an existing file only when the user chooses Replace.
+     creates new files there, each under a temporary name and renamed once complete. It changes
+     what's already there only after the user chose Replace and confirmed a second time. A photo
+     and its `.xmp` are one unit: files of two photos that share a name are never mixed, an `.xmp`
+     never goes without its photo, and replacing a photo also deletes its old `.xmp`. Export
+     deletes nothing else.
    - One more: a saved server's **speed test** (the server's page → Test Speed…). Inside an empty folder
      the user picks on that server, never a share's top level, it may create one
      `photox-speed-<run>` folder with its own synthetic files, then delete exactly what it
@@ -92,6 +95,8 @@ If a design needs to break one of these, raise it with the user before building 
     Two more, for video clips: the camera's focus frame is read a second at a time while a clip
     plays, and a clip without the camera's thumbnail gets one frame of its own through
     AVFoundation.
+    And Export may read the capture time of a file already in its target, to tell whether it's
+    the same photo.
 - **exiftool is spawned once per batch.** Never use `-stay_open` through Foundation
   `Process` + `Pipe`. Perl buffers stdout in 4 KB chunks when stdout is a pipe, so replies
   stall. The only way around it is a pty via `forkpty`, which isn't worth it.

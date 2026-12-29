@@ -1,31 +1,42 @@
 import Foundation
 import PhotoXFiles
 import PhotoXModel
+import Synchronization
 
-/// Copies a plan's files from the shoot's folder into a target folder the
-/// user picked. The originals are only read. Each file is written to its
-/// temp name, flushed, given the original's modification time, then
-/// renamed into place: a stopped or failed export never leaves a
-/// half-written photo, and a file already there is replaced only when the
-/// user chose that for its name.
+/// Copies a plan's photos from the shoot's folder into a target folder the
+/// user picked. The originals are only read. A photo and its sidecar are
+/// one: files of two photos that share a name are never mixed, a replaced
+/// photo never keeps an old sidecar, and a sidecar never goes without its
+/// photo. All of a photo's files are first written to their temp names,
+/// flushed, given the originals' modification times, then renamed into
+/// place, a moment apart: no file is ever half-written, a stop leaves
+/// nothing of the photo in hand, and one that fails between two of those
+/// renames is named in the outcome (`unfinished`).
+/// What's there already is touched only as the user confirmed it.
 public enum Exporter {
     /// What's in the target: its visible files (not folders), and export's
     /// temp files left by an interrupted run (never removed; shown).
     public struct Listing: Sendable, Equatable {
         public var files: [FileFingerprint]
         public var leftovers: [String]
+        /// Folders, and files whose attributes can't be read (with why; a
+        /// link to nowhere is `ENOENT`): not counted, but their names are taken.
+        public var folders: [String]
+        public var unreadable: [FileSystemError]
 
-        public init(files: [FileFingerprint], leftovers: [String]) {
+        public init(files: [FileFingerprint], leftovers: [String], folders: [String] = [], unreadable: [FileSystemError] = []) {
             self.files = files
             self.leftovers = leftovers
+            self.folders = folders
+            self.unreadable = unreadable
         }
     }
 
-    /// Lists `target` (read only). Hidden files and folders are left out;
-    /// a file whose attributes can't be read is left out too.
-    public static func list(_ target: URL, using fs: any FileSystem) throws(FileSystemError) -> Listing {
+    /// Lists `target` (read only), hidden files left out.
+    public static func list(_ target: URL, using fs: any FileSystem, shouldStop: () -> Bool = { false }) throws(FileSystemError) -> Listing {
         var listing = Listing(files: [], leftovers: [])
         for name in try fs.names(in: target) {
+            if shouldStop() { break }
             if ExportName.isTemp(name) {
                 listing.leftovers.append(name)
                 continue
@@ -33,10 +44,95 @@ public enum Exporter {
             guard !name.hasPrefix(".") else { continue }
             let url = target.appending(path: name, directoryHint: .notDirectory)
             // Through the file system: a target on a saved server too.
-            guard !fs.isFolder(url), let print = try? fs.fingerprint(of: url) else { continue }
-            listing.files.append(print)
+            if fs.isFolder(url) {
+                listing.folders.append(name)
+                continue
+            }
+            do throws(FileSystemError) {
+                listing.files.append(try fs.fingerprint(of: url))
+            } catch {
+                listing.unreadable.append(FileSystemError(error.operation, name: name, code: error.code))
+            }
+        }
+        // Not there after all: removed meanwhile, or the whole folder is
+        // gone (a card pulled: listing it again says so).
+        if listing.unreadable.contains(where: { $0.code == ENOENT }) {
+            let still = Set(try fs.names(in: target))
+            listing.unreadable.removeAll { $0.code == ENOENT && !still.contains($0.name) }
         }
         return listing
+    }
+
+    /// Whose the files under `items`' names in `target` are, as listed.
+    /// Reads the capture time of every image there under one of them. A file
+    /// under a photo's name that can't be looked up is an error, unless it's
+    /// just not ours to read: then the photo is left out too.
+    public static func owners(_ items: [ExportPlan.Item], in listing: Listing, at target: URL, using fs: any FileSystem,
+                              shouldStop: () -> Bool = { false }) throws(FileSystemError) -> TargetOwners {
+        let there = Dictionary(grouping: listing.files) { TargetName.stem($0.name) }
+        let folders = Dictionary(grouping: listing.folders) { TargetName.stem($0) }
+        let unreadable = Dictionary(grouping: listing.unreadable) { TargetName.stem($0.name) }
+        let captureTime = TargetPhotos.reader(in: target, using: fs)
+        var owners = TargetOwners()
+        for item in items {
+            if shouldStop() { break }
+            let errors = unreadable[item.key] ?? []
+            if let error = errors.first(where: { !$0.cantTell && $0.code != ENOENT }) { throw error }
+            if !errors.isEmpty || folders[item.key]?.contains(where: item.uses) == true {
+                owners.others.insert(item.id)
+            } else if let theirs = there[item.key] {
+                if let same = try TargetPhotos.own(item, there: theirs, captureTime: captureTime) {
+                    owners.same.formUnion(same)
+                } else {
+                    owners.others.insert(item.id)
+                }
+            }
+        }
+        return owners
+    }
+
+    /// `owners`, several photos at a time (on a share each read is a few
+    /// round trips, and its connections take that many at once). The first
+    /// error stops them all.
+    public static func owners(_ items: [ExportPlan.Item], in listing: Listing, at target: URL, using fs: any FileSystem, lanes: Int,
+                              shouldStop: @escaping @Sendable () -> Bool) async -> Result<TargetOwners, FileSystemError> {
+        // Only photos with something under their name take a look.
+        let there = Set((listing.files.map(\.name) + listing.folders + listing.unreadable.map(\.name)).map(TargetName.stem))
+        let items = items.filter { there.contains($0.key) }
+        guard !items.isEmpty else { return .success(TargetOwners()) }
+        let lanes = min(max(1, lanes), items.count)
+        let failed = Failed()
+        return await withTaskGroup(of: Result<TargetOwners, FileSystemError>.self) { group in
+            for lane in 0 ..< lanes {
+                let mine = stride(from: lane, to: items.count, by: lanes).map { items[$0] }
+                group.addTask {
+                    await BlockingIO.run {
+                        do throws(FileSystemError) {
+                            return .success(try owners(mine, in: listing, at: target, using: fs, shouldStop: { shouldStop() || failed.isSet }))
+                        } catch {
+                            failed.set()
+                            return .failure(error)
+                        }
+                    }
+                }
+            }
+            var all = TargetOwners(), failure: FileSystemError?
+            for await result in group {
+                switch result {
+                case .success(let some):
+                    all.others.formUnion(some.others)
+                    all.same.formUnion(some.same)
+                case .failure(let error): failure = failure ?? error
+                }
+            }
+            return failure.map { .failure($0) } ?? .success(all)
+        }
+    }
+
+    private final class Failed: Sendable {
+        private let flag = Mutex(false)
+        var isSet: Bool { flag.withLock { $0 } }
+        func set() { flag.withLock { $0 = true } }
     }
 
     public struct Progress: Sendable, Equatable {
@@ -54,18 +150,38 @@ public enum Exporter {
             self.bytesTotal = bytesTotal
             self.current = current
         }
+
+        /// `files` won't be copied after all.
+        fileprivate mutating func leaveOut(_ files: [PhotoFile]) {
+            filesTotal -= files.count
+            bytesTotal -= files.reduce(0) { $0 + $1.fingerprint.size }
+        }
     }
 
     public struct Outcome: Sendable, Equatable {
         public var copied = 0
         public var bytes: Int64 = 0
-        /// Copied over a different file of the same name, as the user chose.
+        /// Copied over a different file of the same name, as the user confirmed.
         public var replaced = 0
         /// Already there unchanged.
         public var identical = 0
-        /// Left alone: a different file of the same name the user chose to
-        /// keep, or one that turned up while exporting.
-        public var skipped: [String] = []
+        /// Old sidecars of replaced photos, deleted as the user confirmed.
+        public var removed = 0
+        /// Files there that the user chose to keep (their names there).
+        public var kept: [String] = []
+        /// Stems of photos left out as the user confirmed: another photo has
+        /// their name, or an image of theirs is kept as it is there.
+        public var leftOut: [String] = []
+        /// Photos left out because they share a name (`TargetCheck.sameNamed`).
+        public var sameNamed: [String] = []
+        /// Stems of photos with a conflict the user hasn't seen (it turned up
+        /// since): not touched, for them to review.
+        public var unconfirmed: [String] = []
+        /// Stems of photos partly there: a name was taken, or the drive or
+        /// share failed, in the instant they were put in place. Of a photo
+        /// being replaced its old sidecar can be gone already. For the user
+        /// to review too.
+        public var unfinished: [String] = []
         public var stopped = false
         /// Why the export stopped early, for the page.
         public var failure: String?
@@ -77,51 +193,63 @@ public enum Exporter {
         public var description: String
     }
 
-    /// Copies `files` from `source` into `target`, except names in
-    /// `identical` (already there, if they still are) and `keep` (different files the user
-    /// keeps); names in `replace` go over the file there. Names compare
-    /// ignoring case. `shouldStop` is asked before each file and between
-    /// chunks; a stop removes the file in hand and ends there. The first
-    /// error ends the export too, keeping what's done.
-    public static func run(_ files: [PhotoFile], from source: URL, to target: URL,
-                           identical: Set<String> = [], keep: Set<String> = [], replace: Set<String> = [],
+    /// Copies `plan`'s photos from `source` into `target`. `check` is the
+    /// target as the page read it, `confirmed` the conflicts the user said
+    /// yes to (twice) and `choice` what they chose for them. Every photo's
+    /// name is looked at again first, once more before it's copied when the
+    /// target was last listed longer than `relist` ago (another device can
+    /// add photos while a long export runs), and before anything there is
+    /// replaced: a conflict that isn't one of `confirmed`, as it was then,
+    /// leaves its photo untouched. `shouldStop` is asked before each photo
+    /// and file and between chunks; a stop leaves nothing of the photo in
+    /// hand. The first error ends the export too, keeping what's done.
+    public static func run(_ plan: ExportPlan, from source: URL, to target: URL,
+                           check: TargetCheck, confirmed: [PhotoConflict], choice: ConflictChoice,
                            read: any FileSystem, write: any ExportFileSystem, chunk: Int = 4 << 20,
+                           relist: Duration = .seconds(10),
                            progress: (Progress) -> Void = { _ in }, shouldStop: () -> Bool = { false }) -> Outcome {
         var outcome = Outcome()
         var state = Progress()
+        let confirmed = Dictionary(uniqueKeysWithValues: confirmed.map { ($0.id, $0) })
         do {
-            // The target was read before Export was tapped: a file found
-            // identical then is looked at again (by its names there, in any
-            // case). One gone since is copied; one changed since is left
-            // alone at once (it's never replaced unasked).
-            var there: [String: [String]] = [:]
-            if files.contains(where: { identical.contains($0.name.lowercased()) }) {
-                for name in try write.names(in: target) { there[name.lowercased(), default: []].append(name) }
-            }
-            var queue: [PhotoFile] = []
-            for file in files {
-                let key = file.name.lowercased()
-                if identical.contains(key) {
-                    if shouldStop() {
-                        outcome.stopped = true
-                        break
-                    }
-                    switch try now(file, in: target, names: there[key] ?? [], write: write) {
-                    case .same: outcome.identical += 1
-                    case .changed: outcome.skipped.append(file.name)
-                    case .gone: queue.append(file)
-                    }
-                } else if keep.contains(key) {
-                    outcome.skipped.append(file.name)
-                } else {
-                    queue.append(file)
+            let look = try Look(target: target, fs: write, check: check, relist: relist)
+            var queue: [Queued] = []
+            for item in plan.items {
+                if shouldStop() {
+                    outcome.stopped = true
+                    break
                 }
+                if plan.sameNamed.contains(item.id) {
+                    outcome.sameNamed.append(item.place)
+                    continue
+                }
+                let names = look.names(item), found = try look.at(item, names)
+                outcome.identical += found.identical.count
+                var photo = Queued(item: item, files: found.missing, names: names)
+                if let conflict = found.conflict {
+                    guard let seen = confirmed[item.id], seen.isSame(as: conflict) else {
+                        outcome.identical -= found.identical.count
+                        outcome.unconfirmed.append(item.stem)
+                        continue
+                    }
+                    if choice.replaces(conflict) {
+                        photo.files = conflict.files
+                        photo.replacing = conflict
+                    } else if conflict.kind == .otherPhoto {
+                        outcome.leftOut.append(item.stem)
+                    } else {
+                        outcome.kept += conflict.overwritten
+                        // An image is kept: nothing else of the photo goes.
+                        if conflict.replacesImage { outcome.leftOut.append(item.stem) }
+                    }
+                }
+                if !photo.files.isEmpty { queue.append(photo) }
             }
             if outcome.stopped {
                 progress(state)
                 return outcome
             }
-            state = Progress(filesTotal: queue.count, bytesTotal: queue.reduce(0) { $0 + $1.fingerprint.size })
+            state = Progress(filesTotal: queue.reduce(0) { $0 + $1.files.count }, bytesTotal: queue.reduce(0) { $0 + $1.bytes })
             progress(state)
             try write.withExportFolder(target, from: source) { folder in
                 let free = try folder.availableBytes()
@@ -129,29 +257,32 @@ public enum Exporter {
                     throw ExportError(description: "Not enough space: it needs \(Self.size(state.bytesTotal)), and \(Self.size(free)) is free.")
                 }
                 do {
-                for file in queue {
-                    if shouldStop() {
-                        outcome.stopped = true
-                        break
+                    for var photo in queue {
+                        if shouldStop() {
+                            outcome.stopped = true
+                            break
+                        }
+                        let names = try look.namesNow(photo.item)
+                        if names != photo.names {
+                            // Something came or went since: only what's
+                            // still missing goes, and no new conflict does.
+                            let found = try look.at(photo.item, names)
+                            let left = found.conflict == nil && photo.replacing == nil ? photo.files.filter(found.missing.contains) : []
+                            if found.conflict != nil || photo.replacing != nil {
+                                outcome.unconfirmed.append(photo.item.stem)
+                            } else {
+                                outcome.identical += photo.files.count - left.count
+                            }
+                            state.leaveOut(photo.files.filter { !left.contains($0) })
+                            photo.files = left
+                            photo.names = names
+                            progress(state)
+                            if left.isEmpty { continue }
+                        }
+                        try copy(photo, from: source, into: folder, look: look, read: read, chunk: chunk, outcome: &outcome, state: &state,
+                                 progress: progress, shouldStop: shouldStop)
+                        if outcome.stopped { break }
                     }
-                    state.current = file.name
-                    progress(state)
-                    let done = try copy(file, from: source, into: folder, replacing: replace.contains(file.name.lowercased()),
-                                        read: read, chunk: chunk, state: &state, progress: progress, shouldStop: shouldStop)
-                    switch done {
-                    case .copied(let replaced):
-                        outcome.copied += 1
-                        outcome.bytes += file.fingerprint.size
-                        if replaced { outcome.replaced += 1 }
-                    case .taken:
-                        outcome.skipped.append(file.name)
-                    case .stopped:
-                        outcome.stopped = true
-                    }
-                    if outcome.stopped { break }
-                    state.filesDone += 1
-                    progress(state)
-                }
                 } catch {
                     // What's done stays: flush it to the device before saying why.
                     try? folder.sync()
@@ -175,50 +306,194 @@ public enum Exporter {
         return outcome
     }
 
-    private enum Now {
-        case same, changed, gone
+    /// One photo's files to copy, its images first.
+    private struct Queued {
+        var item: ExportPlan.Item
+        var files: [PhotoFile]
+        /// What was in the target under the photo's name when it was queued.
+        var names: Set<String>
+        /// The confirmed conflict the files go over.
+        var replacing: PhotoConflict?
+        var bytes: Int64 { files.reduce(0) { $0 + $1.fingerprint.size } }
     }
 
-    /// A file found identical, as it is in the target now under `names`
-    /// (its name there in any case). Only a missing file is gone; any other
-    /// error ends the export before anything is written.
-    private static func now(_ file: PhotoFile, in target: URL, names: [String], write: any ExportFileSystem) throws(FileSystemError) -> Now {
-        var found = false
-        for name in names {
-            do throws(FileSystemError) {
-                let theirs = try write.fingerprint(of: target.appending(path: name, directoryHint: .notDirectory))
-                if TargetCheck.same(file.fingerprint, theirs) { return .same }
-                found = true
-            } catch where error.code == ENOENT {
-                continue
+    /// Looks at the target as it is now.
+    private final class Look {
+        let target: URL
+        let fs: any ExportFileSystem
+        let check: TargetCheck
+        let relist: Duration
+        /// The target's visible names, by the photo they belong to, and when
+        /// they were listed.
+        private var there: [String: Set<String>] = [:]
+        private var listed = ContinuousClock.now
+
+        init(target: URL, fs: any ExportFileSystem, check: TargetCheck, relist: Duration) throws(FileSystemError) {
+            self.target = target
+            self.fs = fs
+            self.check = check
+            self.relist = relist
+            try list()
+        }
+
+        private func list() throws(FileSystemError) {
+            listed = .now
+            there = Dictionary(grouping: try fs.names(in: target).filter { !$0.hasPrefix(".") }, by: TargetName.stem).mapValues(Set.init)
+        }
+
+        /// The names under `item`'s, as last listed.
+        func names(_ item: ExportPlan.Item) -> Set<String> { there[item.key] ?? [] }
+
+        /// The same, listed again when that's longer than `relist` ago; at
+        /// most a second ago when it has to be `fresh`.
+        func namesNow(_ item: ExportPlan.Item, fresh: Bool = false) throws(FileSystemError) -> Set<String> {
+            if ContinuousClock.now - listed >= (fresh ? min(relist, .seconds(1)) : relist) { try list() }
+            return names(item)
+        }
+
+        /// `item` against the files there now under `names`. One that's gone
+        /// isn't there; a folder, or a file that isn't ours to read, is in
+        /// the way; any other error ends the export.
+        func at(_ item: ExportPlan.Item, _ names: Set<String>) throws(FileSystemError) -> PhotoAssessment {
+            let seen = check.seen[item.key] ?? [], captureTime = TargetPhotos.reader(in: target, using: fs)
+            var again = true
+            while true {
+                var there: Set<FileFingerprint> = [], odd: [String] = []
+                for name in names {
+                    let url = target.appending(path: name, directoryHint: .notDirectory)
+                    do throws(FileSystemError) {
+                        let print = try fs.fingerprint(of: url)
+                        if seen.contains(print) || !fs.isFolder(url) {
+                            there.insert(print)
+                        } else if item.uses(name) {
+                            odd.append(name)
+                        }
+                    } catch where error.code == ENOENT {
+                        // Gone; or a link to nowhere, as the page saw it.
+                        if check.odd[item.id]?.contains(name) == true { odd.append(name) }
+                    } catch where error.cantTell {
+                        odd.append(name)
+                    }
+                }
+                do throws(FileSystemError) {
+                    let same: Set<FileFingerprint>? = if !odd.isEmpty { nil }
+                        else if there.isEmpty { [] }
+                        else if there == seen { check.owners.others.contains(item.id) ? nil : check.owners.same }
+                        else { try TargetPhotos.own(item, there: Array(there), captureTime: captureTime) }
+                    return PhotoAssessment(item, there: there, odd: odd, own: same != nil, same: same ?? [])
+                } catch where error.code == ENOENT && again {
+                    again = false   // one was removed just then: once more
+                }
             }
         }
-        return found ? .changed : .gone
     }
 
-    private enum Copied {
-        case copied(replaced: Bool)
-        /// The name was taken (by a file that turned up meanwhile).
-        case taken
-        case stopped
+    /// Copies one photo's files: all of them to temp files first (that can
+    /// take a while), then, after a last look at what's there, into place,
+    /// the sidecar last.
+    private static func copy(_ photo: Queued, from source: URL, into folder: any ExportFolder, look: Look,
+                             read: any FileSystem, chunk: Int, outcome: inout Outcome, state: inout Progress,
+                             progress: (Progress) -> Void, shouldStop: () -> Bool) throws {
+        /// Each file's name in the target: a replaced one keeps the spelling
+        /// it has there (a server that tells cases apart would keep both).
+        let files = photo.files.map { file in
+            (file: file, name: photo.replacing.flatMap { TargetCheck.find(file, in: $0.there)?.name } ?? file.name)
+        }
+        var temps: [String] = []
+        defer { for name in temps { try? folder.removeTemp(for: name) } }
+        for (file, name) in files {
+            if shouldStop() {
+                outcome.stopped = true
+                return
+            }
+            state.current = file.name
+            progress(state)
+            temps.append(name)
+            guard try stage(file, as: name, from: source, into: folder, read: read, chunk: chunk, state: &state,
+                            progress: progress, shouldStop: shouldStop) else {
+                outcome.stopped = true
+                return
+            }
+        }
+
+        func leave() {
+            outcome.unconfirmed.append(photo.item.stem)
+            state.filesTotal -= files.count
+            progress(state)
+        }
+        // This run has put nothing of the photo there yet: another name
+        // under it is someone else's. Before an image there is replaced that
+        // takes a fresh look; a sidecar alone just goes over the one there.
+        let names = try look.namesNow(photo.item, fresh: photo.replacing?.replacesImage == true)
+        if let conflict = photo.replacing {
+            // Exactly what the user confirmed, or nothing.
+            let now = try look.at(photo.item, names).conflict
+            guard now?.isSame(as: conflict) == true else { return leave() }
+        } else if names != photo.names || !files.contains(where: \.file.role.isImage) {
+            // Something came since, or a sidecar goes alone: then its photo
+            // has to be there still.
+            let now = try look.at(photo.item, names)
+            guard now.conflict == nil, photo.files.allSatisfy(now.missing.contains),
+                  files.contains(where: \.file.role.isImage) || now.identical.contains(where: \.role.isImage) else { return leave() }
+        }
+        // From here on the photo isn't as it was: anything that goes wrong
+        // names it.
+        var touched = photo.files.count < photo.item.files.count
+        do {
+            // The old sidecar goes first, so it's never beside the new image.
+            if let conflict = photo.replacing, conflict.replacesImage {
+                for old in conflict.overwritten where PhotoFile.Role(fileName: old) == .sidecar {
+                    touched = true
+                    try folder.removeSidecar(old)
+                }
+                for old in conflict.removed {
+                    touched = true
+                    try folder.removeSidecar(old)
+                    outcome.removed += 1
+                }
+            }
+            for (i, (file, name)) in files.enumerated() {
+                let over = photo.replacing?.overwritten.contains(name) == true
+                // A rename whose answer was lost may have happened.
+                if over { touched = true }
+                guard try folder.commit(name, replacing: over) != .taken else {
+                    // Taken in this very moment: nothing more of the photo goes.
+                    if touched { outcome.unfinished.append(photo.item.stem) } else { outcome.unconfirmed.append(photo.item.stem) }
+                    state.filesTotal -= files.count - i
+                    progress(state)
+                    return
+                }
+                touched = true
+                temps.removeAll { $0 == name }
+                outcome.copied += 1
+                outcome.bytes += file.fingerprint.size
+                if over { outcome.replaced += 1 }
+                state.filesDone += 1
+                progress(state)
+            }
+        } catch {
+            if touched { outcome.unfinished.append(photo.item.stem) }
+            throw error
+        }
     }
 
-    private static func copy(_ file: PhotoFile, from source: URL, into folder: any ExportFolder, replacing: Bool,
-                             read: any FileSystem, chunk: Int, state: inout Progress,
-                             progress: (Progress) -> Void, shouldStop: () -> Bool) throws -> Copied {
+    /// Writes `file` to its temp file, finished but not in place; false
+    /// when stopped. The caller removes the temp file unless it's committed.
+    private static func stage(_ file: PhotoFile, as name: String, from source: URL, into folder: any ExportFolder,
+                              read: any FileSystem, chunk: Int, state: inout Progress,
+                              progress: (Progress) -> Void, shouldStop: () -> Bool) throws -> Bool {
         let url = file.url(in: source)
         let fresh = try read.fingerprint(of: url)
         // A sidecar may have been saved again since it was looked up: it's
         // copied as it is now. A photo's image never changes.
         guard fresh.size == file.fingerprint.size || file.role == .sidecar else { throw changed(file.name) }
-        let writer = try folder.begin(file.name)
+        let writer = try folder.begin(name)
         do {
             var offset: Int64 = 0
             while offset < fresh.size {
                 if shouldStop() {
                     writer.close()
-                    try? folder.removeTemp(for: file.name)
-                    return .stopped
+                    return false
                 }
                 let data = try read.read(url, offset: offset, length: chunk)
                 if data.isEmpty { break }
@@ -229,16 +504,9 @@ public enum Exporter {
             }
             guard offset == fresh.size else { throw changed(file.name) }
             try writer.finish(modificationTimeNanos: fresh.modificationTimeNanos)
-            switch try folder.commit(file.name, replacing: replacing) {
-            case .created: return .copied(replaced: false)
-            case .replaced: return .copied(replaced: true)
-            case .taken:
-                try? folder.removeTemp(for: file.name)
-                return .taken
-            }
+            return true
         } catch {
             writer.close()
-            try? folder.removeTemp(for: file.name)
             throw error
         }
     }

@@ -7,7 +7,7 @@ import PhotoXSMB
 /// (CLAUDE.md invariant 5, the Export exception): only `ExportName` names;
 /// each file is written under this run's temp name, then renamed; an
 /// existing file is replaced only when asked; only this run's temp files
-/// are ever removed.
+/// are ever removed, and the old sidecar of a photo the user replaces.
 final class SMBExportFolder: ExportFolder {
     let connection: SMBConnection
     /// The folder's path inside the share ("" for its top level).
@@ -114,6 +114,19 @@ final class SMBExportFolder: ExportFolder {
             // connection on some servers).
             guard try connection.exists(temp) else { return }
             try connection.removeFile(temp)
+        } catch {
+            if Self.missing(error) { return }
+            throw Self.failure(.remove, name, error)
+        }
+    }
+
+    func removeSidecar(_ name: String) throws {
+        try check(.remove, name)
+        guard ExportName.isSidecar(name) else { throw FileSystemError(.remove, name: name, code: EPERM) }
+        do throws(SMBError) {
+            // Looked for first, as above; a folder is never removed.
+            guard try connection.exists(full(name)) else { return }
+            try connection.removeFile(full(name))
         } catch {
             if Self.missing(error) { return }
             throw Self.failure(.remove, name, error)

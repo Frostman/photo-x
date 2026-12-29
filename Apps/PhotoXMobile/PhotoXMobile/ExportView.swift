@@ -22,11 +22,17 @@ struct ExportView: View {
     @Environment(WindowModel.self) private var window
     @State private var choosingAlbum = false
     @State private var confirming = false
+    /// The choice made in the first alert, asked about once more.
+    @State private var second: ConflictChoice?
+    @State private var secondQuestion: ConflictQuestion?
+    @State private var confirmingSecond = false
     /// A view in this page's window (to see its alerts).
     @State private var anchor = Anchor()
     @State private var missingOpen = false
     @State private var unsavedOpen = false
     @State private var targetOpen = false
+    @State private var clashesOpen = false
+    @State private var sameNamedOpen = false
     @State private var photosOpen = false
     /// The open folder's path inside its card, share or this device.
     @State private var source: FolderDetails?
@@ -65,19 +71,17 @@ struct ExportView: View {
                 .appTextSize()
         }
         .alert(confirmTitle, isPresented: $confirming) {
-            if model.destination == .folder, let check = model.confirming, !check.differing.isEmpty {
-                let n = check.differing.count
-                Button("Skip \(n == 1 ? "it" : "those \(n)")") { model.start(.keep) }
-                if model.replaceShort == nil {
-                    Button("Replace \(n == 1 ? "it" : "those \(n)")", role: .destructive) { model.start(.replace) }
-                }
-            } else {
-                Button("Export") { model.start(.keep) }   // it showed nothing to replace
-            }
+            firstChoices
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(confirmMessage)
         }
+        .alert(secondQuestion?.title ?? "", isPresented: $confirmingSecond, presenting: secondQuestion) { question in
+            Button(question.button, role: question.replaces ? .destructive : nil) { model.start(question.choice) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text($0.message) }
+        // Asked from the first alert's own button; cancelled with the page.
+        .task(id: second) { await askAgain() }
         // Cancelled with the page (and by a newer ask).
         .task(id: model.reconfirm) { await reask() }
         .background(WindowAnchor(anchor: anchor).accessibilityHidden(true))
@@ -86,9 +90,10 @@ struct ExportView: View {
             model.testAlertUp = confirming
             if confirming { model.testAlertsShown += 1 }
         }
+        .onChange(of: confirmingSecond) { model.testSecondQuestion = confirmingSecond ? secondQuestion.map { $0.title + "\n" + $0.message } : nil }
         #endif
         // A choice waiting when the user leaves never starts behind their back.
-        .onChange(of: phase) { if phase == .background { model.leftApp() } }
+        .onChange(of: phase) { if phase == .background { model.leftApp(); if !confirmingSecond { second = nil } } }
         .onChange(of: picking) {
             // The page is locked while a choice waits; should the picker
             // open anyway, the choice is dropped.
@@ -313,6 +318,16 @@ struct ExportView: View {
                 Text(problem).font(.caption).foregroundStyle(.red)
                     .accessibilityIdentifier("export.targetProblem")
             } else if let check = model.check {
+                if !check.otherPhotos.isEmpty { otherPhotosNote(check.otherPhotos) }
+                if !check.sameNamed.isEmpty {
+                    Note(text: "\(check.sameNamed.count.formatted()) photos left out: they share names with each other", tint: .orange,
+                         open: $sameNamedOpen, id: "export.sameNamed") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            NameList(title: "Left out", names: check.sameNamed, most: .max)
+                            Text("They’re in different subfolders, and one folder can’t hold two photos with the same name. Export each subfolder on its own.")
+                        }
+                    }
+                }
                 targetSummary(check, leftovers: model.listing?.leftovers.count ?? 0)
             }
         } else {
@@ -428,6 +443,25 @@ struct ExportView: View {
         .overlay { if model.sameFolder { RoundedRectangle(cornerRadius: 14).stroke(.red, lineWidth: 1.5) } }
     }
 
+    /// Photos whose name another photo has there: Export asks, twice.
+    private func otherPhotosNote(_ photos: [PhotoConflict]) -> some View {
+        let n = photos.count, stuck = photos.filter { !$0.canReplace }
+        return Note(text: "\(n.formatted()) \(n == 1 ? "name is" : "names are") used by \(n == 1 ? "another photo" : "other photos") there", tint: .orange,
+                    open: $clashesOpen, id: "export.clashes") {
+            VStack(alignment: .leading, spacing: 6) {
+                NameList(title: "Different photos, same names", names: photos.map(\.stem), most: .max)
+                Text("Export asks first. Skip leaves these photos out. Replace puts yours in and takes the other photo out, with its old .xmp: files of two photos are never mixed.")
+                let over = photos.filter(\.canReplace).flatMap(\.overwritten), old = photos.filter(\.canReplace).flatMap(\.removed)
+                if !over.isEmpty { NameList(title: "Replace overwrites", names: over, most: .max) }
+                if !old.isEmpty { NameList(title: "Replace deletes", names: old, most: .max) }
+                if !stuck.isEmpty {
+                    NameList(title: "Can’t be replaced, other files are in the way:", names: stuck.flatMap(\.inTheWay), most: .max)
+                    Text("Export those into a new folder.")
+                }
+            }
+        }
+    }
+
     @ViewBuilder private func targetSummary(_ check: TargetCheck, leftovers: Int) -> some View {
         if check.isEmpty && leftovers == 0 {
             Text("The folder is empty.").font(.caption).foregroundStyle(.secondary)
@@ -438,7 +472,7 @@ struct ExportView: View {
             Note(text: Self.targetLine(check, leftovers: leftovers), tint: .primary, open: $targetOpen, id: "export.targetSummary") {
                 VStack(alignment: .leading, spacing: 6) {
                     if !check.identical.isEmpty {
-                        Text("**Already there**: same name, size and date.")
+                        Text("**Already there**: same name, size and date, images with the same capture time too.")
                     }
                     if check.existingFiles > 0 {
                         let newest = check.newest.map { ", newest \(Self.date($0))" } ?? ""
@@ -446,11 +480,15 @@ struct ExportView: View {
                         Text("**In the folder**: \(count)\(ExportModel.size(check.existingBytes))\(newest)")
                     }
                     if !check.differing.isEmpty {
-                        Text("**Differ**: same name, but not the same file. Export asks first:").foregroundStyle(.orange)
+                        Text("**Differ**: the same photo, but not the same file. Export asks first:").foregroundStyle(.orange)
                         ForEach(Array(check.differing.prefix(20).enumerated()), id: \.offset) { _, d in
                             Text("\(Text(d.ours.name).monospaced()) \(ExportModel.size(d.ours.size)) · \(Self.date(d.ours.modificationTimeNanos)), there \(ExportModel.size(d.theirs.size)) · \(Self.date(d.theirs.modificationTimeNanos))")
                         }
-                        if check.differing.count > 20 { Text("and \(check.differing.count - 20) more") }
+                        if check.differing.count > 20 {
+                            NameList(title: "And \(check.differing.count - 20) more", names: check.differing.dropFirst(20).map(\.ours.name), most: .max)
+                        }
+                        let old = check.changed.flatMap(\.removed)
+                        if !old.isEmpty { NameList(title: "Old sidecars Replace deletes", names: old, most: .max) }
                     }
                     if leftovers > 0 {
                         Text("**\(leftovers) unfinished \(leftovers == 1 ? "copy" : "copies")** from an earlier export (hidden .photox-part files), left as they are")
@@ -460,7 +498,8 @@ struct ExportView: View {
         }
     }
 
-    /// Files in the target that share no name with what's exported.
+    /// Files in the target that aren't what's exported, another photo's
+    /// under the same name included.
     static func otherFiles(_ check: TargetCheck) -> Int {
         max(0, check.existingFiles - check.identical.count - check.differing.count)
     }
@@ -559,6 +598,8 @@ struct ExportView: View {
         var title: String
         var failure: String?
         var lines: [String]
+        /// Photos left alone because of a conflict the user hasn't seen.
+        var review = false
     }
 
     private func finished(_ r: Summary) -> some View {
@@ -576,6 +617,14 @@ struct ExportView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("export.result")
+            if r.review {
+                Button { app.reviewExport() } label: {
+                    Text("Review").fontWeight(.semibold).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityIdentifier("export.review")
+            }
             Button { app.closeExport() } label: {
                 Text("Done").fontWeight(.semibold).frame(maxWidth: .infinity)
             }
@@ -586,16 +635,25 @@ struct ExportView: View {
     }
 
     private func copiedResult(_ o: Exporter.Outcome) -> Summary {
-        let ok = o.failure == nil && !o.stopped
+        let ended = o.failure == nil && !o.stopped
         let files = "\(o.copied.formatted()) \(o.copied == 1 ? "file" : "files")"
         var extra: [String] = model.target.map { ["to \($0.lastPathComponent)"] } ?? []
         if o.identical > 0 { extra.append("\(o.identical) identical skipped") }
         if o.replaced > 0 { extra.append("\(o.replaced) replaced") }
-        if !o.skipped.isEmpty { extra.append("\(o.skipped.count) kept as they were") }
+        if o.removed > 0 { extra.append("\(o.removed) old \(o.removed == 1 ? "sidecar" : "sidecars") deleted") }
+        if !o.kept.isEmpty { extra.append("\(o.kept.count) kept as they were") }
         var lines = [extra.joined(separator: " · ")]
-        if !ok { lines.insert("\(files) exported before that.", at: 0) }
-        return Summary(ok: ok, title: ok ? "\(files) exported · \(ExportModel.size(o.bytes))" : o.failure != nil ? "Export stopped" : "Stopped",
-                       failure: o.failure, lines: lines.filter { !$0.isEmpty })
+        if !ended { lines.insert("\(files) exported before that.", at: 0) }
+        let left = o.leftOut + o.sameNamed
+        if !left.isEmpty { lines.append("Not exported: \(ConflictQuestion.names(left)).") }
+        let open = o.unconfirmed + o.unfinished
+        if !o.unconfirmed.isEmpty {
+            lines.append("Not touched, something changed in the folder: \(ConflictQuestion.names(o.unconfirmed)).")
+        }
+        if !o.unfinished.isEmpty { lines.append("Not finished, check \(o.unfinished.count == 1 ? "it" : "them") in the folder: \(ConflictQuestion.names(o.unfinished)).") }
+        return Summary(ok: ended && open.isEmpty,
+                       title: ended ? "\(files) exported · \(ExportModel.size(o.bytes))" : o.failure != nil ? "Export stopped" : "Stopped",
+                       failure: o.failure, lines: lines.filter { !$0.isEmpty }, review: !open.isEmpty)
     }
 
     private func addedResult(_ o: PhotosExporter.Outcome) -> Summary {
@@ -617,7 +675,8 @@ struct ExportView: View {
             let n = model.photosToAdd
             return "Add \(n.formatted()) \(n == 1 ? "photo" : "photos") to \(model.album?.title ?? "Photos")"
         }
-        let files = model.filesToCopy(.replace) ?? model.plan.files
+        let files = [.replaceChanged, .replaceAll].lazy.compactMap { model.filesToCopy($0) }.first { !$0.isEmpty }
+            ?? (model.check == nil ? model.plan.files : [])
         let bytes = files.reduce(0) { $0 + $1.fingerprint.size }
         return "Export \(files.count.formatted()) \(files.count == 1 ? "file" : "files") · \(ExportModel.size(bytes))"
     }
@@ -629,28 +688,58 @@ struct ExportView: View {
         // Taken once, here: whatever happens below, a page appearing again
         // never asks unprompted.
         guard let ask = model.takeReask() else { return }
-        // UIKit drops an alert asked for while another is still closing
-        // (asked for from its own button): wait until it's gone (at most
-        // 3 s), and let SwiftUI see it closed before showing it again.
+        guard await alertsGone() else { return }
+        confirming = false
+        guard await settled() else { return }
+        // Only while this window's page is open and in front now.
+        guard model.stillAsks(ask), canAsk else { return }
+        model.askToConfirm()
+        confirming = true
+    }
+
+    /// The second question, once the first alert is gone. Nothing is
+    /// copied, skipped or replaced until it's answered.
+    private func askAgain() async {
+        guard second != nil else { return }
+        guard await alertsGone(), await settled(), canAsk, let second, !model.locksPage, !model.closed,
+              let check = model.confirming, let target = model.target else {
+            if !Task.isCancelled { self.second = nil }
+            return
+        }
+        secondQuestion = ConflictQuestion(check, choice: second, target: target.lastPathComponent)
+        confirmingSecond = true
+        // Until it's answered: the same choice made again asks again.
+        while confirmingSecond { do { try await Task.sleep(for: .milliseconds(100)) } catch { return } }
+        self.second = nil
+    }
+
+    /// UIKit drops an alert asked for while another is still closing (asked
+    /// for from its own button): waits until it's gone, at most 3 s. False
+    /// when one is still up: never close an alert that isn't ours.
+    private func alertsGone() async -> Bool {
         var waited = 0
         while alertOnScreen(), waited < 60 {
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
             waited += 1
         }
-        // Still one up: never close an alert that isn't ours.
-        guard !alertOnScreen() else { return }
-        confirming = false
+        return !alertOnScreen()
+    }
+
+    /// Lets SwiftUI see the last alert closed before showing the next.
+    private func settled() async -> Bool {
         #if DEBUG
         let settle = 100 + TestLaunch.current.exportReaskDelayMs
         #else
         let settle = 100
         #endif
-        do { try await Task.sleep(for: .milliseconds(settle)) } catch { return }
-        // Only while this window's page is open and in front now.
-        guard model.stillAsks(ask), app.export === model, anchor.view?.window?.windowScene?.activationState == .foregroundActive,
-              !picking, !choosingServer, !choosingAlbum else { return }
-        model.askToConfirm()
-        confirming = true
+        do { try await Task.sleep(for: .milliseconds(settle)) } catch { return false }
+        return true
+    }
+
+    /// This window's page is open and in front, with nothing over it.
+    private var canAsk: Bool {
+        app.export === model && anchor.view?.window?.windowScene?.activationState == .foregroundActive
+            && !picking && !choosingServer && !choosingAlbum
     }
 
     /// An alert is up or still closing in this page's window.
@@ -684,7 +773,32 @@ struct ExportView: View {
             model.askToConfirm()
             confirming = true
         } else {
-            model.start(.keep)   // nothing there to replace
+            model.start(.skip)   // nothing there to skip or replace
+        }
+    }
+
+    /// The first alert's choices. With conflicts, each leads to the second
+    /// question.
+    @ViewBuilder private var firstChoices: some View {
+        if model.destination == .folder, let check = model.confirming, check.asksTwice {
+            let changed = check.changed.flatMap(\.overwritten).count, others = check.otherPhotos
+            let replaceable = others.filter(\.canReplace).count, conflicts = changed + others.count
+            if conflicts == 0 {
+                Button("Export the Rest") { second = .skip }
+            } else {
+                Button(conflicts == 1 ? "Skip it" : changed > 0 && !others.isEmpty ? "Skip All" : "Skip those \(conflicts)") { second = .skip }
+            }
+            if changed > 0, model.tooBig[.replaceChanged] == nil {
+                Button(others.isEmpty ? changed == 1 ? "Replace it" : "Replace those \(changed)"
+                       : "Replace the \(changed == 1 ? "changed file" : "\(changed) changed files")", role: .destructive) { second = .replaceChanged }
+            }
+            if replaceable > 0, model.tooBig[.replaceAll] == nil {
+                Button(changed > 0 ? "Replace All, also \(replaceable == 1 ? "the other photo" : "\(replaceable) other photos")"
+                       : replaceable == 1 && others.count == 1 ? "Replace it" : "Replace \(replaceable == others.count ? "those \(replaceable)" : "\(replaceable) of them")",
+                       role: .destructive) { second = .replaceAll }
+            }
+        } else {
+            Button("Export") { model.start(.skip) }   // it showed nothing to skip or replace
         }
     }
 
@@ -697,15 +811,21 @@ struct ExportView: View {
 
     private var confirmMessage: String {
         var parts: [String] = []
-        if !toPhotos, let check = model.confirming, !check.isEmpty {
-            parts.append("It already has \(check.existingFiles.formatted()) \(check.existingFiles == 1 ? "file" : "files").")
-            if !check.identical.isEmpty { parts.append("\(check.identical.count) identical \(check.identical.count == 1 ? "one is" : "ones are") skipped.") }
-            if !check.differing.isEmpty {
-                let n = check.differing.count
-                parts.append("\(n) \(n == 1 ? "file with the same name differs" : "files with the same names differ").")
-                if let short = model.replaceShort {
-                    parts.append("There isn’t space to replace \(n == 1 ? "it" : "them") as well: that export needs \(ExportModel.size(short.need)) in all, and \(ExportModel.size(short.free)) is free.")
-                }
+        if !toPhotos, let check = model.confirming {
+            if !check.isEmpty {
+                parts.append("It already has \(check.existingFiles.formatted()) \(check.existingFiles == 1 ? "file" : "files").")
+                if !check.identical.isEmpty { parts.append("\(check.identical.count) identical \(check.identical.count == 1 ? "one is" : "ones are") skipped.") }
+            }
+            let changed = check.changed.flatMap(\.overwritten).count, others = check.otherPhotos
+            if changed > 0 { parts.append("\(changed) \(changed == 1 ? "file of the same photo differs" : "files of the same photos differ").") }
+            if !others.isEmpty {
+                parts.append("\(others.count) \(others.count == 1 ? "name is used by a different photo" : "names are used by different photos") there.")
+                let stuck = others.filter { !$0.canReplace }.count
+                if stuck > 0 { parts.append("\(stuck == others.count ? stuck == 1 ? "It" : "They" : "\(stuck) of them") can’t be replaced: other files are in the way.") }
+            }
+            if !check.sameNamed.isEmpty { parts.append("\(check.sameNamed.count) photos share names with each other and aren’t exported.") }
+            if let short = model.tooBig[.replaceChanged] ?? model.tooBig[.replaceAll], !check.conflicts.isEmpty {
+                parts.append("There isn’t space to replace \(model.tooBig[.replaceChanged] == nil && changed > 0 ? "the other photos" : "them") as well: that export needs \(ExportModel.size(short.need)) in all, and \(ExportModel.size(short.free)) is free.")
             }
         }
         if !model.unsaved.isEmpty, !toPhotos {
@@ -779,14 +899,15 @@ private struct Note<Details: View>: View {
     }
 }
 
-/// "No RAW DSC04102 DSC04177 …", at most 60 names.
+/// "No RAW DSC04102 DSC04177 …", at most `most` names.
 private struct NameList: View {
     var title: String
     var names: [String]
+    var most = 60
 
     var body: some View {
-        let shown = names.prefix(60).joined(separator: " ")
-        let more = names.count > 60 ? " and \(names.count - 60) more" : ""
+        let shown = names.prefix(most).joined(separator: " ")
+        let more = names.count > most ? " and \(names.count - most) more" : ""
         Text("**\(title)** \(Text(shown).monospaced())\(more)")
     }
 }

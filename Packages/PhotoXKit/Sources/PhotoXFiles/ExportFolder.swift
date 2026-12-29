@@ -6,7 +6,8 @@ import Foundation
 /// `DSC00001.xmp`) and, while that file is being written, its temp file
 /// `.<name>.<run>.photox-part`, where `<run>` is 8 letters and digits of
 /// this export's own. Only this run's temp files are ever removed (its own
-/// file, after a failure or a stop); nothing else is removed or renamed.
+/// file, after a failure or a stop), and the old `.xmp` of a photo the user
+/// replaces, once they confirmed it; nothing else is removed or renamed.
 public enum ExportName {
     public static let tempSuffix = ".photox-part"
     static let runLength = 8
@@ -27,6 +28,10 @@ public enum ExportName {
             && !name.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
             && temp(for: name, run: String(repeating: "x", count: runLength)).utf8.count <= 255
     }
+
+    /// A sidecar's name (`DSC00001.xmp`, any case): the only kind of file
+    /// besides its own temp files export may remove.
+    public static func isSidecar(_ name: String) -> Bool { isPlain(name) && name.lowercased().hasSuffix(".xmp") }
 
     /// One of export's temp files, of any run (an unfinished copy).
     public static func isTemp(_ name: String) -> Bool {
@@ -56,6 +61,9 @@ public protocol ExportFolder: AnyObject {
     func commit(_ name: String, replacing: Bool) throws -> ExportCommit
     /// Removes this run's temp file for `name`, if there is one.
     func removeTemp(for name: String) throws
+    /// Removes the sidecar `name` of a photo the user is replacing (only a
+    /// file, and only `ExportName.isSidecar` names); already gone is fine.
+    func removeSidecar(_ name: String) throws
     /// Flushes the folder itself, so the renames are on the device.
     func sync() throws
 }
@@ -232,6 +240,12 @@ final class LocalExportFolder: ExportFolder {
         if unlinkat(fd, ExportName.temp(for: name, run: run), 0) != 0, errno != ENOENT {
             throw FileSystemError(.remove, name: name, code: errno)
         }
+    }
+
+    func removeSidecar(_ name: String) throws {
+        guard ExportName.isSidecar(name) else { throw FileSystemError.notExportable(.remove, name) }
+        // Never a folder: `unlinkat` without `AT_REMOVEDIR` refuses one.
+        if unlinkat(fd, name, 0) != 0, errno != ENOENT { throw FileSystemError(.remove, name: name, code: errno) }
     }
 
     func sync() throws {

@@ -344,14 +344,25 @@ extension SMBServerTests {
         defer { try? FileManager.default.removeItem(at: out) }
         let target = s.url("scratch/\(outName)")
         let local = LocalFileSystem()
-        let files = try local.names(in: source).sorted().compactMap { name -> PhotoFile? in
-            guard let role = PhotoFile.Role(fileName: name) else { return nil }
-            return PhotoFile(fingerprint: try local.fingerprint(of: source.appending(path: name)), role: role)
-        }
-        #expect(files.count == 4)
+        try Data("a sidecar".utf8).write(to: source.appending(path: "DSC00001.xmp"))
+        let photos = PhotoGrouping.photos(from: try local.names(in: source).map { try local.fingerprint(of: source.appending(path: $0)) })
+        let sidecar = try local.fingerprint(of: source.appending(path: "DSC00001.xmp"))
+        let plan = ExportPlan(photos, kind: .both, sidecars: ["dsc00001": sidecar]), files = plan.files
+        #expect(files.map(\.name) == ["DSC00001.HIF", "DSC00001.ARW", "DSC00001.xmp", "DSC00002.HIF", "DSC00002.ARW"])
         let read = s.app.fileSystem, write = s.app.exportFS
-        let first = await BlockingIO.run { Exporter.run(files, from: source, to: target, read: read, write: write) }
-        #expect(first.copied == 4 && first.failure == nil, "\(first)")
+        /// Reads the target through the server, as the page does, then exports.
+        func export(_ choice: ConflictChoice = .skip) async throws -> (TargetCheck, Exporter.Outcome) {
+            try await BlockingIO.run {
+                Result { () throws(FileSystemError) in
+                    let listing = try Exporter.list(target, using: read)
+                    let check = TargetCheck(plan, listing: listing, owners: try Exporter.owners(plan.items, in: listing, at: target, using: read))
+                    return (check, Exporter.run(plan, from: source, to: target, check: check, confirmed: check.conflicts, choice: choice,
+                                                read: read, write: write))
+                }
+            }.get()
+        }
+        let (_, first) = try await export()
+        #expect(first.copied == 5 && first.failure == nil, "\(first)")
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).sorted() == files.map(\.name).sorted(),
                 "the files under their own names, no temp files")
         for file in files {
@@ -363,17 +374,29 @@ extension SMBServerTests {
             let there = try #require(listing.files.first { $0.name == file.name })
             #expect(TargetCheck.same(there, file.fingerprint), "\(file.name): \(there) vs \(file.fingerprint)")
         }
-        // A different file under one name: kept unless Replace is chosen.
-        let name = files[0].name
-        try Data("someone else's".utf8).write(to: out.appending(path: name))
-        let kept = await BlockingIO.run { Exporter.run([files[0]], from: source, to: target, read: read, write: write) }
-        #expect(kept.copied == 0 && kept.replaced == 0, "\(kept)")
-        #expect(try Data(contentsOf: out.appending(path: name)) == Data("someone else's".utf8))
-        let replaced = await BlockingIO.run {
-            Exporter.run([files[0]], from: source, to: target, replace: [name.lowercased()], read: read, write: write)
-        }
+        // Another sidecar of the same photo: kept unless Replace is chosen.
+        let name = "DSC00001.xmp", other = Data("another sidecar".utf8)
+        try other.write(to: out.appending(path: name))
+        let (_, kept) = try await export()
+        #expect(kept.copied == 0 && kept.replaced == 0 && kept.identical == 4 && kept.kept == [name], "\(kept)")
+        #expect(try Data(contentsOf: out.appending(path: name)) == other)
+        let (_, replaced) = try await export(.replaceChanged)
         #expect(replaced.replaced == 1, "\(replaced)")
         #expect(try Data(contentsOf: out.appending(path: name)) == Data(contentsOf: source.appending(path: name)))
+        // Another photo under the name: nothing goes beside it, and Replace
+        // All swaps the whole photo, its old sidecar deleted on the server.
+        for file in files.prefix(3) { try FileManager.default.removeItem(at: out.appending(path: file.name)) }
+        // (Not the fixture's size: without capture times that and the date decide.)
+        let another = Data("another photo's image".utf8)
+        try another.write(to: out.appending(path: "DSC00001.HIF"))
+        try other.write(to: out.appending(path: "DSC00001.ARW.xmp"))
+        let (clash, left) = try await export()
+        #expect(clash.otherPhotos.map(\.stem) == ["DSC00001"] && left.leftOut == ["DSC00001"] && left.copied == 0 && left.identical == 2, "\(left)")
+        #expect(try Data(contentsOf: out.appending(path: "DSC00001.HIF")) == another)
+        let (_, swapped) = try await export(.replaceAll)
+        #expect(swapped.copied == 3 && swapped.removed == 1 && swapped.failure == nil, "\(swapped)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).sorted() == files.map(\.name).sorted())
+        #expect(try Data(contentsOf: out.appending(path: "DSC00001.HIF")) == Data(contentsOf: source.appending(path: "DSC00001.HIF")))
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).allSatisfy { !$0.hasPrefix(".") })
         // Never into the photos' own folder, also through another saved
         // entry for the same server.
@@ -386,13 +409,11 @@ extension SMBServerTests {
         #expect(write.isSameFolder(sameViaAgain, as: target))
         #expect(!write.isSameFolder(SMBLocation(server: again.id, share: t.server.share, path: "scratch").url, as: target))
         // A folder under a photo's name in the target is never replaced.
-        let second = files[1].name
+        let second = "DSC00002.HIF"
         try FileManager.default.removeItem(at: out.appending(path: second))
         try FileManager.default.createDirectory(at: out.appending(path: second), withIntermediateDirectories: false)
-        let folderThere = await BlockingIO.run {
-            Exporter.run([files[1]], from: source, to: target, replace: [second.lowercased()], read: read, write: write)
-        }
-        #expect(folderThere.copied == 0 && folderThere.replaced == 0, "\(folderThere)")
+        let (_, folderThere) = try await export(.replaceAll)
+        #expect(folderThere.copied == 0 && folderThere.replaced == 0 && folderThere.leftOut == ["DSC00002"], "\(folderThere)")
         var isFolder: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: out.appending(path: second).path, isDirectory: &isFolder) && isFolder.boolValue)
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).allSatisfy { !$0.hasPrefix(".") }, "no temp left")

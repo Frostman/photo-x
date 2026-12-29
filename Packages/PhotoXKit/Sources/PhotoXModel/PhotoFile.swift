@@ -57,3 +57,8 @@ public struct PhotoFile: Sendable, Hashable, Codable {
         ShootFolder.url(folder, in: root).appending(path: name, directoryHint: .notDirectory)
     }
 }
+
+extension PhotoFile.Role {
+    /// One of a photo's images: the RAW or the HIF/JPG.
+    public var isImage: Bool { self == .raw || self == .compressed }
+}

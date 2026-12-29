@@ -113,6 +113,7 @@ struct TestSnapshot: Codable, Equatable {
     var exportExisting: Int?
     var exportIdentical: Int?
     var exportDiffering: Int?
+    var exportClashes: Int?
     var exportBlocked: String?
     var exportWaiting: Bool?
     var exportReconfirm: Int?
@@ -122,6 +123,10 @@ struct TestSnapshot: Codable, Equatable {
     var exportCopied: Int?
     var exportReplaced: Int?
     var exportKept: Int?
+    var exportLeftOut: Int?
+    var exportRemoved: Int?
+    var exportUnconfirmed: Int?
+    var exportSecondQuestion: String?
     var exportFailure: String?
     var exportDestination: String?
     var exportAlbum: String?
@@ -176,11 +181,13 @@ struct TestSnapshot: Codable, Equatable {
             exportExisting = export.check?.existingFiles
             exportIdentical = export.check?.identical.count
             exportDiffering = export.check?.differing.count
+            exportClashes = export.check?.otherPhotos.count
             exportBlocked = export.blocked
             exportWaiting = export.waiting != nil
             exportReconfirm = export.reconfirm
             exportAlertUp = export.testAlertUp
             exportAlertsShown = export.testAlertsShown
+            exportSecondQuestion = export.testSecondQuestion
             exportDestination = export.destination == .photos ? "photos" : "folder"
             exportAlbum = export.album?.title
             exportAlreadyInPhotos = export.alreadyInPhotos.count
@@ -194,7 +201,10 @@ struct TestSnapshot: Codable, Equatable {
                 exportState = "done"
                 exportCopied = o.copied
                 exportReplaced = o.replaced
-                exportKept = o.skipped.count
+                exportKept = o.kept.count
+                exportLeftOut = o.leftOut.count
+                exportRemoved = o.removed
+                exportUnconfirmed = o.unconfirmed.count
                 exportFailure = o.failure
             case .added(let o):
                 exportState = "done"

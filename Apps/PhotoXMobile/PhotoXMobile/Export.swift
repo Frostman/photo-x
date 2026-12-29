@@ -44,11 +44,6 @@ final class ExportModel {
         case added(PhotosExporter.Outcome)
     }
 
-    /// What to do with files whose name is taken by a different file.
-    enum Differing {
-        case replace, keep
-    }
-
     let folder: URL
     let photos: [IndexedPhoto]
     let filter: PhotoFilter
@@ -91,6 +86,10 @@ final class ExportModel {
     private(set) var sameFolder = false
     private(set) var targetProblem: String?
     private(set) var check: TargetCheck?
+    /// Whose the files under the photos' names in the target are.
+    private var owners = TargetOwners()
+    /// Set to drop the reading of the target under way.
+    private var reading: StopFlag?
 
     // Photos target.
     private(set) var photosPlan: PhotosPlan
@@ -105,6 +104,8 @@ final class ExportModel {
     private(set) var run = Run.idle
     private(set) var startedAt: Double?
 
+    /// By photo ID, as indexed.
+    private let captureTimes: [String: CaptureTime]
     private let read: any FileSystem
     private let write: any ExportFileSystem
     private let stop = StopFlag()
@@ -134,7 +135,8 @@ final class ExportModel {
         self.photosLibrary = photosLibrary
         self.photosAlbums = photosAlbums
         self.record = record
-        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:])
+        captureTimes = Dictionary(photos.compactMap { p in p.metadata?.captureTime.map { (p.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes)
         plan = all
         everything = all
         photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
@@ -156,9 +158,9 @@ final class ExportModel {
     }
 
     private func rebuild() {
-        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:])
-        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:])
-        check = listing.map { TargetCheck(planned: plan.files, existing: $0.files) }
+        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:], captureTimes: captureTimes)
+        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:], captureTimes: captureTimes)
+        check = listing.map { TargetCheck(plan, listing: $0, owners: owners) }
         photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
     }
 
@@ -243,7 +245,8 @@ final class ExportModel {
     // MARK: Folder target
 
     /// The folder the user picked: its access is held while this page is
-    /// open; then it's read (names, sizes and dates; nothing is written).
+    /// open; then it's read (names, sizes and dates, and the capture times
+    /// of images under the photos' names; nothing is written).
     func choose(_ url: URL) {
         guard !isRunning else { return }
         releaseTarget()
@@ -269,6 +272,8 @@ final class ExportModel {
             if mine == generation { targetDetails = details }
         }
         listing = nil
+        owners = TargetOwners()
+        reading?.set(true)
         check = nil
         targetProblem = nil
         sameFolder = false
@@ -283,7 +288,9 @@ final class ExportModel {
             targetClaimed = true
         }
         scanning = true
-        let folder = folder, read = read, write = write
+        let cancelled = StopFlag()
+        reading = cancelled
+        let folder = folder, read = read, write = write, items = everything.items
         Task {
             // The same folder by another path, in use by another window.
             if let reason = await claims?.exportTargetInUse(target) {
@@ -303,18 +310,27 @@ final class ExportModel {
                 // Free space as the run reads it (the folder is only opened).
                 let free = try? write.withExportFolder(target, from: folder) { try $0.availableBytes() }
                 do throws(FileSystemError) {
-                    return (false, .success(try Exporter.list(target, using: read)), free)
+                    return (false, .success(try Exporter.list(target, using: read, shouldStop: { cancelled.isSet })), free)
                 } catch {
                     return (false, .failure(error), free)
                 }
             }
             guard mine == generation else { return }
+            // Whose the files under the photos' names are.
+            var whose = Result<TargetOwners, FileSystemError>.success(TargetOwners())
+            if !result.0, case .success(let listing) = result.1 {
+                whose = await Exporter.owners(items, in: listing, at: target, using: read, lanes: 8, shouldStop: { cancelled.isSet })
+                guard mine == generation else { return }
+            }
             scanning = false
             sameFolder = result.0
             targetFree = result.2
-            switch result.1 {
-            case .success(let listing):
-                if !sameFolder { self.listing = listing }
+            switch result.1.flatMap({ listing in whose.map { (listing, $0) } }) {
+            case .success(let (listing, owners)):
+                if !sameFolder {
+                    self.listing = listing
+                    self.owners = owners
+                }
             case .failure(let error):
                 targetProblem = "Couldn’t read \(target.lastPathComponent): \(String(cString: strerror(error.code)))."
             }
@@ -401,39 +417,35 @@ final class ExportModel {
             guard target != nil else { return "Choose a folder first." }
             if scanning { return "Reading the folder first." }
             if sameFolder || targetProblem != nil { return "Choose another folder." }
-            if filesToCopy(.replace)?.isEmpty == true { return "Everything is there already." }
-            if let short = bytesShort(.keep) {
+            if filesToCopy(.replaceAll)?.isEmpty == true {
+                if check?.conflicts.isEmpty == false { return "Nothing else to export here. Choose a new folder for the photos that can’t go into this one." }
+                if check?.sameNamed.isEmpty == false { return "Nothing else to export. Photos that share a name can’t go into one folder." }
+                return "Everything is there already."
+            }
+            if let short = bytesShort(.skip) {
                 return "Not enough space: it needs \(Self.size(short.need)), and \(Self.size(short.free)) is free."
             }
             return nil
         }
     }
 
-    /// Files an export would copy: all but those already there (and with
-    /// `.keep`, but the differing ones).
-    func filesToCopy(_ differing: Differing) -> [PhotoFile]? {
-        guard let check else { return nil }
-        let skip = check.identicalNames.union(differing == .keep ? check.differingNames : [])
-        return plan.files.filter { !skip.contains($0.name.lowercased()) }
-    }
+    /// Files an export with `choice` would copy: all but those already
+    /// there and those it skips.
+    func filesToCopy(_ choice: ConflictChoice) -> [PhotoFile]? { check?.files(choice) }
 
-    func bytesToCopy(_ differing: Differing) -> Int64? {
-        filesToCopy(differing).map { $0.reduce(0) { $0 + $1.fingerprint.size } }
-    }
-
-    /// What an export with `differing` needs and what's free, when it
-    /// doesn't fit. Counted as the run counts it: every file it writes, a
-    /// replaced one in full (it's written beside the old one first).
-    func bytesShort(_ differing: Differing) -> (need: Int64, free: Int64)? {
-        guard let free = targetFree, let need = bytesToCopy(differing), need > free else { return nil }
+    /// What an export with `choice` needs and what's free, when it doesn't
+    /// fit. Counted as the run counts it: every file it writes, a replaced
+    /// one in full (it's written beside the old one first).
+    func bytesShort(_ choice: ConflictChoice) -> (need: Int64, free: Int64)? {
+        guard let free = targetFree, let need = filesToCopy(choice)?.reduce(Int64(0), { $0 + $1.fingerprint.size }), need > free else { return nil }
         return (need, free)
     }
 
-    /// The target as the confirm alert shows it, frozen when it opened:
-    /// Replace goes over only the differing files it showed.
+    /// The target as the confirm alerts show it, frozen when the first one
+    /// opened: only the conflicts they showed are skipped or replaced.
     private(set) var confirming: TargetCheck?
-    /// Replacing them doesn't fit (then the alert doesn't offer it).
-    private(set) var replaceShort: (need: Int64, free: Int64)?
+    /// Choices that don't fit (then the alert doesn't offer them).
+    private(set) var tooBig: [ConflictChoice: (need: Int64, free: Int64)] = [:]
 
     /// Stems with unsaved scores when the alert opened (it warned of them).
     private var confirmingUnsaved: Set<String> = []
@@ -444,30 +456,39 @@ final class ExportModel {
     /// Export needs a yes (`needsConfirmation`): freezes what the alert shows.
     func askToConfirm() {
         confirming = check
-        replaceShort = bytesShort(.replace)
+        tooBig = [:]
+        for choice in ConflictChoice.allCases { tooBig[choice] = bytesShort(choice) }
         confirmingUnsaved = Set(unsaved)
         #if DEBUG
         if let lands = testScoreLands, let first = photos.first {
             testScoreLands = nil
+            if lands == "conflict", let target, target.path.hasPrefix(FileManager.default.temporaryDirectory.path) {
+                // Not a score: another photo's file lands in the target.
+                try? Data([1]).write(to: target.appending(path: "DSC00003.ARW"))
+                return
+            }
             scoresChanged(scores: scores, unsaved: lands == "unsaved" ? unsaved + [first.photo.stem] : unsaved, saving: lands == "saving")
         }
         #endif
     }
 
     #if DEBUG
-    /// UI tests (`-PhotoXExportScoreLands`): a score change lands once, as
-    /// the confirm alert opens.
+    /// UI tests (`-PhotoXExportScoreLands`): a score change (or another
+    /// photo's file) lands once, as the confirm alert opens.
     var testScoreLands: String?
     /// The confirm alert is asked to show, and how many times it was
     /// (for the test snapshot).
     var testAlertUp = false
     var testAlertsShown = 0
+    /// The second question, while it's up (its words).
+    var testSecondQuestion: String?
     #endif
 
-    /// Export needs a yes first: the folder has files, or scores aren't saved.
+    /// Export needs a yes first: the folder has files, photos are left
+    /// out, or scores aren't saved.
     var needsConfirmation: Bool {
         switch destination {
-        case .folder: !(check?.isEmpty ?? true) || !unsaved.isEmpty
+        case .folder: !(check?.isEmpty ?? true) || check?.asksTwice == true || !unsaved.isEmpty
         // Photos gets the scores as shown, saved or not.
         case .photos: false
         }
@@ -477,7 +498,7 @@ final class ExportModel {
     /// saved or the sidecars looked up again: it starts once they're done,
     /// unless the page changed meanwhile (where, what, the folder, closing,
     /// or Cancel drop it).
-    private(set) var waiting: Differing?
+    private(set) var waiting: ConflictChoice?
 
     /// Cancel on the page while a choice waits.
     func cancelWaiting() {
@@ -518,12 +539,12 @@ final class ExportModel {
         destination == .folder && !isDemo && (saving || (sidecars == nil && sidecarProblem == nil))
     }
 
-    /// `.replace`: the differing files the confirm alert showed go over
-    /// the ones there; any other differing file is kept.
-    func start(_ differing: Differing) {
+    /// `choice`, for the conflicts the confirm alerts showed. One they
+    /// didn't leaves its photo alone, for the user to review.
+    func start(_ choice: ConflictChoice) {
         guard !isRunning, !closed else { return }
         if blocked != nil, briefly {
-            waiting = differing
+            waiting = choice
             return
         }
         guard blocked == nil else { return }
@@ -534,26 +555,23 @@ final class ExportModel {
             return
         }
         switch destination {
-        case .folder: startCopy(differing)
+        case .folder: startCopy(choice)
         case .photos: startAdding()
         }
     }
 
-    private func startCopy(_ differing: Differing) {
+    private func startCopy(_ choice: ConflictChoice) {
         guard let target, let check else { return }
         stop.set(false)
-        let files = plan.files, folder = folder, read = read, write = write, stop = stop
-        let identical = check.identicalNames
-        // A file that came to differ after the alert opened is kept.
-        let replace = differing == .replace ? check.differingNames.intersection(confirming?.differingNames ?? []) : []
-        let keep = check.differingNames.subtracting(replace)
+        let plan = plan, folder = folder, read = read, write = write, stop = stop
+        let confirmed = confirming?.conflicts ?? []
         begin(.copying(Exporter.Progress()))
         let finished = finished
         let last = Mutex<Double>(0)
         Task {
             let outcome = await BlockingIO.run {
                 defer { finished.signal() }
-                return Exporter.run(files, from: folder, to: target, identical: identical, keep: keep, replace: replace,
+                return Exporter.run(plan, from: folder, to: target, check: check, confirmed: confirmed, choice: choice,
                                     read: read, write: write,
                                     progress: { [weak self] p in
                                         guard Self.due(p.current == nil || p.bytesDone == 0, last) else { return }
@@ -630,6 +648,16 @@ final class ExportModel {
         run = state
     }
 
+    /// Back from the result to the page, the target read again: for photos
+    /// left alone because of a conflict that turned up meanwhile. Nothing
+    /// starts by itself. The caller brings the scores up to date.
+    func review() {
+        guard isDone, case .copied = run, !closed else { return }
+        run = .idle
+        startedAt = nil
+        rescan()
+    }
+
     /// Stops after the file in hand (which is removed, not left half-done).
     func requestStop() {
         stop.set(true)
@@ -644,6 +672,7 @@ final class ExportModel {
         // A lookup under way stops, and its answer is dropped.
         lookups += 1
         lookup?.set(true)
+        reading?.set(true)
         waiting = nil
         releaseTarget()
     }
