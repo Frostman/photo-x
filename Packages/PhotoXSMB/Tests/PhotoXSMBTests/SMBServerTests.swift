@@ -51,6 +51,33 @@ struct SMBServerTests {
         #expect(ContinuousClock.now - start < .seconds(2))
     }
 
+    /// A file kept open: any part of it, up to its end, other calls in
+    /// between, and after the connection was made again.
+    @Test func aFileKeptOpenReadsAnywhere() throws {
+        let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let name = "held-\(UUID().uuidString).MP4", local = t.root.appending(path: "scratch/\(name)")
+        let bytes = Data((0 ..< 3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 9) })
+        try bytes.write(to: local)
+        defer { try? FileManager.default.removeItem(at: local) }
+        let reader = SMBFileReader("scratch/\(name)", on: connection)
+        #expect(try reader.read(offset: 0, length: 1000) == bytes.prefix(1000))
+        #expect(try reader.read(offset: 1_500_000, length: 1_200_000) == bytes[1_500_000 ..< 2_700_000])
+        _ = try connection.list("shoot")
+        #expect(try reader.read(offset: 2_999_990, length: 100) == bytes.suffix(10))
+        #expect(connection.counts.reconnects == 0, "one open file, one connection")
+        connection.invalidate()
+        #expect(try reader.read(offset: 77, length: 300_000) == bytes[77 ..< 300_077])
+        #expect(connection.counts.reconnects == 1)
+        reader.close()
+        #expect(try reader.read(offset: 5, length: 5) == bytes[5 ..< 10], "opened again")
+        // Closed on a connection that may be gone: let go with it.
+        connection.invalidate()
+        reader.close()
+        #expect(try reader.read(offset: 9, length: 5) == bytes[9 ..< 14] && connection.counts.reconnects == 2)
+        reader.close()
+        #expect(throws: SMBError.self) { try SMBFileReader("scratch/nothing-here.MP4", on: connection).read(offset: 0, length: 5) }
+    }
+
     @Test func listsStatsAndReadsTheSameBytes() throws {
         let connection = SMBConnection(server: t.server, password: t.password, timeout: 5)
         let info = try connection.connect()

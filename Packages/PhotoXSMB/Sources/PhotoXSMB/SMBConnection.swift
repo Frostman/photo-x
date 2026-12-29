@@ -515,6 +515,66 @@ public final class SMBConnection: @unchecked Sendable {
         }
     }
 
+    /// `length` bytes at `offset` of a file `reader` keeps open, opened (or
+    /// opened again, after the connection was) when it isn't; shorter only
+    /// at the file's end. On the queue.
+    fileprivate func read(_ reader: SMBFileReader, offset: Int64, length: Int) throws(SMBError) -> Data {
+        try run("read", reader.path) { context throws(SMBError) in
+            guard offset >= 0, length >= 0 else { throw SMBError(operation: "read", name: Self.lastComponent(reader.path), code: EINVAL) }
+            let file: OpaquePointer
+            if let open = reader.handle(on: contextNumber) {
+                file = open
+            } else {
+                guard let opened = smb2_open(context, reader.path, O_RDONLY) else { throw capture("read", reader.path, context) }
+                reader.keep(opened, on: contextNumber)
+                file = opened
+            }
+            var data = Data(count: length)
+            let chunk = Int(max(64 * 1024, smb2_get_max_read_size(context)))
+            var done = 0
+            while done < length {
+                let want = UInt32(min(chunk, length - done))
+                let got = data.withUnsafeMutableBytes { buffer in
+                    smb2_pread(context, file, buffer.baseAddress!.advanced(by: done).assumingMemoryBound(to: UInt8.self),
+                               want, UInt64(offset) + UInt64(done))
+                }
+                if got < 0 {
+                    // The error first: the close would replace it. The next
+                    // read opens the file again.
+                    let failure = capture("read", reader.path, context, code: Self.code(got))
+                    reader.forget()
+                    if !failure.disconnected { smb2_close(context, file) }
+                    throw failure
+                }
+                if got == 0 { break }
+                done += Int(got)
+                // The file's end (as in `read(_:offset:length:)`): some
+                // servers drop the connection when asked for more.
+                if UInt32(got) < want, got % 65536 != 0 { break }
+            }
+            if done < length { data.removeSubrange(done...) }
+            return data
+        }
+    }
+
+    /// Closes the file `reader` keeps open. Never connects: one on a
+    /// connection that's gone went with it.
+    fileprivate func close(_ reader: SMBFileReader) {
+        queue.sync {
+            let open = reader.handle(on: contextNumber)
+            reader.forget()
+            guard let context, let open else { return }
+            if lock.withLock({ stale }) {
+                // Its socket may be dead: a close would wait for an answer.
+                // The connection goes instead, and the file with it.
+                smb2_destroy_context(context)
+                self.context = nil
+            } else {
+                smb2_close(context, open)
+            }
+        }
+    }
+
     /// Reads the pieces `next` hands out (byte ranges of `buffer`, whose
     /// byte 0 is the file's byte `base`) on one open handle until `next`
     /// runs out: one worker of `SMBPool.read(_:offset:length:plan:size:)`.
@@ -1092,4 +1152,34 @@ public final class SMBFileWriter: @unchecked Sendable {
 
     /// Closes without finishing.
     public func close() { connection.abandon(self) }
+}
+
+/// A file kept open for reading anywhere in it (a video that plays): one
+/// open for many reads. If the connection is made again meanwhile, the next
+/// read opens the file again. Other calls can use the connection in between.
+public final class SMBFileReader: @unchecked Sendable {
+    public let path: String
+    private let connection: SMBConnection
+    /// Touched only on the connection's queue.
+    private var file: OpaquePointer?
+    private var number = 0
+
+    /// Opens nothing yet.
+    public init(_ path: String, on connection: SMBConnection) {
+        self.path = path
+        self.connection = connection
+    }
+
+    deinit { if file != nil { connection.close(self) } }
+
+    fileprivate func handle(on current: Int) -> OpaquePointer? { number == current ? file : nil }
+    fileprivate func keep(_ file: OpaquePointer, on current: Int) { (self.file, number) = (file, current) }
+    fileprivate func forget() { file = nil }
+
+    public func read(offset: Int64, length: Int) throws(SMBError) -> Data {
+        try connection.read(self, offset: offset, length: length)
+    }
+
+    /// Waits for a call in progress on the connection.
+    public func close() { connection.close(self) }
 }
