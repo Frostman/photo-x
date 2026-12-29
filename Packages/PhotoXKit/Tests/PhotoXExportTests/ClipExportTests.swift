@@ -11,6 +11,10 @@ import Testing
 struct ClipExportTests {
     let fs = LocalFileSystem()
 
+    /// One moment for every file: written seconds apart on a busy Mac, the
+    /// same files would have different dates.
+    static let now = Date()
+
     /// Writes clip `name`, recorded as `material`, in `root` as the camera
     /// lays it out (`flat`: side by side), each file dated `ago` seconds back.
     func clip(_ name: String = "C0001", material: Int, in root: URL, flat: Bool = false, proxy: Bool = true, rated: String? = nil, frames: Int = 60,
@@ -25,7 +29,7 @@ struct ClipExportTests {
             try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
             let url = into.appending(path: file)
             try data.write(to: url)
-            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -ago)], ofItemAtPath: url.path)
+            try FileManager.default.setAttributes([.modificationDate: Self.now.addingTimeInterval(-ago)], ofItemAtPath: url.path)
         }
         try write("CLIP", "\(name).MP4", made.mp4)
         try write("CLIP", "\(name)M01.XML", made.xml)
