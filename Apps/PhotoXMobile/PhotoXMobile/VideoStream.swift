@@ -86,16 +86,28 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
     private var waiting = false
     /// `giveMore` looks again in a moment.
     private var growing = false
+    /// How often in a row `giveMore` found nothing asked for.
+    private var silent = 0
     /// Why nothing could be read any more, in words; and told once each
     /// time (on `queue`): a player in the middle of a video whose requests
     /// fail only waits.
     private let said = NSLock()
     private var words: String?
     private var tell: (@Sendable (String) -> Void)?
+    private var starved: (@Sendable () -> Void)?
     var problem: String? { said.withLock { words } }
     var onProblem: (@Sendable (String) -> Void)? {
         get { said.withLock { tell } }
         set { said.withLock { tell = newValue } }
+    }
+    /// The player needs data (`needed`) and asks for none, for a second:
+    /// AVFoundation now and then cancels its last request and waits without
+    /// making another. Told after one second, then two, four and so on (it
+    /// may only be slow to decode what it has), on `queue`; not once there's
+    /// a `problem`.
+    var onStarved: (@Sendable () -> Void)? {
+        get { said.withLock { starved } }
+        set { said.withLock { starved = newValue } }
     }
 
     private final class Request {
@@ -130,9 +142,11 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
         }
     }
 
-    /// The player waits for data, or doesn't any more.
-    func waits(_ now: Bool) {
+    /// The player waits for data (to play on, or for a jump), or doesn't
+    /// any more.
+    func needed(_ now: Bool) {
         queue.async { [self] in
+            if now != waiting { silent = 0 }
             waiting = now
             if now, !growing { giveMore() }
         }
@@ -147,6 +161,14 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sen
             guard let self else { return }
             self.growing = false
             guard self.waiting, !self.closed else { return }
+            if self.requests.isEmpty, self.underWay.isEmpty {
+                self.silent += 1
+                // Half seconds: 2, 6, 14, 30, …
+                let n = self.silent + 2
+                if n >= 4, n & (n - 1) == 0, self.problem == nil { self.onStarved?() }
+            } else {
+                self.silent = 0
+            }
             if self.underWay.isEmpty, !self.requests.isEmpty,
                self.requests.allSatisfy({ ($0.loading.dataRequest?.currentOffset ?? 0) >= self.limit($0) }) {
                 self.extra = min(self.extra + self.window, self.size)

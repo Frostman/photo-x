@@ -2,7 +2,9 @@ import AVFoundation
 import Foundation
 import PhotoXFiles
 import PhotoXIndexing
+import PhotoXMetadata
 import PhotoXModel
+import PhotoXOverlay
 import Synchronization
 import Testing
 @testable import PhotoXMobile
@@ -14,6 +16,8 @@ final class FarFileSystem: FileSystem {
     struct State {
         var reads = 0
         var bytes: Int64 = 0
+        /// Reads that aren't whole blocks of the stream.
+        var other = 0
         var most = 0, now = 0
         /// Reads of MP4s fail with this, all or those that begin in `where`.
         var failing: Int32?
@@ -43,6 +47,7 @@ final class FarFileSystem: FileSystem {
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
         let (failing, end, more) = state.withLock { s in
             s.reads += 1
+            if length != 1 << 20, length != 256 << 10 { s.other += 1 }
             s.now += 1
             s.most = max(s.most, s.now)
             return (s.range.contains(offset) ? s.failing : nil, s.end, s.delay)
@@ -128,10 +133,13 @@ final class FarFileSystem: FileSystem {
         player.play()
         try await until("why", within: .seconds(5)) { player.problem != nil }
         #expect(player.problem?.contains(words) == true && !player.isPlaying)
-        // Asked for once by each read, not over and over.
-        let reads = fs.state.withLock { $0.reads }
+        // Asked for once by each read, not over and over, also when the
+        // user drags the bar then.
+        player.seek(to: 1)
         try await Task.sleep(for: .milliseconds(500))
-        #expect(fs.state.withLock { $0.reads } - reads < 10)
+        let reads = fs.state.withLock { $0.reads }
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(fs.state.withLock { $0.reads } - reads < 5)
     }
 
     /// Given far too little ahead, it still plays to the end: what it waits
@@ -228,6 +236,29 @@ final class FarFileSystem: FileSystem {
         #expect(fs.state.withLock { $0.reads } == reads)
     }
 
+    /// AVFoundation can cancel its last request and wait for ever without
+    /// another (seen under load): told after a second, less and less often
+    /// while it lasts, and not when nothing is needed.
+    @Test func aPlayerThatAsksForNothingIsNoticed() async throws {
+        let stream = VideoStream(FileSystemVideoBytes(URL(filePath: "/none"), using: LocalFileSystem()), size: 1000, tuning: .init(block: 100))
+        defer { stream.close() }
+        let told = Mutex(0)
+        stream.onStarved = { told.withLock { $0 += 1 } }
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(told.withLock { $0 } == 0, "nothing needed")
+        stream.needed(true)
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(told.withLock { $0 } == 0, "not at once")
+        try await until("told", within: .seconds(5)) { told.withLock { $0 } == 2 }
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(told.withLock { $0 } == 2, "it backs off")
+        stream.needed(false)
+        try await Task.sleep(for: .milliseconds(700))
+        let before = told.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(told.withLock { $0 } == before)
+    }
+
     /// A tile or viewer picture of a clip without the camera's thumbnail.
     @Test func aPictureOfItsOwn() async throws {
         let (fs, photos) = try await clips(2)
@@ -252,5 +283,34 @@ final class FarFileSystem: FileSystem {
         player.seek(to: 20)
         try await until("20 s") { abs((player.layers.first?.player?.currentTime().seconds ?? 0) - 20) < 0.02 }
         #expect(player.problem == nil)
+    }
+
+    /// A real clip without a proxy, as from a server: its focus frame is
+    /// drawn as it plays, each picture's own, for two reads a second (and
+    /// two to open it).
+    @Test(.enabled(if: ClipFocusTests.hasSample, "needs the local sample/ clips")) func theFocusFrameOfAFullVideo() async throws {
+        let fs = FarFileSystem(ClipFocusTests.sample)
+        let photo = try #require(try await Indexer.index(FarFileSystem.folder, using: fs, clips: true).photos.first { $0.photo.stem == "C0021" })
+        let clip = try #require(photo.photo.clip)
+        #expect(clip.proxy == nil)
+        let direct = try #require(try ClipFocusReader(clip.main.url(in: ClipFocusTests.sample), using: LocalFileSystem()))
+        let boxes = try direct.boxes(0 ..< 240, using: LocalFileSystem())
+        let before = fs.state.withLock { $0.other }
+        let player = try player(photo, fs)
+        defer { player.close() }
+        var drawn: [(at: Double, frame: AFOverlay?)] = []
+        player.onFocus = { [weak player] in drawn.append((player?.position ?? 0, $0)) }
+        player.wantsFocus = true
+        player.play()
+        try await until("three seconds") { player.position > 3 }
+        player.pause()
+        let playing = drawn.filter { $0.at > 1 && $0.at < 3 }, right = playing.count { at, frame in
+            let box = boxes[Int((at * direct.frameRate + 0.01).rounded(.down))]
+            return frame?.focusFrame.map { $0.x == box?.x && $0.y == box?.y } ?? (box == nil)
+        }
+        #expect(playing.count > 30 && Double(right) > 0.9 * Double(playing.count), "\(right) of \(playing.count)")
+        #expect(fs.state.withLock { $0.other } - before <= 20, "\(fs.state.withLock { $0.other } - before) reads")
+        player.seek(to: 15)
+        try await until("a frame there") { player.focus?.focusFrame != nil }
     }
 }

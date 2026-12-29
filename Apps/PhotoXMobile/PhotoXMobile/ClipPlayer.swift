@@ -42,7 +42,6 @@ final class ClipPlayer {
     /// What `onFocus` drew last (tests).
     @ObservationIgnored private(set) var focus: AFOverlay?
     @ObservationIgnored private let focusFrames: ClipFocus
-    @ObservationIgnored private let readsFocus: Bool
 
     let hasProxy: Bool
     private let main: PhotoFile
@@ -68,6 +67,52 @@ final class ClipPlayer {
         var watching: [any NSObjectProtocol] = []
         var observations: [NSKeyValueObservation] = []
         var clock: Any?
+        /// Where it's going, while it is, and who's told once it's there.
+        private var goal: CMTime?
+        private var arrived: (@MainActor () -> Void)?
+        /// Counts seeks: the one that's superseded says nothing.
+        private var seeks = 0
+        private var waits = false
+
+        /// To `time`, exactly. `done` is called once: when it's there, a
+        /// newer seek took over, or it ended.
+        func seek(to time: CMTime, then done: @escaping @MainActor () -> Void) {
+            let before = arrived
+            goal = time
+            arrived = done
+            go(time)
+            before?()
+        }
+
+        private func go(_ time: CMTime) {
+            seeks += 1
+            let mine = seeks
+            stream?.needed(true)
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                Task { @MainActor in if let self, self.seeks == mine { self.landed() } }
+            }
+        }
+
+        private func landed() {
+            goal = nil
+            stream?.needed(waits)
+            let done = arrived
+            arrived = nil
+            done?()
+        }
+
+        /// It waits for data to play on, or doesn't.
+        func waits(_ now: Bool) {
+            waits = now
+            stream?.needed(now || goal != nil)
+        }
+
+        /// It asks for nothing though it needs something: the same place
+        /// again makes it ask.
+        func nudge() {
+            guard waits || goal != nil else { return }
+            go(goal ?? player.currentTime())
+        }
 
         init(_ file: PhotoFile, in folder: URL, using fs: any FileSystem, isFull: Bool, tuning: VideoStream.Tuning?) {
             let (asset, stream) = VideoStream.asset(file, in: folder, using: fs, tuning: tuning)
@@ -93,6 +138,8 @@ final class ClipPlayer {
             layer.player = nil
             player.replaceCurrentItem(with: nil)
             stream?.close()
+            seeks += 1
+            landed()
         }
     }
 
@@ -123,9 +170,8 @@ final class ClipPlayer {
         isMuted = muted
         wantsFull = clip.proxy == nil
         showsFull = clip.proxy == nil
-        // From a server only the proxy's: in a full video each picture's data
-        // is a read of its own, sixty a second.
-        readsFocus = folder.isFileURL || clip.proxy != nil
+        // (Without a proxy: a second of a full 4K video's is two reads, about
+        // 2 MB together, a sixteenth of the video itself.)
         focusFrames = ClipFocus(clip.proxy?.url(in: folder) ?? clip.main.url(in: folder), using: fs)
         let track = Track(proxy ?? main, in: folder, using: fs, isFull: clip.proxy == nil, tuning: tuning)
         front = track
@@ -137,7 +183,7 @@ final class ClipPlayer {
 
     private func showFocus() {
         guard let onFocus, front != nil else { return }
-        focus = wantsFocus && readsFocus ? focusFrames.overlay(at: position) : nil
+        focus = wantsFocus ? focusFrames.overlay(at: position) : nil
         onFocus(focus)
     }
 
@@ -203,12 +249,10 @@ final class ClipPlayer {
         guard let goal = target, let front else { return }
         target = nil
         seeking = true
-        front.player.seek(to: Self.time(goal), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.seeking = false
-                self.nextSeek()
-            }
+        front.seek(to: Self.time(goal)) { [weak self] in
+            guard let self else { return }
+            self.seeking = false
+            self.nextSeek()
         }
     }
 
@@ -273,7 +317,7 @@ final class ClipPlayer {
             let last = max(duration - frame, 0)
             let goal = ahead < last ? ahead : running ? 0 : last
             guard await ready(track, switch: mine) else { return }
-            _ = await track.player.seek(to: Self.time(goal), toleranceBefore: .zero, toleranceAfter: .zero)
+            await withCheckedContinuation { there in track.seek(to: Self.time(goal)) { there.resume() } }
             guard mine == switches else { return }
             guard await shown(track, switch: mine) else { return }
             let now = front.player.currentTime().seconds
@@ -356,6 +400,7 @@ final class ClipPlayer {
     // MARK: Watching
 
     private func watch(_ track: Track) {
+        track.stream?.onStarved = { [weak track] in Task { @MainActor in track?.nudge() } }
         track.stream?.onProblem = { [weak self, weak track] reason in
             Task { @MainActor in
                 guard let self, let track else { return }
@@ -392,7 +437,7 @@ final class ClipPlayer {
             Task { @MainActor in
                 guard let self, let track, track === self.front else { return }
                 let waits = track.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-                track.stream?.waits(waits)
+                track.waits(waits)
                 self.waiting(waits)
                 // Pressed Play just after Pause, it still says paused for a
                 // moment: only one that stays so was stopped.
