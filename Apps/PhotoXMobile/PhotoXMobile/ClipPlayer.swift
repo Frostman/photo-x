@@ -17,8 +17,11 @@ final class ClipPlayer {
     private(set) var layers: [AVPlayerLayer] = []
     /// Playing, or about to (waiting for data).
     private(set) var isPlaying = false
+    /// It has waited for data a second or more (a slow connection).
+    private(set) var isWaiting = false
+    @ObservationIgnored private var waitingSince: Task<Void, Never>?
     /// Seconds from the start.
-    private(set) var position = 0.0 { didSet { showFocus() } }
+    private(set) var position = 0.0 { didSet { showFocus(); front?.stream?.playhead(position, of: duration) } }
     private(set) var duration: Double
     /// The full video is asked for (on screen, or getting ready).
     private(set) var wantsFull: Bool
@@ -39,10 +42,14 @@ final class ClipPlayer {
     /// What `onFocus` drew last (tests).
     @ObservationIgnored private(set) var focus: AFOverlay?
     @ObservationIgnored private let focusFrames: ClipFocus
+    @ObservationIgnored private let readsFocus: Bool
 
     let hasProxy: Bool
-    private let mainURL: URL
-    private let proxyURL: URL?
+    private let main: PhotoFile
+    private let proxy: PhotoFile?
+    private let folder: URL
+    private let fs: any FileSystem
+    private let tuning: VideoStream.Tuning?
     private let frame: Double
 
     /// Sound on: the app's choice, for every clip until PhotoX quits.
@@ -56,12 +63,16 @@ final class ClipPlayer {
         let item: AVPlayerItem
         let layer: AVPlayerLayer
         let isFull: Bool
+        /// Feeds it from a saved server; nil: it reads the file itself.
+        let stream: VideoStream?
         var watching: [any NSObjectProtocol] = []
         var observations: [NSKeyValueObservation] = []
         var clock: Any?
 
-        init(_ url: URL, isFull: Bool) {
-            item = AVPlayerItem(url: url)
+        init(_ file: PhotoFile, in folder: URL, using fs: any FileSystem, isFull: Bool, tuning: VideoStream.Tuning?) {
+            let (asset, stream) = VideoStream.asset(file, in: folder, using: fs, tuning: tuning)
+            self.stream = stream
+            item = AVPlayerItem(asset: asset)
             player = AVPlayer(playerItem: item)
             player.actionAtItemEnd = .none
             // A TV shows PhotoX's own picture of the shoot.
@@ -81,6 +92,7 @@ final class ClipPlayer {
             watching = []
             layer.player = nil
             player.replaceCurrentItem(with: nil)
+            stream?.close()
         }
     }
 
@@ -88,24 +100,34 @@ final class ClipPlayer {
     private var incoming: Track?
     /// Counts version switches: a late step of an older one does nothing.
     private var switches = 0
+    /// The one on screen stands still until the other version is ready at
+    /// its picture (a slow connection couldn't catch up with it).
+    private(set) var holding = false
     /// The newest moment asked for, while a seek is under way.
     private var target: Double?
     private var seeking = false
     private var playsAfterScrub = false
 
     /// `folder`: a folder on this device, a card, a drive or a Files share
-    /// (AVFoundation reads the file itself, not through `FileSystem`).
-    init(_ clip: Clip, info: ClipInfo?, in folder: URL, muted: Bool, fs: any FileSystem = LocalFileSystem()) {
-        mainURL = clip.main.url(in: folder)
-        proxyURL = clip.proxy?.url(in: folder)
+    /// (AVFoundation reads the file itself, not through `FileSystem`), or on
+    /// a saved server (`VideoStream`).
+    init(_ clip: Clip, info: ClipInfo?, in folder: URL, muted: Bool, fs: any FileSystem = LocalFileSystem(), tuning: VideoStream.Tuning? = nil) {
+        self.tuning = tuning
+        main = clip.main
+        proxy = clip.proxy
+        self.folder = folder
+        self.fs = fs
         hasProxy = clip.proxy != nil
         duration = max(info?.duration ?? 0, 0)
         frame = info?.frameRate.map { 1 / max($0, 1) } ?? 1 / 30
         isMuted = muted
         wantsFull = clip.proxy == nil
         showsFull = clip.proxy == nil
+        // From a server only the proxy's: in a full video each picture's data
+        // is a read of its own, sixty a second.
+        readsFocus = folder.isFileURL || clip.proxy != nil
         focusFrames = ClipFocus(clip.proxy?.url(in: folder) ?? clip.main.url(in: folder), using: fs)
-        let track = Track(proxyURL ?? mainURL, isFull: clip.proxy == nil)
+        let track = Track(proxy ?? main, in: folder, using: fs, isFull: clip.proxy == nil, tuning: tuning)
         front = track
         layers = [track.layer]
         watch(track)
@@ -115,7 +137,7 @@ final class ClipPlayer {
 
     private func showFocus() {
         guard let onFocus, front != nil else { return }
-        focus = wantsFocus ? focusFrames.overlay(at: position) : nil
+        focus = wantsFocus && readsFocus ? focusFrames.overlay(at: position) : nil
         onFocus(focus)
     }
 
@@ -128,6 +150,7 @@ final class ClipPlayer {
         incoming = nil
         front = nil
         layers = []
+        waiting(false)
         ClipSound.set(false, for: self)
     }
 
@@ -140,7 +163,8 @@ final class ClipPlayer {
             playsAfterScrub = true
             return
         }
-        front?.player.play()
+        // Held for the other version: it starts when that's there.
+        if !holding { front?.player.play() }
     }
 
     func pause() {
@@ -198,7 +222,7 @@ final class ClipPlayer {
     func endScrub() {
         guard isScrubbing else { return }
         isScrubbing = false
-        if playsAfterScrub { front?.player.play() }
+        if playsAfterScrub, !holding { front?.player.play() }
         playsAfterScrub = false
     }
 
@@ -226,7 +250,7 @@ final class ClipPlayer {
         incoming = nil
         layers = [front.layer]
         guard wantsFull != front.isFull else { return }
-        let track = Track(wantsFull ? mainURL : (proxyURL ?? mainURL), isFull: wantsFull)
+        let track = Track(wantsFull ? main : (proxy ?? main), in: folder, using: fs, isFull: wantsFull, tuning: tuning)
         track.player.isMuted = true
         incoming = track
         layers.append(track.layer)
@@ -240,8 +264,9 @@ final class ClipPlayer {
     /// them as that moment comes.
     private func bringIn(_ track: Track, switch mine: Int, lead: Double) async {
         var lead = lead
+        defer { hold(false) }
         while mine == switches, let front {
-            let running = isPlaying && !isScrubbing
+            let running = isPlaying && !isScrubbing && !holding
             let ahead = front.player.currentTime().seconds + (running ? lead : 0)
             // Near the end it would be past the loop: from the start. Paused,
             // the last picture is where it stays.
@@ -255,8 +280,8 @@ final class ClipPlayer {
             if running, isPlaying, !isScrubbing {
                 let wait = goal - now
                 // It took longer than planned: again, with more room.
-                if wait < 0, goal > 0, lead < 4 {
-                    lead *= 2
+                if wait < 0, goal > 0 {
+                    if lead < 4 { lead *= 2 } else { hold(true) }
                     continue
                 }
                 if wait > 0, wait < 5 {
@@ -277,7 +302,21 @@ final class ClipPlayer {
         }
     }
 
+    /// It should play, and doesn't: a call, unplugged headphones, a card
+    /// pulled out.
+    private func wasStopped(_ track: Track) -> Bool {
+        track === front && !holding && isPlaying && !isScrubbing
+            && track.player.timeControlStatus == .paused && track.player.rate == 0
+    }
+
+    private func hold(_ now: Bool) {
+        guard now != holding else { return }
+        holding = now
+        if now { front?.player.pause() } else if isPlaying, !isScrubbing { front?.player.play() }
+    }
+
     private func swap(to track: Track) {
+        waiting(false)
         let old = front
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -317,6 +356,12 @@ final class ClipPlayer {
     // MARK: Watching
 
     private func watch(_ track: Track) {
+        track.stream?.onProblem = { [weak self, weak track] reason in
+            Task { @MainActor in
+                guard let self, let track else { return }
+                self.failed(track, reason)
+            }
+        }
         track.clock = track.player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self, weak track] time in
             MainActor.assumeIsolated {
                 guard let self, let track, track === self.front, !self.isScrubbing, self.target == nil, !self.seeking, time.seconds.isFinite else { return }
@@ -343,12 +388,17 @@ final class ClipPlayer {
                 self.failed(track, reason)
             }
         })
-        track.observations.append(track.player.observe(\.timeControlStatus) { [weak self, weak track] player, _ in
-            guard player.timeControlStatus == .paused else { return }
+        track.observations.append(track.player.observe(\.timeControlStatus) { [weak self, weak track] _, _ in
             Task { @MainActor in
-                guard let self, let track, track === self.front, self.isPlaying, !self.isScrubbing,
-                      track.player.timeControlStatus == .paused else { return }
-                self.pause()
+                guard let self, let track, track === self.front else { return }
+                let waits = track.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                track.stream?.waits(waits)
+                self.waiting(waits)
+                // Pressed Play just after Pause, it still says paused for a
+                // moment: only one that stays so was stopped.
+                guard self.wasStopped(track) else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                if self.wasStopped(track) { self.pause() }
             }
         })
         track.observations.append(track.item.observe(\.status) { [weak self, weak track] item, _ in
@@ -369,7 +419,25 @@ final class ClipPlayer {
         })
     }
 
-    private func failed(_ track: Track, _ reason: String) {
+    /// Said once it has lasted a second, so it doesn't flicker.
+    private func waiting(_ now: Bool) {
+        guard now else {
+            waitingSince?.cancel()
+            waitingSince = nil
+            if isWaiting { isWaiting = false }
+            return
+        }
+        guard waitingSince == nil else { return }
+        waitingSince = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            self.isWaiting = true
+        }
+    }
+
+    private func failed(_ track: Track, _ given: String) {
+        // The server's own reason, where there's one.
+        let reason = track.stream?.problem ?? given
         if track === incoming {
             // The version on screen plays on.
             incoming = nil
@@ -378,8 +446,10 @@ final class ClipPlayer {
             if track.isFull { fullProblem = "The full video couldn’t be played: \(reason)" }
             if let front { layers = [front.layer] }
             track.end()
-        } else if track === front {
+        } else if track === front, problem == nil {
             isPlaying = false
+            waiting(false)
+            track.player.pause()
             problem = "Couldn’t play this video: \(reason)"
         }
     }

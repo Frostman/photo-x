@@ -86,6 +86,22 @@ final class VideoTests: XCTestCase {
         XCTAssertTrue(picker.waitForExistence(timeout: 10) || app.buttons["Cancel"].waitForExistence(timeout: 5), "no picker for Labs' folder")
     }
 
+    /// The other way in: the Servers sheet, to choose a folder of videos.
+    @MainActor
+    func testLabsOffersVideosOnAServer() throws {
+        let app = launch(nil)
+        XCTAssertTrue(element(app, "start.version").waitForExistence(timeout: 10))
+        element(app, "start.version").tap()
+        XCTAssertTrue(element(app, "about.labs").waitForExistence(timeout: 5))
+        element(app, "about.labs").tap()
+        let open = element(app, "labs.openServerVideos")
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(open.frame.minY, element(app, "labs.openVideos").frame.minY)
+        open.tap()
+        XCTAssertTrue(app.navigationBars["Videos on a Server"].waitForExistence(timeout: 5))
+        shot(app, "videos-servers")
+    }
+
     /// The rating buttons work as on photos: saved, then on to the next clip.
     @MainActor
     func testRatingAClipSavesAndMovesOn() throws {

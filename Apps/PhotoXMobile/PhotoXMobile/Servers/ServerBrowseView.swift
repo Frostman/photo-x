@@ -288,6 +288,15 @@ struct ServerFolderView: View {
                 .accessibilityIdentifier("servers.open")
                 .padding()
                 .background(.bar)
+            case .openVideos where listing.entries > 0:
+                Button { choose(url, place.name) } label: {
+                    Text("Open Videos in “\(place.name)”").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .accessibilityIdentifier("servers.openVideos")
+                .padding()
+                .background(.bar)
             case .exportTarget:
                 Button { choose(url, place.name) } label: {
                     Text("Export to “\(place.name)”").frame(maxWidth: .infinity)

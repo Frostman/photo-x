@@ -293,17 +293,22 @@ final class LayoutTests: XCTestCase {
     }
 
     /// Drags Labs' list by `part` of its height until `id` is clear of the
-    /// navigation bar and the bottom edge. (Frames, not isHittable: asking
-    /// that of an off-screen row can fail the test.)
+    /// navigation bar and the bottom edge, and back when it went past it.
+    /// (Frames, not isHittable: asking that of an off-screen row can fail
+    /// the test.)
     @MainActor
     private func scrollLabs(_ app: XCUIApplication, to id: String, by part: CGFloat) {
         let e = element(app, id), form = app.collectionViews.firstMatch
-        for _ in 0 ..< 12 {
-            if e.exists, !e.frame.isEmpty, e.frame.minY >= app.navigationBars.firstMatch.frame.maxY,
-               e.frame.maxY <= min(form.frame.maxY, app.frame.maxY - 20) { return }
+        var part = part
+        for _ in 0 ..< 16 {
+            if e.exists, !e.frame.isEmpty {
+                let top = app.navigationBars.firstMatch.frame.maxY, bottom = min(form.frame.maxY, app.frame.maxY - 20)
+                if e.frame.minY >= top, e.frame.maxY <= bottom { return }
+                part = e.frame.minY < top ? 0.15 : -0.15
+            }
             form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 .press(forDuration: 0.05, thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5 + part)),
-                       withVelocity: .default, thenHoldForDuration: 0.2)
+                       withVelocity: .slow, thenHoldForDuration: 0.2)
         }
     }
 

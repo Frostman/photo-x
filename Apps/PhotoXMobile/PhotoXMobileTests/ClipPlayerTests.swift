@@ -199,6 +199,27 @@ import Testing
         #expect(pause ? abs(now - place) < 0.04 : now >= 3.9, "at \(now), was \(place)")
     }
 
+    /// Quick taps and drags never leave it stopped while it should play.
+    @Test func quickPausesAndScrubsPlayOn() async throws {
+        let (window, viewer, url) = try await open(count: 6)
+        defer { end(window, url) }
+        viewer.go(by: 4)
+        try await until("it plays") { viewer.clipPlayer?.isPlaying == true && viewer.clipPlayer!.position > 0.1 }
+        let player = try #require(viewer.clipPlayer)
+        for i in 1 ... 8 {
+            player.toggle()
+            player.toggle()
+            player.beginScrub()
+            player.seek(to: Double(i) * 0.4)
+            player.endScrub()
+            try await Task.sleep(for: .milliseconds(i * 20))
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(player.isPlaying)
+        let from = player.position
+        try await until("it goes on") { player.position > from + 0.1 || player.position < from }
+    }
+
     /// Stopped by the system (a call, headphones unplugged): the bar says so.
     @Test func stoppedFromOutsideShowsAsPaused() async throws {
         let (window, viewer, url) = try await open()

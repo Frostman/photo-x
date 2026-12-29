@@ -50,6 +50,64 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
         }
     }
 
+    /// The bytes of a video on a saved server, for playing it.
+    func videoBytes(_ file: URL) throws(FileSystemError) -> any VideoBytes {
+        guard let location = try Self.location(file, .read) else { return FileSystemVideoBytes(file, using: local) }
+        return ServerVideoBytes(location, self)
+    }
+
+    /// Each connection keeps the file open once it has read of it.
+    private final class ServerVideoBytes: VideoBytes, @unchecked Sendable {
+        private let location: SMBLocation
+        private let fs: AppFileSystem
+        private let lock = NSLock()
+        private var open: [ObjectIdentifier: SMBFileReader] = [:]
+        private var closed = false
+
+        init(_ location: SMBLocation, _ fs: AppFileSystem) {
+            self.location = location
+            self.fs = fs
+        }
+
+        /// Blocks while both connections are busy.
+        func read(offset: Int64, length: Int) throws(FileSystemError) -> Data {
+            try fs.onServer(location, .read) { share in
+                try share.streams.use { connection in
+                    // Closed while this waited (a new password or address):
+                    // never a sign-in with the old one.
+                    if share.isClosed { throw FileSystemError(.read, name: location.name, code: EAGAIN) }
+                    let reader = try lock.withLock {
+                        // (Connections made anew, after an edit: their own.)
+                        if closed { throw FileSystemError(.read, name: location.name, code: ECANCELED) }
+                        let known = open[ObjectIdentifier(connection)] ?? SMBFileReader(location.path, on: connection)
+                        open[ObjectIdentifier(connection)] = known
+                        return known
+                    }
+                    let data = try Self.read(reader, offset, length)
+                    if lock.withLock({ closed }) { reader.close() }
+                    return data
+                }
+            }
+        }
+
+        /// A connection the server has no room for is video's trouble alone:
+        /// it never pauses the server for saves, as one of theirs would.
+        private static func read(_ reader: SMBFileReader, _ offset: Int64, _ length: Int) throws -> Data {
+            do {
+                return try reader.read(offset: offset, length: length)
+            } catch where error.operation == "connect" && error.disconnected && !error.isNotTheSameServer {
+                throw FileSystemError(.read, name: "", code: error.code)
+            }
+        }
+
+        func close() {
+            let readers = lock.withLock { closed = true; defer { open = [:] }; return Array(open.values) }
+            guard !readers.isEmpty else { return }
+            // Waits for a read in progress: never on the caller's thread.
+            DispatchQueue.global(qos: .utility).async { for reader in readers { reader.close() } }
+        }
+    }
+
     /// `body` on the location's share, with typed errors.
     private func onServer<T>(_ location: SMBLocation, _ operation: FileSystemError.Operation,
                              _ body: (SMBServers.Share) throws -> T) throws(FileSystemError) -> T {

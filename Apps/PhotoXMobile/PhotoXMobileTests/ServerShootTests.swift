@@ -95,6 +95,60 @@ extension SMBServerTests {
         return nil
     }
 
+    /// Videos from a saved server: `M4ROOT` opens, a clip plays from its
+    /// proxy over connections of its own, a rating is saved while it does,
+    /// and the full video takes over.
+    @Test @MainActor func clipsPlayAndAreRatedOnTheServer() async throws {
+        let s = try serverApp(photos: 1)
+        defer { s.remove() }
+        let made = try await TestClips.makeFolder(count: 4, layout: .m4root, folderName: "ServerClips-\(s.name)")
+        try FileManager.default.moveItem(at: made, to: s.shoot.appending(path: "M4ROOT"))
+        let window = WindowModel(app: s.app)
+        await window.openVideos(s.url("scratch/\(s.name)/M4ROOT"))
+        guard case .shoot(let shoot) = window.screen else {
+            Issue.record("not open: \(window.screen)")
+            return
+        }
+        #expect(shoot.clips == 4)
+        window.openViewer(at: shoot.index.photos[3].id, screenPixels: 800)
+        let viewer = try #require(window.viewer)
+        func until(_ what: String, _ done: () -> Bool) async throws {
+            let start = ContinuousClock.now
+            while !done() {
+                guard ContinuousClock.now - start < .seconds(20) else {
+                    Issue.record("never: \(what); \(viewer.clipPlayer?.problem ?? "no problem said")")
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try await until("a player") { viewer.clipPlayer != nil }
+        let player = try #require(viewer.clipPlayer)
+        player.play()
+        #expect(player.hasProxy && !player.showsFull)
+        try await until("it plays") { player.position > 0.3 }
+        #expect(await window.score(.setRating(Rating(5)!), photo: shoot.index.photos[3].id))
+        await s.app.queue.idle()
+        #expect(s.app.unsettled.isEmpty)
+        let xmp = try String(contentsOf: s.shoot.appending(path: "M4ROOT/CLIP/C0004.xmp"), encoding: .utf8)
+        #expect(xmp.contains("Rating=\"5\"") || xmp.contains("<xmp:Rating>5<"), "\(xmp)")
+        let share = try s.app.servers.share(try #require(SMBLocation(s.url())), .read)
+        #expect((1 ... 2).contains(share.streams.counts.connects), "connections of its own")
+        player.toggleFull()
+        try await until("the full video") { player.showsFull }
+        #expect(player.isPlaying && player.problem == nil && player.fullProblem == nil)
+        // Back from the background: its connections are made again.
+        s.app.servers.invalidateAll()
+        viewer.go(by: -2)
+        try await until("another player") { viewer.clipPlayer != nil && viewer.clipPlayer !== player }
+        let next = try #require(viewer.clipPlayer)
+        next.play()
+        try await until("the next plays") { next.position > 0.3 }
+        #expect(share.streams.counts.reconnects > 0)
+        window.closeViewer(at: viewer.current.id)
+        window.close()
+    }
+
     /// A photo named with a leading "_" (Sony's Adobe RGB naming, `_DSC…`):
     /// its sidecar's temp name starts "._", which some Samba setups refuse
     /// (AppleDouble). Here (the test server has no such veto) it's saved like

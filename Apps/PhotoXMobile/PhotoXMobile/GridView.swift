@@ -1,4 +1,5 @@
 import ImageIO
+import PhotoXFiles
 import PhotoXImaging
 import PhotoXIndexing
 import PhotoXModel
@@ -646,7 +647,12 @@ final class ThumbnailCache {
     /// The most waiting: a fast scroll past hundreds doesn't make them all.
     static let maxWanted = 60
 
-    init(folder: URL? = nil) { self.folder = folder }
+    @ObservationIgnored private let fs: any FileSystem
+
+    init(folder: URL? = nil, fs: any FileSystem = LocalFileSystem()) {
+        self.folder = folder
+        self.fs = fs
+    }
 
     private func wantStill(_ clip: Clip, key: String) {
         _ = stills
@@ -661,8 +667,8 @@ final class ThumbnailCache {
     private func makeStills() {
         guard let folder, making < 2, let next = wanted.popLast() else { return }
         making += 1
-        Task { [weak self] in
-            let image = try? await ClipStill.make(next.clip, in: folder, maxPixelSize: 480)
+        Task { [weak self, fs] in
+            let image = try? await ClipStill.make(next.clip, in: folder, maxPixelSize: 480, using: fs)
             guard let self else { return }
             if let image {
                 self.cache.setObject(UIImage(cgImage: image), forKey: next.key as NSString, cost: image.bytesPerRow * image.height)

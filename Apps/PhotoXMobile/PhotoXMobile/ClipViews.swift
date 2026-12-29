@@ -1,4 +1,5 @@
 import AVFoundation
+import PhotoXFiles
 import PhotoXIndexing
 import PhotoXModel
 import SwiftUI
@@ -87,13 +88,12 @@ private extension Array {
 /// copied or picked alone): one frame from its start, the proxy's when it
 /// has one. Reads a few megabytes, never the whole clip.
 enum ClipStill {
-    /// `file`: a file on this device, a card, a drive or a Files share.
-    static func make(_ clip: Clip, in folder: URL, maxPixelSize: Int) async throws -> CGImage {
-        let url = (clip.proxy ?? clip.main).url(in: folder)
-        // AVFoundation reads the file itself: the one kind of file PhotoX
-        // doesn't read through `FileSystem`.
-        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    /// AVFoundation reads a file on this device, a card, a drive or a Files
+    /// share itself; one on a saved server through `VideoStream`.
+    static func make(_ clip: Clip, in folder: URL, maxPixelSize: Int, using fs: any FileSystem) async throws -> CGImage {
+        let (asset, stream) = VideoStream.asset(clip.proxy ?? clip.main, in: folder, using: fs)
+        defer { stream?.close() }
+        let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maxPixelSize, height: maxPixelSize)
         return try await generator.image(at: .zero).image

@@ -433,8 +433,7 @@ final class ViewerModel {
     /// Opens the clip on screen for playing, once it has stayed there.
     private func startClip() {
         endClip()
-        // On a saved server a clip shows its picture only, for now.
-        guard let clip = current.photo.clip, let info = current.clip, folder.isFileURL else { return }
+        guard let clip = current.photo.clip, let info = current.clip else { return }
         clipTask = Task { [weak self] in
             try? await Task.sleep(for: Self.clipDelay)
             guard !Task.isCancelled, let self, !self.closed else { return }
@@ -520,11 +519,11 @@ final class ViewerModel {
     private func startStill(_ clip: Clip, _ key: Key) {
         loading.insert(key)
         attempted.insert(key)
-        let folder = self.folder, pixels = screenPixels
+        let folder = self.folder, pixels = screenPixels, fs = self.fs
         Task { [weak self] in
             let result: Result<Decoded, any Error>
             do {
-                result = .success(Decoded(image: try await ClipStill.make(clip, in: folder, maxPixelSize: pixels)))
+                result = .success(Decoded(image: try await ClipStill.make(clip, in: folder, maxPixelSize: pixels, using: fs)))
             } catch {
                 result = .failure(error)
             }
@@ -1149,6 +1148,13 @@ struct ViewerView: View {
         .overlay(alignment: .bottom) { filmstrip }
         .overlay(alignment: .bottom) { clipBar }
         .overlay {
+            if model.clipPlayer?.isWaiting == true, model.clipPlayer?.problem == nil {
+                ProgressView().controlSize(.large).tint(.white)
+                    .padding(16).glassEffect(in: .circle)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("Loading video")
+                    .accessibilityIdentifier("viewer.clipWaiting")
+            }
             if let problem = model.clipPlayer?.problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .padding(12).glassEffect(in: .rect(cornerRadius: 12))

@@ -5,8 +5,9 @@ import Synchronization
 
 /// The connections to saved servers, for every window, made on first use
 /// with the server's own settings and password: per share, a pool for
-/// reads (indexing, photos) and one connection of its own for writes, so a
-/// rating never waits behind photo reads. Every connection refuses another
+/// reads (indexing, photos), one connection of its own for writes, so a
+/// rating never waits behind photo reads, and two for playing videos, which
+/// hold up neither. Every connection refuses another
 /// server at the saved address (the pinned server ID, SR11).
 ///
 /// Two guards keep a server from being hammered: after a refused sign-in,
@@ -47,10 +48,12 @@ final class SMBServers: @unchecked Sendable {
         var share: String
     }
 
-    /// A share's connections: reads (with their size cache) and writes.
+    /// A share's connections: reads (with their size cache), writes, and
+    /// the ones videos play over (connected only once one does).
     final class Share: @unchecked Sendable {
         let reads: SMBPool
         let writes: SMBPool
+        let streams: SMBPool
         let fileSystem: SMBFileSystem
         private let closedFlag = Mutex(false)
         /// Closed (settings changed, Remove Server): calls through `SMBServers.call`
@@ -59,6 +62,7 @@ final class SMBServers: @unchecked Sendable {
         init(server: SMBServer, password: String, saved: SavedServer) {
             reads = SMBPool(server: server, password: password, size: saved.poolSize, expectedServerGuid: saved.serverID)
             writes = SMBPool(server: server, password: password, size: 1, expectedServerGuid: saved.serverID)
+            streams = SMBPool(server: server, password: password, size: 2, expectedServerGuid: saved.serverID)
             fileSystem = SMBFileSystem(pool: reads, plan: saved.plan)
         }
 
@@ -73,11 +77,13 @@ final class SMBServers: @unchecked Sendable {
             closedFlag.withLock { $0 = true }
             reads.disconnect()
             writes.disconnect()
+            streams.disconnect()
         }
 
         func invalidate() {
             reads.invalidate()
             writes.invalidate()
+            streams.invalidate()
         }
     }
 
@@ -263,7 +269,7 @@ final class SMBServers: @unchecked Sendable {
     /// connection agreed to (encrypted or not).
     private func reportOnce(_ id: UUID, _ share: Share) {
         guard !share.isClosed, share.claimReport(),
-              let info = (share.reads.connections + share.writes.connections).lazy.compactMap(\.info).first else { return }
+              let info = (share.reads.connections + share.writes.connections + share.streams.connections).lazy.compactMap(\.info).first else { return }
         onConnection?(id, ConnectionReport(info: info))
     }
 

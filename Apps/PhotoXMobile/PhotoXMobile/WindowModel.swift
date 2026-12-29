@@ -458,7 +458,7 @@ final class WindowModel {
             }
             let volume = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
             guard mine == generation else { return }
-            thumbnails = ThumbnailCache(folder: url)
+            thumbnails = ThumbnailCache(folder: url, fs: fileSystem)
             // On screen first, so the queue's events for it land.
             let opened = Shoot(folder: url, folderName: name, location: location, index: index, volume: volume)
             let subfolders = opened.subfolders

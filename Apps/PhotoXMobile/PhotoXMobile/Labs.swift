@@ -181,6 +181,7 @@ struct LabsView: View {
     /// Closes the sheet Labs is in, then opens the folder's videos.
     var openVideos: (URL) -> Void = { _ in }
     @State private var pickingVideos = false
+    @State private var choosingServer = false
     @State private var picked: URL?
     @State private var picking = false
     @State private var includeNames = false
@@ -228,6 +229,17 @@ struct LabsView: View {
             .accessibilityIdentifier("labs.openVideos")
             .fileImporter(isPresented: $pickingVideos, allowedContentTypes: [.folder]) { result in
                 if case .success(let url) = result { openVideos(url) }
+            }
+            Button { choosingServer = true } label: {
+                Label("Open Videos on a Saved Server…", systemImage: "server.rack")
+            }
+            .accessibilityIdentifier("labs.openServerVideos")
+            .sheet(isPresented: $choosingServer) {
+                ServersSheet(app: app.app, window: app, purpose: .openVideos, choose: { url, _ in
+                    choosingServer = false
+                    openVideos(url)
+                }, close: { choosingServer = false })
+                .appTextSize()
             }
             Toggle("Play Videos Automatically", isOn: Bindable(app.app.settings).autoplayClips).accessibilityIdentifier("labs.autoplayClips")
         } header: {
