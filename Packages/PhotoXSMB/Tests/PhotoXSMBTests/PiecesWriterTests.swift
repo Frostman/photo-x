@@ -116,6 +116,15 @@ struct PiecesWriterTests {
         try writer.finish(modified: nil)
     }
 
+    /// A big file goes in order, so it's never given its size first.
+    @Test func bigFilesGoInOrder() {
+        let mb: Int64 = 1 << 20
+        #expect(SMBPiecesWriter.workers(size: 100 * mb, pieceSize: Int(mb), pieces: 8, idle: 6) == 6)
+        #expect(SMBPiecesWriter.workers(size: 3 * mb, pieceSize: Int(mb), pieces: 8, idle: 6) == 3)
+        #expect(SMBPiecesWriter.workers(size: SMBPiecesWriter.largestSized, pieceSize: Int(mb), pieces: 8, idle: 6) == 6)
+        #expect(SMBPiecesWriter.workers(size: SMBPiecesWriter.largestSized + 1, pieceSize: Int(mb), pieces: 8, idle: 6) == 1)
+    }
+
     /// Every number of pieces at once, sizes around the edges of a piece
     /// and of a round of them, and parts that don't line up with pieces:
     /// each byte is written once, where it belongs, before the finish.

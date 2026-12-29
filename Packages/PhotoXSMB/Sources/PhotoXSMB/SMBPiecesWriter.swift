@@ -4,7 +4,8 @@ import Foundation
 /// connections at once while more of it is still being read. The file is
 /// made, sized, dated, flushed and closed on `creator`, which keeps it open
 /// all the while; every piece's write is answered before it's finished.
-/// One piece or less, or a plan of one: in order, on `creator` alone.
+/// One piece or less, a plan of one, or a big file (`largestSized`): in
+/// order, on `creator` alone.
 ///
 /// The extra connections only help. Where one can't be made (a server that
 /// allows few), or takes long, nothing waits for it: `creator` writes what
@@ -32,8 +33,7 @@ public final class SMBPiecesWriter: @unchecked Sendable {
     /// pieces go on, used by nothing else meanwhile.
     public convenience init(creator: SMBConnection, pool: SMBPool, path: String, size: Int64, plan: SMBReadPlan) throws(SMBError) {
         let pieceSize = plan.piece(total: Int(clamping: size), largest: creator.info?.maxWrite ?? 0)
-        let pieces = (size + Int64(pieceSize) - 1) / Int64(pieceSize)
-        let workers = min(plan.pieces, pool.idle, Int(clamping: pieces))
+        let workers = Self.workers(size: size, pieceSize: pieceSize, pieces: plan.pieces, idle: pool.idle)
         // Sized first: some servers drop a write past the end.
         let file = try creator.openNew(path, size: workers > 1 ? size : nil)
         self.init(path: path, file: file, size: size, pieceSize: pieceSize, workers: workers) { begin, next throws(SMBError) in
@@ -42,6 +42,18 @@ public final class SMBPiecesWriter: @unchecked Sendable {
                 try connection.writeQueued(path, begin: { connected = true; return begin() }, next: next)
             }
         }
+    }
+
+    /// The largest file that's given its full size before its pieces go. A
+    /// server whose disk is exFAT or FAT writes that many zeros first and
+    /// answers only then: for a video of several GB that can take longer
+    /// than a reply is waited for.
+    static let largestSized: Int64 = 256 << 20
+
+    /// How many connections write a file at once; 1: in order, never sized.
+    static func workers(size: Int64, pieceSize: Int, pieces: Int, idle: Int) -> Int {
+        guard size <= largestSized else { return 1 }
+        return min(pieces, idle, Int(clamping: (size + Int64(pieceSize) - 1) / Int64(max(1, pieceSize))))
     }
 
     /// `send`: one worker, on a thread of its own. Once connected it calls
