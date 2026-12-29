@@ -25,9 +25,37 @@ public protocol FileSystem: Sendable {
     /// Whether `url` is a folder (false when it can't be told). Export's
     /// listing of its target leaves folders out.
     func isFolder(_ url: URL) -> Bool
+
+    /// What `url` is, with its size and date: one lookup where the file
+    /// system can do that.
+    func entry(_ url: URL) throws(FileSystemError) -> FolderEntry
+
+    /// Everything directly inside `folder`, sizes and dates included, when
+    /// that comes with the listing itself (a server's does: one request
+    /// instead of one per file); nil when only names do.
+    func entries(in folder: URL) throws(FileSystemError) -> [FolderEntry]?
+}
+
+/// One name in a folder.
+public struct FolderEntry: Sendable, Hashable {
+    /// The name, and a file's size and date.
+    public var fingerprint: FileFingerprint
+    public var isFolder: Bool
+
+    public init(_ fingerprint: FileFingerprint, isFolder: Bool) {
+        self.fingerprint = fingerprint
+        self.isFolder = isFolder
+    }
 }
 
 extension FileSystem {
+    public func entry(_ url: URL) throws(FileSystemError) -> FolderEntry {
+        if isFolder(url) { return FolderEntry(FileFingerprint(name: url.lastPathComponent, size: 0, modificationTimeNanos: 0), isFolder: true) }
+        return FolderEntry(try fingerprint(of: url), isFolder: false)
+    }
+
+    public func entries(in folder: URL) throws(FileSystemError) -> [FolderEntry]? { nil }
+
     /// A local file's kind, read from the volume.
     public func isFolder(_ url: URL) -> Bool {
         var folder: ObjCBool = false

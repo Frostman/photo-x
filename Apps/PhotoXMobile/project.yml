@@ -129,6 +129,8 @@ targets:
     platform: iOS
     sources:
       - path: PhotoXMobileTests
+      # Cuts connections to the test server; the package's tests use it too.
+      - path: ../../Packages/PhotoXSMB/Tests/PhotoXSMBTests/CuttingProxy.swift
     dependencies:
       - target: PhotoXMobile
       # The app's own copy is used at run time (the tests run inside it).

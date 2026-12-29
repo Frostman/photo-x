@@ -289,7 +289,7 @@ final class SMBServers: @unchecked Sendable {
     /// A connection of its own for one export into `location`'s share,
     /// pinned like every other; refused at once while the server waits for
     /// a sign-in, is paused, or isn't the same server.
-    func exportConnection(_ location: SMBLocation) throws(FileSystemError) -> SMBConnection {
+    func exportConnections(_ location: SMBLocation) throws(FileSystemError) -> (file: SMBConnection, pieces: SMBPool, plan: SMBReadPlan) {
         _ = try share(location, .target)
         guard let server = server(location.server) else { throw FileSystemError(.target, name: location.name, code: ENODEV) }
         let password: String?
@@ -297,7 +297,10 @@ final class SMBServers: @unchecked Sendable {
             throw FileSystemError(.target, name: location.name, code: EIO)
         }
         guard let password else { throw FileSystemError(.target, name: location.name, code: ENEEDAUTH) }
-        return SMBConnection(server: server.server(share: location.share), password: password, expectedServerGuid: server.serverID)
+        let share = server.server(share: location.share)
+        // Connected only once a file is big enough to need them.
+        return (SMBConnection(server: share, password: password, expectedServerGuid: server.serverID),
+                SMBPool(server: share, password: password, size: server.plan.pieces, expectedServerGuid: server.serverID), server.plan)
     }
 
     // MARK: Identity (SR11)

@@ -2,20 +2,25 @@ import Foundation
 import PhotoXFiles
 import PhotoXSMB
 
-/// Export's target folder on a saved server (SR18), on a connection of
-/// its own for the whole export. The same rules as a local target
+/// Export's target folder on a saved server (SR18), on connections of its
+/// own for the whole export: one for the files, and as many as the server's
+/// settings say for their pieces (`SMBPiecesWriter`). The same rules as a local target
 /// (CLAUDE.md invariant 5, the Export exception): only `ExportName` names;
 /// each file is written under this run's temp name, then renamed; an
 /// existing file is replaced only when asked; only this run's temp files
 /// are ever removed, and the old sidecar of a photo the user replaces.
 final class SMBExportFolder: ExportFolder {
     let connection: SMBConnection
+    private let pieces: SMBPool
+    private let plan: SMBReadPlan
     /// The folder's path inside the share ("" for its top level).
     let folder: String
     let run: String
 
-    init(connection: SMBConnection, folder: String, run: String = ExportName.newRun()) {
+    init(connection: SMBConnection, pieces: SMBPool, plan: SMBReadPlan, folder: String, run: String = ExportName.newRun()) {
         self.connection = connection
+        self.pieces = pieces
+        self.plan = plan
         self.folder = folder
         self.run = run
     }
@@ -50,10 +55,11 @@ final class SMBExportFolder: ExportFolder {
         }
     }
 
-    func begin(_ name: String) throws -> any ExportFileWriter {
+    func begin(_ name: String, size: Int64) throws -> any ExportFileWriter {
         try check(.create, name)
         do throws(SMBError) {
-            return SMBExportFileWriter(writer: try connection.openNew(full(ExportName.temp(for: name, run: run))), name: name)
+            let temp = full(ExportName.temp(for: name, run: run))
+            return SMBExportFileWriter(writer: try SMBPiecesWriter(creator: connection, pool: pieces, path: temp, size: size, plan: plan), name: name)
         } catch {
             throw Self.failure(.create, name, error)
         }
@@ -109,11 +115,22 @@ final class SMBExportFolder: ExportFolder {
     func removeTemp(for name: String) throws {
         try check(.remove, name)
         let temp = full(ExportName.temp(for: name, run: run))
-        do throws(SMBError) {
+        func remove() throws(SMBError) {
             // Looked for first (a lookup of a missing name can drop the
             // connection on some servers).
-            guard try connection.exists(temp) else { return }
-            try connection.removeFile(temp)
+            if try connection.exists(temp) { try connection.removeFile(temp) }
+        }
+        do throws(SMBError) {
+            do throws(SMBError) {
+                try remove()
+            } catch {
+                // The server can hold it a moment longer (a write that timed
+                // out): once more. Not when the server is gone: that only
+                // makes the failure, or Stop, take longer to show.
+                if error.disconnected || Self.missing(error) { throw error }
+                Thread.sleep(forTimeInterval: 0.5)
+                try remove()
+            }
         } catch {
             if Self.missing(error) { return }
             throw Self.failure(.remove, name, error)
@@ -138,12 +155,12 @@ final class SMBExportFolder: ExportFolder {
     func sync() throws {}
 }
 
-/// One file's temp file being written over SMB, in order.
+/// One file's temp file being written over SMB, in pieces.
 final class SMBExportFileWriter: ExportFileWriter {
-    private let writer: SMBFileWriter
+    private let writer: SMBPiecesWriter
     private let name: String
 
-    init(writer: SMBFileWriter, name: String) {
+    init(writer: SMBPiecesWriter, name: String) {
         self.writer = writer
         self.name = name
     }

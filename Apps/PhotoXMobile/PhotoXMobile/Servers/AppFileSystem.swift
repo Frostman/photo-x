@@ -33,6 +33,16 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
         return try onServer(location, .attributes) { try $0.fileSystem.fingerprint(of: SMBFileSystem.url(location.path)) }
     }
 
+    func entry(_ url: URL) throws(FileSystemError) -> FolderEntry {
+        guard let location = try Self.location(url, .attributes) else { return try local.entry(url) }
+        return try onServer(location, .attributes) { try $0.fileSystem.entry(SMBFileSystem.url(location.path)) }
+    }
+
+    func entries(in folder: URL) throws(FileSystemError) -> [FolderEntry]? {
+        guard let location = try Self.location(folder, .list) else { return try local.entries(in: folder) }
+        return try onServer(location, .list) { try $0.fileSystem.entries(in: SMBFileSystem.url(location.path)) }
+    }
+
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
         guard let location = try Self.location(file, .read) else { return try local.read(file, offset: offset, length: length) }
         return try onServer(location, .read) {
@@ -144,7 +154,7 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
             && path == clean(place.path)
     }
 
-    /// Export into a folder on a saved server (SR18), on a connection of
+    /// Export into a folder on a saved server (SR18), on connections of
     /// its own, never into the photos' own folder; a local target as
     /// always.
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
@@ -155,8 +165,13 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
             let localSource = source.isFileURL ? source : URL(fileURLWithPath: "/", isDirectory: true).appending(path: UUID().uuidString)
             return try local.withExportFolder(target, from: localSource, body)
         }
-        let connection = try servers.exportConnection(location)
-        defer { DispatchQueue.global(qos: .utility).async { connection.disconnect() } }
+        let (connection, pieces, plan) = try servers.exportConnections(location)
+        defer {
+            DispatchQueue.global(qos: .utility).async {
+                connection.disconnect()
+                pieces.disconnect()
+            }
+        }
         if !location.path.isEmpty {
             let found: SMBEntry
             do throws(SMBError) {
@@ -167,7 +182,7 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
             }
             guard found.isDirectory else { throw FileSystemError(.open, name: location.name, code: ENOTDIR) }
         }
-        return try body(SMBExportFolder(connection: connection, folder: location.path))
+        return try body(SMBExportFolder(connection: connection, pieces: pieces, plan: plan, folder: location.path))
     }
 
     func isFolder(_ url: URL) -> Bool {

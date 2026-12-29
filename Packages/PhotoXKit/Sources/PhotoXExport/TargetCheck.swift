@@ -40,7 +40,7 @@ public struct TargetCheck: Sendable, Equatable {
     /// Modification times this close are the same (`FileFingerprint.timeTolerance`).
     public static let timeTolerance = FileFingerprint.timeTolerance
 
-    /// `owners`: whose what's there is (`Exporter.owners`).
+    /// `owners`: whose what's there is (`Exporter.read`).
     public init(_ plan: ExportPlan, listing: Exporter.Listing, owners: TargetOwners) {
         let existing = listing.files
         existingFiles = existing.count

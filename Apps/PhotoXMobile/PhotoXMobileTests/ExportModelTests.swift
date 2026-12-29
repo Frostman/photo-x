@@ -444,7 +444,7 @@ struct ExportModelTests {
             model.start(.skip)
             // 64 files, 8 at a time, half a second each: 4 s, so there's
             // plenty left when it's first said.
-            try await until { if case .copying(let p) = model.run { p.checking } else { false } }
+            try await until { if case .copying(let p) = model.run { p.phase == .checking } else { false } }
             let said = ContinuousClock.now
             if stops { model.requestStop() }
             try await until { model.isDone }
@@ -535,6 +535,83 @@ struct ExportModelTests {
         #expect(RatingsText(nil, nil) == nil)
         #expect(RatingsText.scores(Score(label: .red), Score(rating: Rating(4)!, label: .blue)) == "unrated, red → ★★★★, blue")
         #expect(RatingsText.scores(Score(rating: Rating(2)!), Score(isRejected: true)) == "★★ → rejected")
+    }
+
+    /// Sidecars from a server's listing: the exact name, never another
+    /// spelling's beside it; a name only in another case, or an unlisted one
+    /// in a folder that lists nothing, is the server's to answer; an error
+    /// is one, never "no sidecar" (a rating would be left out).
+    @Test func sidecarsAreFoundInAServersListing() throws {
+        let folder = URL(string: "photox-smb://server/share/100MSDCF/")!
+        func at(_ name: String) -> URL { folder.appending(path: name, directoryHint: .notDirectory) }
+        let places = [("a", at("A.xmp")), ("b", at("B.xmp")), ("c", at("C.xmp")), ("d", at("D.xmp"))]
+        func print(_ name: String, _ size: Int64) -> FileFingerprint { FileFingerprint(name: name, size: size, modificationTimeNanos: 1) }
+        let files = [print("A.xmp", 1), print("a.XMP", 2), print("B.XMP", 3), print("A.ARW", 9)]
+        let listing = files.map { FolderEntry($0, isFolder: false) } + [FolderEntry(print("D.xmp", 0), isFolder: true)]
+        func look(_ server: ListingOnly, cancelled: Bool = false) -> ExportModel.SidecarLookup {
+            ExportModel.lookUp(places, using: server, cancelled: { cancelled })
+        }
+
+        let folded = ListingOnly(entries: .success(listing), answers: ["B.xmp": .success(print("B.xmp", 3))])
+        #expect(look(folded) == .found(["a": print("A.xmp", 1), "b": print("B.xmp", 3)]))
+        #expect(folded.asked == ["B.xmp"], "not for C (not there), nor D (a folder)")
+        let exact = ListingOnly(entries: .success(listing), answers: [:])
+        #expect(look(exact) == .found(["a": print("A.xmp", 1)]), "a server that tells cases apart has no B.xmp")
+        for entries in [Result<[FolderEntry]?, FileSystemError>.success([]), .success(nil)] {
+            let one = ListingOnly(entries: entries, answers: ["C.xmp": .success(print("C.xmp", 5))])
+            #expect(look(one) == .found(["c": print("C.xmp", 5)]) && one.asked.count == 4)
+        }
+        let down = FileSystemError(.list, name: "100MSDCF", code: ENOTCONN)
+        guard case .failed = look(ListingOnly(entries: .failure(down), answers: [:])) else { Issue.record("read as none"); return }
+        guard case .failed = look(ListingOnly(entries: .success(listing), answers: ["B.xmp": .failure(down)])) else { Issue.record("read as none"); return }
+        #expect(look(folded, cancelled: true) == .cancelled)
+    }
+
+    /// Reading a big target says how many files of how many, and about how
+    /// long is left, as opening a shoot does; a quick one says nothing. The
+    /// settings' number of files is read at a time. Cancel lets go of it.
+    @Test func readingTheTargetSaysHowFarItIs() async throws {
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        for i in 1 ... 60 { try f.write("other\(i).txt", 5, in: f.target) }
+        let slow = CountingLookups(target: f.target, delay: 0.1)
+        let index = try await Indexer.index(f.source, using: LocalFileSystem())
+        func page(inFlight: Int, _ fs: any FileSystem) -> ExportModel {
+            ExportModel(folder: f.source, photos: index.photos, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false,
+                        settings: .init(inFlight: { _ in inFlight }), read: fs, write: LocalFileSystem(), photosLibrary: FakePhotos.shared,
+                        photosAlbums: FakePhotos.shared, record: PhotosRecord(url: f.root.appending(path: "photos.log")))
+        }
+        let model = page(inFlight: 3, slow)
+        model.choose(f.target)
+        #expect(model.scanning && model.readingProgress == nil, "nothing in the first second")
+        var seen: [ExportModel.ReadingProgress] = []
+        try await until {
+            if let p = model.readingProgress, seen.last != p { seen.append(p) }
+            return !model.scanning
+        }
+        #expect(slow.most == 3, "\(slow.most) at a time")
+        #expect(seen.count > 3 && seen.allSatisfy { $0.total == 60 && $0.done > 10 } && seen.map(\.done) == seen.map(\.done).sorted())
+        #expect(seen.contains { $0.secondsLeft.map { $0 < 2 } == true && $0.filesPerSecond.map { (15 ... 40).contains($0) } == true })
+        #expect(model.readingProgress == nil && model.check?.existingFiles == 60)
+        model.close()
+        #expect(ExportView.readingTime(.init(done: 1, total: 9, secondsLeft: 11.2, filesPerSecond: 340.4)) == "About 12 s left · 340 files/s")
+        #expect(ExportView.readingTime(.init(done: 0, total: 9)) == "Estimating…")
+
+        let quick = page(inFlight: 3, LocalFileSystem())
+        quick.choose(f.target)
+        try await until { #expect(quick.readingProgress == nil); return !quick.scanning }
+        quick.close()
+
+        let cancelled = page(inFlight: 3, CountingLookups(target: f.target, delay: 0.1))
+        cancelled.choose(f.target)
+        try await until { cancelled.readingProgress != nil }
+        cancelled.cancelReading()
+        #expect(cancelled.target == nil && !cancelled.scanning && cancelled.readingProgress == nil && cancelled.blocked == "Choose a folder first.")
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(cancelled.check == nil && cancelled.target == nil, "what was read is dropped")
+        cancelled.choose(f.target)
+        try await until { cancelled.check?.existingFiles == 60 }
+        cancelled.close()
     }
 
     /// What the second question says for each choice.
@@ -713,6 +790,48 @@ final class HeldLookup: ExportFileSystem, @unchecked Sendable {
     }
 }
 
+/// A server's folder made of answers; what it's asked for by name.
+final class ListingOnly: FileSystem, @unchecked Sendable {
+    let entries: Result<[FolderEntry]?, FileSystemError>
+    let answers: [String: Result<FileFingerprint, FileSystemError>]
+    private(set) var asked: [String] = []
+    init(entries: Result<[FolderEntry]?, FileSystemError>, answers: [String: Result<FileFingerprint, FileSystemError>]) {
+        self.entries = entries
+        self.answers = answers
+    }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try entries.get()?.map(\.fingerprint.name) ?? [] }
+    func entries(in folder: URL) throws(FileSystemError) -> [FolderEntry]? { try entries.get() }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+        asked.append(file.lastPathComponent)
+        guard let answer = answers[file.lastPathComponent] else { throw FileSystemError(.attributes, name: file.lastPathComponent, code: ENOENT) }
+        return try answer.get()
+    }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { Data() }
+}
+
+/// The real file system, slow to look at files in `target`, counting how
+/// many it's asked for at once.
+final class CountingLookups: FileSystem, @unchecked Sendable {
+    let base = LocalFileSystem()
+    let target: URL
+    let delay: Double
+    private let lock = NSLock()
+    private var now = 0, peak = 0
+    var most: Int { lock.withLock { peak } }
+    init(target: URL, delay: Double) { self.target = target; self.delay = delay }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try entry(file).fingerprint }
+    func entry(_ file: URL) throws(FileSystemError) -> FolderEntry {
+        if file.path.hasPrefix(target.path) {
+            lock.withLock { now += 1; peak = max(peak, now) }
+            Thread.sleep(forTimeInterval: delay)
+            lock.withLock { now -= 1 }
+        }
+        return try base.entry(file)
+    }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
+}
+
 /// The real file system, slow to look at files in `target`.
 struct SlowTarget: FileSystem {
     let base = LocalFileSystem()
@@ -769,7 +888,7 @@ struct SmallDisk: ExportFileSystem {
             guard let free else { throw FileSystemError(.volume, name: ".", code: EIO) }
             return free
         }
-        func begin(_ name: String) throws -> any ExportFileWriter { try inner.begin(name) }
+        func begin(_ name: String, size: Int64) throws -> any ExportFileWriter { try inner.begin(name, size: size) }
         func commit(_ name: String, replacing: Bool) throws -> ExportCommit { try inner.commit(name, replacing: replacing) }
         func removeTemp(for name: String) throws { try inner.removeTemp(for: name) }
         func removeSidecar(_ name: String) throws { try inner.removeSidecar(name) }

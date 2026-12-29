@@ -55,6 +55,14 @@ extension AppModel {
         return max(1, server.indexInFlight)
     }
 
+    /// How much of a photo Export reads at a time from `folder`: enough for
+    /// all of the server's pieces to travel at once.
+    func exportChunk(for folder: URL) -> Int {
+        let usual = 4 << 20
+        guard let place = SMBLocation(folder), let plan = serverStore.server(place.server)?.plan else { return usual }
+        return max(usual, plan.pieces * plan.pieceSize)
+    }
+
     /// The sidecar's storage stopped answering and is being reconnected by
     /// itself (`Reconnector`; until everything on it is saved).
     func reconnecting(_ location: SidecarLocation?) -> Bool {

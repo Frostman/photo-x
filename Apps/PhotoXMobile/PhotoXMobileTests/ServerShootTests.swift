@@ -329,6 +329,68 @@ extension SMBServerTests {
 }
 
 extension SMBServerTests {
+    /// A whole export to a saved server in parallel pieces, as its settings
+    /// say, with the connection cut partway: every file under a photo's name
+    /// is whole, the failure is said, and the next export finishes the rest.
+    /// The check afterwards and the next page's reading go through the
+    /// server too, with its number of files at a time.
+    @Test(.timeLimit(.minutes(2))) @MainActor func anExportInPiecesSurvivesACutConnection() async throws {
+        let s = try serverApp(photos: 1)
+        defer { s.remove() }
+        let t = SMBTestServer.target!, fm = FileManager.default
+        let source = fm.temporaryDirectory.appending(path: "ServerPieces-\(s.name)", directoryHint: .isDirectory)
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: source) }
+        for i in 1 ... 4 {
+            for (ext, size) in [("HIF", 700_000 + i), ("ARW", 1_500_000 + i), ("xmp", 60 + i)] {
+                try Data((0 ..< size).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ $0 >> 8 &+ i) }).write(to: source.appending(path: "DSC0000\(i).\(ext)"))
+            }
+        }
+        let names = try fm.contentsOfDirectory(atPath: source.path).sorted()
+        let index = try await Indexer.index(source, using: LocalFileSystem())
+        var failures = 0
+        for cut in [30_000, 900_000, 2_500_000, 5_000_000, 8_700_000, 50_000_000] {
+            let outName = "\(s.name)-cut\(cut)", out = t.root.appending(path: "scratch/\(outName)")
+            try fm.createDirectory(at: out, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: out) }
+            let proxy = try CuttingProxy(to: t.server.port, cutAfter: cut)
+            defer { proxy.stop() }
+            let server = SavedServer(name: "Cut", host: "127.0.0.1", port: proxy.port, user: t.server.user,
+                                     plan: SMBReadPlan(pieces: 4, pieceSize: 128 << 10), indexInFlight: 3)
+            try s.app.servers.passwords.signedIn(server, password: t.password)
+            s.app.serverStore.save(server)
+            let target = SMBLocation(server: server.id, share: t.server.share, path: "scratch/\(outName)").url
+            #expect(s.app.indexInFlight(for: target) == 3 && s.app.exportChunk(for: target) == 4 << 20)
+            for attempt in 1 ... 4 {
+                let model = ExportModel(folder: source, photos: index.photos, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false,
+                                        settings: .init(inFlight: { s.app.indexInFlight(for: $0) }, chunk: { s.app.exportChunk(for: $0) }),
+                                        read: s.app.fileSystem, write: s.app.exportFS, photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
+                                        record: PhotosRecord(url: s.temp.appending(path: "photos.log")))
+                model.choose(target)
+                let read = ContinuousClock.now
+                while model.scanning || model.sidecars == nil || model.isComparing, ContinuousClock.now - read < .seconds(20) { try await Task.sleep(for: .milliseconds(10)) }
+                defer { model.close() }
+                // The cut can come while the folder is read: said, and tried again.
+                guard model.targetProblem == nil else { failures += 1; continue }
+                if model.allThere == .yes { break }
+                #expect(attempt < 4, "done by the third try (cut after \(cut)): \(model.blocked ?? "")")
+                model.askToConfirm()
+                model.start(.skip)
+                while !model.isDone { try await Task.sleep(for: .milliseconds(10)) }
+                guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
+                #expect(outcome.unconfirmed.isEmpty, "\(outcome.unconfirmed)")
+                if outcome.failure != nil { failures += 1 }
+                if case .done(let report) = outcome.check { #expect(report.problems.isEmpty && outcome.failure == nil, "\(report)") }
+                for name in try fm.contentsOfDirectory(atPath: out.path) where !name.hasPrefix(".") {
+                    #expect(try Data(contentsOf: out.appending(path: name)) == Data(contentsOf: source.appending(path: name)), "\(name), cut after \(cut)")
+                }
+            }
+            #expect(try fm.contentsOfDirectory(atPath: out.path).filter { !$0.hasPrefix(".") }.sorted() == names, "cut after \(cut)")
+            s.app.serverStore.remove(server.id)
+        }
+        #expect(failures >= 3, "\(failures): the cuts are felt")
+    }
+
     /// Export into a folder on a saved server (SR18): every file under its
     /// temp name then renamed, the originals' times kept (so the next
     /// export sees the copies as the same), nothing replaced unasked, never
@@ -354,8 +416,8 @@ extension SMBServerTests {
         func export(_ choice: ConflictChoice = .skip) async throws -> (TargetCheck, Exporter.Outcome) {
             try await BlockingIO.run {
                 Result { () throws(FileSystemError) in
-                    let listing = try Exporter.list(target, using: read)
-                    let check = TargetCheck(plan, listing: listing, owners: try Exporter.owners(plan.items, in: listing, at: target, using: read))
+                    let reading = try Exporter.read(target, for: plan.items, using: read)
+                    let check = TargetCheck(plan, listing: reading.listing, owners: reading.owners)
                     return (check, Exporter.run(plan, from: source, to: target, check: check, confirmed: check.conflicts, choice: choice,
                                                 read: read, write: write))
                 }
@@ -376,7 +438,7 @@ extension SMBServerTests {
             #expect(try Data(contentsOf: out.appending(path: file.name)) == Data(contentsOf: source.appending(path: file.name)))
         }
         // Listed through the server: the same files, as the next export sees them.
-        let listing = try await BlockingIO.run { Result { () throws(FileSystemError) in try Exporter.list(target, using: read) } }.get()
+        let listing = try await BlockingIO.run { Result { () throws(FileSystemError) in try Exporter.read(target, for: [], using: read).listing } }.get()
         for file in files {
             let there = try #require(listing.files.first { $0.name == file.name })
             #expect(TargetCheck.same(there, file.fingerprint), "\(file.name): \(there) vs \(file.fingerprint)")

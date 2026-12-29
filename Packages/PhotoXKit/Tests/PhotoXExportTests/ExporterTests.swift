@@ -59,8 +59,8 @@ func plan(_ files: [PhotoFile], captureTimes: [String: CaptureTime] = [:]) -> Ex
 
 /// `target` read and compared as the page does it.
 func check(_ plan: ExportPlan, _ target: URL, using fs: any FileSystem = LocalFileSystem()) throws -> TargetCheck {
-    let listing = try Exporter.list(target, using: fs)
-    return TargetCheck(plan, listing: listing, owners: try Exporter.owners(plan.items, in: listing, at: target, using: fs))
+    let reading = try Exporter.read(target, for: plan.items, using: fs)
+    return TargetCheck(plan, listing: reading.listing, owners: reading.owners)
 }
 
 struct ExportPlanTests {
@@ -204,7 +204,7 @@ struct ExporterTests {
         let probe = Probe()
         let stopped = Exporter.run(plan(files), from: s.source, to: s.target, check: found, confirmed: found.conflicts, choice: .skip, read: fs, write: probe,
                                    shouldStop: { probe.lookups >= 1 })
-        #expect(stopped.stopped && probe.lookups == 1)
+        #expect(stopped.stopped && stopped.copied == 0)
 
         let failing = Probe(failing: "DSC00002.HIF")
         try FileManager.default.removeItem(at: s.target.appending(path: "DSC00001.HIF"))
@@ -246,7 +246,7 @@ struct ExporterTests {
         let outcome = Exporter.run(plan([a]), from: s.source, to: s.target, check: found, confirmed: found.conflicts, choice: .replaceAll, read: fs, write: fs)
         #expect(outcome.copied == 0 && outcome.failure == nil && s.names() == ["DSC00001.HIF"])
         try fs.withExportFolder(s.target, from: s.source) { folder in
-            let writer = try folder.begin("DSC00001.HIF")
+            let writer = try folder.begin("DSC00001.HIF", size: 0)
             try writer.finish(modificationTimeNanos: 0)
             #expect(try folder.commit("DSC00001.HIF", replacing: true) == .replaced)
         }
@@ -299,7 +299,7 @@ struct ExporterTests {
         try s.file(".hidden", bytes: 5, in: s.target)
         try s.file("notes.txt", bytes: 5, in: s.target)
         try FileManager.default.createDirectory(at: s.target.appending(path: "Sub"), withIntermediateDirectories: false)
-        let listing = try Exporter.list(s.target, using: fs)
+        let listing = try Exporter.read(s.target, for: [], using: fs).listing
         #expect(listing.leftovers == [".DSC00001.HIF.ab12cd34.photox-part"])
         #expect(listing.files.map(\.name) == ["notes.txt"], "no hidden files, no folders")
         let outcome = Exporter.run(plan([a]), from: s.source, to: s.target, check: empty, confirmed: empty.conflicts, choice: .skip, read: fs, write: fs)
@@ -373,8 +373,8 @@ struct ExporterTests {
         try s.file("notes.txt", bytes: 5, in: s.target)
         try FileManager.default.createDirectory(at: s.target.appending(path: "Sub.xmp"), withIntermediateDirectories: false)
         try fs.withExportFolder(s.target, from: s.source) { folder in
-            #expect(throws: FileSystemError.self) { _ = try folder.begin("../escape.HIF") }
-            #expect(throws: FileSystemError.self) { _ = try folder.begin(".hidden") }
+            #expect(throws: FileSystemError.self) { _ = try folder.begin("../escape.HIF", size: 0) }
+            #expect(throws: FileSystemError.self) { _ = try folder.begin(".hidden", size: 0) }
             #expect(throws: FileSystemError.self) { try folder.removeTemp(for: "../notes.txt") }
             #expect(throws: FileSystemError.self) { _ = try folder.commit("../x", replacing: true) }
             // Only a sidecar can be removed: never an image, a folder, or
@@ -405,7 +405,7 @@ struct SmallDisk: ExportFileSystem {
         let free: Int64
         init(inner: any ExportFolder, free: Int64) { self.inner = inner; self.free = free }
         func availableBytes() throws -> Int64 { free }
-        func begin(_ name: String) throws -> any ExportFileWriter { try inner.begin(name) }
+        func begin(_ name: String, size: Int64) throws -> any ExportFileWriter { try inner.begin(name, size: size) }
         func commit(_ name: String, replacing: Bool) throws -> ExportCommit { try inner.commit(name, replacing: replacing) }
         func removeTemp(for name: String) throws { try inner.removeTemp(for: name) }
         func removeSidecar(_ name: String) throws { try inner.removeSidecar(name) }

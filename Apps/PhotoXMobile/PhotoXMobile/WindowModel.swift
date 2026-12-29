@@ -692,6 +692,7 @@ final class WindowModel {
         let state = Self.exportScores(photos, in: shoot)
         export = ExportModel(folder: shoot.folder, photos: photos, filter: shoot.filter,
                              scores: state.scores, unsaved: state.unsaved, saving: state.saving,
+                             settings: .init(inFlight: { [app] in app.indexInFlight(for: $0) }, chunk: { [app] in app.exportChunk(for: $0) }),
                              read: fileSystem, write: exportFS,
                              photosLibrary: photosLibrary, photosAlbums: photosAlbums, record: photosRecord)
         export?.claims = self

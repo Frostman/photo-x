@@ -40,12 +40,21 @@ struct ExportView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            ScrollView {
-                content
-                    .frame(maxWidth: 900)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    content
+                        .frame(maxWidth: 900)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                }
+                // What was found in the folder is at the page's end, on an
+                // iPhone below the edge: brought into view as it comes.
+                .task(id: targetNews) {
+                    guard targetNews != .none, !toPhotos else { return }
+                    try? await Task.sleep(for: .milliseconds(100))
+                    withAnimation { scroll.scrollTo("export.to", anchor: .bottom) }
+                }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -117,6 +126,11 @@ struct ExportView: View {
         // A full-screen cover hides the app's own snapshot element.
         .overlay(alignment: .topLeading) { TestSnapshotView() }
         #endif
+    }
+
+    private enum TargetNews { case none, reading, read }
+    private var targetNews: TargetNews {
+        model.readingProgress != nil ? .reading : !model.scanning && (model.check != nil || model.targetProblem != nil) ? .read : .none
     }
 
     private var header: some View {
@@ -304,12 +318,14 @@ struct ExportView: View {
                     folderTarget
                 }
             }
+            .id("export.to")
         }
     }
 
     @ViewBuilder private var folderTarget: some View {
         if let target = model.target {
             targetRow(target)
+            if let progress = model.readingProgress { readingTarget(progress) }
             if model.sameFolder {
                 Text("That’s the folder these photos are in. Choose another one.")
                     .font(.caption).foregroundStyle(.red)
@@ -423,6 +439,50 @@ struct ExportView: View {
             .font(.caption).foregroundStyle(.secondary)
     }
 
+    /// How far reading the target is, as when a shoot opens.
+    private func readingTarget(_ p: ExportModel.ReadingProgress) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                if p.total > 0 {
+                    Text("\(Text(p.done.formatted()).font(.title3.bold())) / \(p.total.formatted()) files")
+                } else {
+                    Text("Listing…")
+                }
+                Spacer()
+                if p.total > 0 {
+                    Text(Self.readingTime(p)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline.monospacedDigit())
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("export.reading.count")
+            if p.total > 0 {
+                ProgressView(value: Double(p.done), total: Double(max(p.total, 1)))
+            } else {
+                ProgressView(value: 0)
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text("Reading what’s in the folder: sizes, dates, and when the photos were taken.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                Button("Cancel") { model.cancelReading() }
+                    .font(.caption.weight(.semibold))
+                    .accessibilityIdentifier("export.reading.cancel")
+            }
+        }
+        .padding(12)
+        .background(.fill.tertiary, in: .rect(cornerRadius: 14))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("export.reading")
+    }
+
+    /// "About 12 s left · 340 files/s", as on the indexing screen.
+    static func readingTime(_ p: ExportModel.ReadingProgress) -> String {
+        guard let left = p.secondsLeft else { return "Estimating…" }
+        let rate = p.filesPerSecond.map { " · \(Int($0.rounded()).formatted()) files/s" } ?? ""
+        return (left < 1 ? "Almost done" : "About \(Int(left.rounded(.up))) s left") + rate
+    }
+
     /// The target's folder card: path, server, space and format, each on
     /// its own row; Change on the right.
     private func targetRow(_ target: URL) -> some View {
@@ -499,13 +559,18 @@ struct ExportView: View {
         return ratings
     }
 
+    /// "Comparing ratings… 120 of 400".
+    private var comparingText: String {
+        "Comparing ratings…" + (model.comparedCount.map { " \($0.done.formatted()) of \($0.total.formatted())" } ?? "")
+    }
+
     private func ratingsCard(_ ratings: RatingsText) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "star.circle.fill").foregroundStyle(.tint).font(.title3)
             VStack(alignment: .leading, spacing: 4) {
                 Group {
                     Text(ratings.allHere).fontWeight(.semibold)
-                    Text(model.isComparing ? "Comparing ratings…" : [ratings.differ + ".", ratings.alsoLost].compactMap(\.self).joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
+                    Text(model.isComparing ? comparingText : [ratings.differ + ".", ratings.alsoLost].compactMap(\.self).joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
                 Button("Check Again") { model.rescan() }
@@ -606,7 +671,7 @@ struct ExportView: View {
                 .disabled(model.blocked != nil || model.isComparing)
                 .accessibilityIdentifier("export.start")
                 // The card above says it already.
-                if let why = model.blocked ?? (model.isComparing ? "Comparing ratings…" : nil), model.allThere != .yes {
+                if let why = model.blocked ?? (model.isComparing ? comparingText : nil), model.allThere != .yes {
                     Text(why).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .accessibilityIdentifier("export.blocked")
                 }
@@ -621,8 +686,8 @@ struct ExportView: View {
                     }
                 }
             }
-        case .copying(let p) where p.checking:
-            running(done: p.filesDone, total: p.filesTotal, unit: "files", doing: "Checking ", sizes: nil,
+        case .copying(let p) where p.phase != .copying:
+            running(done: p.filesDone, total: p.filesTotal, unit: "files", doing: p.phase == .checking ? "Checking " : "Looking at the folder: ", sizes: nil,
                     fraction: Double(p.filesDone) / Double(max(p.filesTotal, 1)), current: nil, left: nil)
         case .copying(let p):
             running(done: p.filesDone, total: p.filesTotal, unit: "files",

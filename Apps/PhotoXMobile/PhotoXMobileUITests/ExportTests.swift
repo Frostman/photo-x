@@ -16,6 +16,7 @@ final class ExportTests: XCTestCase {
         var exportKind: String?
         var exportTarget: String?
         var exportScanning: Bool?
+        var exportReading: String?
         var exportSameFolder: Bool?
         var exportExisting: Int?
         var exportIdentical: Int?
@@ -119,6 +120,29 @@ final class ExportTests: XCTestCase {
         XCTAssertTrue(element(app, "export.targetSummary").label.contains("6 other files"))
         element(app, "export.checkAgain").tap()
         _ = try waitFor(app, "read again") { $0.exportScanning == false && $0.exportAllThere == true }
+    }
+
+    /// A folder that takes a while to read says how far it is, with a bar,
+    /// the time left and Cancel; then the page is as always.
+    @MainActor
+    func testReadingABigFolderShowsProgress() throws {
+        let app = try openExport(["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:48", "-PhotoXFixtureDated", "YES", "-PhotoXSlowReads", "700",
+                                  "-PhotoXExportTarget", "complete"])
+        let s = try waitFor(app, "how far it is", timeout: 20) { $0.exportReading?.hasSuffix("/48") == true }
+        XCTAssertEqual(s.exportScanning, true)
+        let count = element(app, "export.reading.count")
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertTrue(count.label.contains("/ 48 files"), count.label)
+        XCTAssertTrue(element(app, "export.reading.cancel").exists)
+        screenshot(app, "export-reading")
+        _ = try waitFor(app, "read", timeout: 40) { $0.exportScanning == false && $0.exportReading == nil && $0.exportAllThere == true }
+        XCTAssertFalse(count.exists)
+        // Cancel: back to choosing a folder.
+        element(app, "export.checkAgain").tap()
+        _ = try waitFor(app, "reading again", timeout: 20) { $0.exportReading != nil }
+        element(app, "export.reading.cancel").tap()
+        _ = try waitFor(app, "let go") { $0.exportTarget == nil && $0.exportScanning == false }
+        XCTAssertTrue(element(app, "export.choose").waitForExistence(timeout: 5))
     }
 
     /// Every photo is there and one rating changed: the page, both

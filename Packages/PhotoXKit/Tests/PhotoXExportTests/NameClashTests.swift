@@ -449,9 +449,10 @@ struct NameClashTests {
         #expect(s.names() == ["DSC00001", "DSC00001.HIF", "DSC00001.d", "DSC00002.ARW"])
     }
 
-    /// Thousands of photos can be there: several are looked at at once, with
-    /// the same answer, and a RAW costs one small read.
-    @Test func manyPhotosAreLookedAtTogether() async throws {
+    /// Thousands of files can be there: several are read at once, with the
+    /// same answer, one small read per RAW under an exported name, and the
+    /// count says how far it is.
+    @Test func theTargetIsReadSeveralFilesAtATime() throws {
         let s = try Scratch()
         var files: [PhotoFile] = [], times: [String: CaptureTime] = [:]
         for i in 1 ... 40 {
@@ -460,15 +461,56 @@ struct NameClashTests {
             times[String(format: "dsc%05d", i)] = ours
             if i <= 30 { try photo(s, name, i % 3 == 0 ? Self.time(second: 1) : ours, bytes: 40_000, in: s.target) }
         }
-        let exported = plan(files, captureTimes: times), listing = try Exporter.list(s.target, using: fs)
-        let expected = Set(stride(from: 3, through: 30, by: 3).map { String(format: "dsc%05d", $0) })
+        for i in 1 ... 5 { try photo(s, "OTHER\(i).ARW", Self.time(second: 3), bytes: 40_000, in: s.target) }
+        try s.file(".hidden", bytes: 5, in: s.target)
+        let exported = plan(files, captureTimes: times)
+        let others = Set(stride(from: 3, through: 30, by: 3).map { String(format: "dsc%05d", $0) })
         for lanes in [1, 8, 100] {
             let counting = Probe()
-            #expect(try await Exporter.owners(exported.items, in: listing, at: s.target, using: counting, lanes: lanes, shouldStop: { false }).get() == TargetOwners(others: expected))
-            #expect(counting.reads == 30 && counting.bytesRead == 30 * TargetPhotos.rawPrefix, "none for the 10 that aren't there")
+            var seen: [(Int, Int)] = []
+            let reading = try Exporter.read(s.target, for: exported.items, using: counting, lanes: lanes, progress: { seen.append(($0, $1)) })
+            #expect(reading.owners == TargetOwners(others: others) && reading.listing.files.count == 35)
+            #expect(counting.lookups == 35 && counting.reads == 30 && counting.bytesRead == 30 * TargetPhotos.rawPrefix, "only what's under our names")
+            #expect(seen.allSatisfy { $0.1 == 35 } && seen.last?.0 == 35 && seen.map(\.0) == seen.map(\.0).sorted())
         }
-        let failing = await Exporter.owners(exported.items, in: listing, at: s.target, using: Probe(failingReads: "DSC00007.ARW"), lanes: 8, shouldStop: { false })
-        #expect(failing == .failure(FileSystemError(.read, name: "DSC00007.ARW", code: EIO)))
+        #expect(throws: FileSystemError(.read, name: "DSC00007.ARW", code: EIO)) {
+            _ = try Exporter.read(s.target, for: exported.items, using: Probe(failingReads: "DSC00007.ARW"))
+        }
+        // Stopped: it ends early, and is never taken for all of it.
+        let stopping = Probe()
+        #expect(throws: FileSystemError(.list, name: "Picks", code: ECANCELED)) {
+            _ = try Exporter.read(s.target, for: exported.items, using: stopping, lanes: 1, shouldStop: { true })
+        }
+        #expect(stopping.lookups < 35)
+    }
+
+    /// A server's listing holds sizes and dates: no lookup per file, before
+    /// the export or when it starts, and the same answers. One that rounds a
+    /// lookup's date otherwise isn't a change.
+    @Test func aServersListingSavesTheLookups() throws {
+        let s = try Scratch()
+        let time = Self.time(second: 2)
+        let files = [try photo(s, "DSC00001.ARW", time), try s.file("DSC00001.xmp", bytes: 30), try photo(s, "DSC00002.ARW", time)]
+        for name in ["DSC00001.ARW", "DSC00001.xmp"] {
+            try FileManager.default.copyItem(at: s.source.appending(path: name), to: s.target.appending(path: name))
+        }
+        try s.file("DSC00001.xmp", bytes: 20, in: s.target, seed: 9)
+        try FileManager.default.createDirectory(at: s.target.appending(path: "Sub"), withIntermediateDirectories: false)
+        let exported = plan(files, captureTimes: ["dsc00001": time, "dsc00002": time])
+        let server = Listed()
+        let found = try check(exported, s.target, using: server)
+        #expect(server.lookups == 0 && found.identical == ["DSC00001.ARW"] && found.changed.map(\.overwritten) == [["DSC00001.xmp"]] && found.existingFiles == 2)
+        var looked: [Exporter.Progress] = []
+        let outcome = Exporter.run(exported, from: s.source, to: s.target, check: found, confirmed: found.conflicts, choice: .replaceChanged, read: fs,
+                                   write: server, progress: { if $0.phase == .looking { looked.append($0) } })
+        #expect(outcome.failure == nil && outcome.unconfirmed.isEmpty && outcome.copied == 2 && outcome.updatedSidecars == 1 && outcome.identical == 1)
+        #expect(server.lookups == 2, "only DSC00001's two, right before its .xmp is replaced")
+        #expect(looked.isEmpty, "nothing to look up one by one")
+        // By lookups the run says how far it is.
+        let local = try check(exported, s.target)
+        _ = Exporter.run(exported, from: s.source, to: s.target, check: local, confirmed: local.conflicts, choice: .skip, read: fs, write: fs,
+                         progress: { if $0.phase == .looking { looked.append($0) } })
+        #expect(looked.last?.filesDone == 3 && looked.last?.filesTotal == 3)
     }
 
     /// Every image's capture time is compared, each one's: a HIF that's ours
@@ -646,7 +688,7 @@ final class Commits: ExportFileSystem, @unchecked Sendable {
         let owner: Commits
         init(inner: any ExportFolder, owner: Commits) { self.inner = inner; self.owner = owner }
         func availableBytes() throws -> Int64 { try inner.availableBytes() }
-        func begin(_ name: String) throws -> any ExportFileWriter { try inner.begin(name) }
+        func begin(_ name: String, size: Int64) throws -> any ExportFileWriter { try inner.begin(name, size: size) }
         func commit(_ name: String, replacing: Bool) throws -> ExportCommit {
             if name == owner.failing { throw FileSystemError(.rename, name: name, code: EIO) }
             if name == owner.before { owner.happens() }
@@ -659,5 +701,32 @@ final class Commits: ExportFileSystem, @unchecked Sendable {
             try inner.removeSidecar(name)
         }
         func sync() throws { try inner.sync() }
+    }
+}
+
+/// The real file system whose listing holds everything, as a server's does;
+/// a lookup rounds dates to the second.
+final class Listed: ExportFileSystem, @unchecked Sendable {
+    let base = LocalFileSystem()
+    private let lock = NSLock()
+    private var count = 0
+    var lookups: Int { lock.withLock { count } }
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func entries(in folder: URL) throws(FileSystemError) -> [FolderEntry]? {
+        var entries: [FolderEntry] = []
+        for name in try base.names(in: folder) { entries.append(try base.entry(folder.appending(path: name))) }
+        return entries
+    }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try entry(file).fingerprint }
+    func entry(_ file: URL) throws(FileSystemError) -> FolderEntry {
+        lock.withLock { count += 1 }
+        var entry = try base.entry(file)
+        entry.fingerprint.modificationTimeNanos -= entry.fingerprint.modificationTimeNanos % 1_000_000_000
+        return entry
+    }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
+    func isSameFolder(_ target: URL, as source: URL) -> Bool { base.isSameFolder(target, as: source) }
+    func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
+        try base.withExportFolder(target, from: source, body)
     }
 }

@@ -109,6 +109,7 @@ struct TestSnapshot: Codable, Equatable {
     var exportKind: String?
     var exportTarget: String?
     var exportScanning: Bool?
+    var exportReading: String?
     var exportSameFolder: Bool?
     var exportExisting: Int?
     var exportIdentical: Int?
@@ -181,6 +182,7 @@ struct TestSnapshot: Codable, Equatable {
             exportKind = export.kind.rawValue
             exportTarget = export.target?.lastPathComponent
             exportScanning = export.scanning
+            exportReading = export.readingProgress.map { "\($0.done)/\($0.total)" }
             exportSameFolder = export.sameFolder
             exportExisting = export.check?.existingFiles
             exportIdentical = export.check?.identical.count

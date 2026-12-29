@@ -32,26 +32,60 @@ public enum Exporter {
         }
     }
 
-    /// Lists `target` (read only), hidden files left out.
-    public static func list(_ target: URL, using fs: any FileSystem, shouldStop: () -> Bool = { false }) throws(FileSystemError) -> Listing {
-        var listing = Listing(files: [], leftovers: [])
-        for name in try fs.names(in: target) {
-            if shouldStop() { break }
-            if ExportName.isTemp(name) {
-                listing.leftovers.append(name)
-                continue
-            }
-            guard !name.hasPrefix(".") else { continue }
-            let url = target.appending(path: name, directoryHint: .notDirectory)
-            // Through the file system: a target on a saved server too.
-            if fs.isFolder(url) {
-                listing.folders.append(name)
-                continue
-            }
+    /// The target as an export needs it: what's there, and whose.
+    public struct Reading: Sendable, Equatable {
+        public var listing: Listing
+        public var owners: TargetOwners
+
+        public init(listing: Listing, owners: TargetOwners) {
+            self.listing = listing
+            self.owners = owners
+        }
+    }
+
+    /// Reads `target` for `items` (read only), hidden files left out: the
+    /// size and date of every file, and the capture time of every image
+    /// under one of the items' names. `lanes` files at a time; `progress`
+    /// gets how many of how many are done, a few times a second. Blocks:
+    /// not for the cooperative pool. A file under a photo's name that can't be looked up is an
+    /// error, unless it's just not ours to read: then the photo is left out.
+    public static func read(_ target: URL, for items: [ExportPlan.Item], using fs: any FileSystem, lanes: Int = 8,
+                            progress: (_ done: Int, _ total: Int) -> Void = { _, _ in },
+                            shouldStop: () -> Bool = { false }) throws(FileSystemError) -> Reading {
+        // Everything in one go where the listing holds it (a saved server),
+        // else a lookup per name.
+        let known = try fs.entries(in: target)
+        let names = if let known { known.map(\.fingerprint.name) } else { try fs.names(in: target) }
+        let visible = names.indices.filter { !names[$0].hasPrefix(".") }
+        let timed = Set(items.filter { $0.captureTime != nil }.map(\.key))
+        let keys = Set(items.map(\.key)), found = Found(count: names.count)
+        BlockingIO.each(visible.count, lanes: lanes, tick: { done in
+            progress(done, visible.count)
+            return !shouldStop() && !found.failed
+        }) { n in
+            let i = visible[n], name = names[i], url = target.appending(path: name, directoryHint: .notDirectory)
             do throws(FileSystemError) {
-                listing.files.append(try fs.fingerprint(of: url))
+                let entry = if let known { known[i] } else { try fs.entry(url) }
+                found.set(i, entry)
+                if !entry.isFolder, timed.contains(TargetName.stem(name)), PhotoFile.Role(fileName: name)?.isImage == true {
+                    found.set(i, time: try TargetPhotos.reader(in: target, using: fs)(entry.fingerprint))
+                }
             } catch {
-                listing.unreadable.append(FileSystemError(error.operation, name: name, code: error.code))
+                // About the drive or share, and it matters to a photo: ends it.
+                let matters = !error.cantTell && error.code != ENOENT && keys.contains(TargetName.stem(name))
+                found.fail(i, FileSystemError(error.operation, name: name, code: error.code), ends: matters)
+            }
+        }
+        if let error = found.error { throw error }
+        // Never part of a folder as if it were all of it.
+        if shouldStop() { throw FileSystemError(.list, name: target.lastPathComponent, code: ECANCELED) }
+        var listing = Listing(files: [], leftovers: names.filter(ExportName.isTemp)), times: [String: CaptureTime] = [:]
+        for i in visible {
+            if let error = found.errors[i] {
+                listing.unreadable.append(error)
+            } else if let entry = found.entries[i] {
+                if entry.isFolder { listing.folders.append(names[i]) } else { listing.files.append(entry.fingerprint) }
+                if let time = found.times[i] { times[names[i]] = time }
             }
         }
         // Not there after all: removed meanwhile, or the whole folder is
@@ -60,28 +94,21 @@ public enum Exporter {
             let still = Set(try fs.names(in: target))
             listing.unreadable.removeAll { $0.code == ENOENT && !still.contains($0.name) }
         }
-        return listing
+        return Reading(listing: listing, owners: owners(items, in: listing, times: times))
     }
 
-    /// Whose the files under `items`' names in `target` are, as listed.
-    /// Reads the capture time of every image there under one of them. A file
-    /// under a photo's name that can't be looked up is an error, unless it's
-    /// just not ours to read: then the photo is left out too.
-    public static func owners(_ items: [ExportPlan.Item], in listing: Listing, at target: URL, using fs: any FileSystem,
-                              shouldStop: () -> Bool = { false }) throws(FileSystemError) -> TargetOwners {
+    /// Whose the files under `items`' names are, as listed and read.
+    private static func owners(_ items: [ExportPlan.Item], in listing: Listing, times: [String: CaptureTime]) -> TargetOwners {
         let there = Dictionary(grouping: listing.files) { TargetName.stem($0.name) }
         let folders = Dictionary(grouping: listing.folders) { TargetName.stem($0) }
-        let unreadable = Dictionary(grouping: listing.unreadable) { TargetName.stem($0.name) }
-        let captureTime = TargetPhotos.reader(in: target, using: fs)
+        let unreadable = Set(listing.unreadable.map { TargetName.stem($0.name) })
         var owners = TargetOwners()
         for item in items {
-            if shouldStop() { break }
-            let errors = unreadable[item.key] ?? []
-            if let error = errors.first(where: { !$0.cantTell && $0.code != ENOENT }) { throw error }
-            if !errors.isEmpty || folders[item.key]?.contains(where: item.uses) == true {
+            if unreadable.contains(item.key) || folders[item.key]?.contains(where: item.uses) == true {
                 owners.others.insert(item.id)
             } else if let theirs = there[item.key] {
-                if let same = try TargetPhotos.own(item, there: theirs, captureTime: captureTime) {
+                // Everything was read already: nothing here can fail.
+                if let same = try? TargetPhotos.own(item, there: theirs, captureTime: { (file) throws(FileSystemError) in times[file.name] }) {
                     owners.same.formUnion(same)
                 } else {
                     owners.others.insert(item.id)
@@ -91,48 +118,30 @@ public enum Exporter {
         return owners
     }
 
-    /// `owners`, several photos at a time (on a share each read is a few
-    /// round trips, and its connections take that many at once). The first
-    /// error stops them all.
-    public static func owners(_ items: [ExportPlan.Item], in listing: Listing, at target: URL, using fs: any FileSystem, lanes: Int,
-                              shouldStop: @escaping @Sendable () -> Bool) async -> Result<TargetOwners, FileSystemError> {
-        // Only photos with something under their name take a look.
-        let there = Set((listing.files.map(\.name) + listing.folders + listing.unreadable.map(\.name)).map(TargetName.stem))
-        let items = items.filter { there.contains($0.key) }
-        guard !items.isEmpty else { return .success(TargetOwners()) }
-        let lanes = min(max(1, lanes), items.count)
-        let failed = Failed()
-        return await withTaskGroup(of: Result<TargetOwners, FileSystemError>.self) { group in
-            for lane in 0 ..< lanes {
-                let mine = stride(from: lane, to: items.count, by: lanes).map { items[$0] }
-                group.addTask {
-                    await BlockingIO.run {
-                        do throws(FileSystemError) {
-                            return .success(try owners(mine, in: listing, at: target, using: fs, shouldStop: { shouldStop() || failed.isSet }))
-                        } catch {
-                            failed.set()
-                            return .failure(error)
-                        }
-                    }
-                }
-            }
-            var all = TargetOwners(), failure: FileSystemError?
-            for await result in group {
-                switch result {
-                case .success(let some):
-                    all.others.formUnion(some.others)
-                    all.same.formUnion(some.same)
-                case .failure(let error): failure = failure ?? error
-                }
-            }
-            return failure.map { .failure($0) } ?? .success(all)
+    /// What the lanes found, by the name's place in the listing.
+    private final class Found: Sendable {
+        private struct State {
+            var entries: [FolderEntry?]
+            var times: [Int: CaptureTime] = [:]
+            var errors: [Int: FileSystemError] = [:]
+            var error: FileSystemError?
         }
-    }
 
-    private final class Failed: Sendable {
-        private let flag = Mutex(false)
-        var isSet: Bool { flag.withLock { $0 } }
-        func set() { flag.withLock { $0 = true } }
+        private let state: Mutex<State>
+        init(count: Int) { state = Mutex(State(entries: Array(repeating: nil, count: count))) }
+        var entries: [FolderEntry?] { state.withLock { $0.entries } }
+        var times: [Int: CaptureTime] { state.withLock { $0.times } }
+        var errors: [Int: FileSystemError] { state.withLock { $0.errors } }
+        var error: FileSystemError? { state.withLock { $0.error } }
+        var failed: Bool { error != nil }
+        func set(_ i: Int, _ entry: FolderEntry) { state.withLock { $0.entries[i] = entry } }
+        func set(_ i: Int, time: CaptureTime?) { state.withLock { $0.times[i] = time } }
+        func fail(_ i: Int, _ error: FileSystemError, ends: Bool) {
+            state.withLock {
+                $0.errors[i] = error
+                if ends { $0.error = $0.error ?? error }
+            }
+        }
     }
 
     public struct Progress: Sendable, Equatable {
@@ -142,9 +151,19 @@ public enum Exporter {
         public var bytesTotal: Int64 = 0
         /// The file being copied.
         public var current: String?
-        /// All copied: the target is being checked (`ExportCheck`), and
-        /// `filesDone` of `filesTotal` counts that.
-        public var checking = false
+        /// What `filesDone` of `filesTotal` counts.
+        public var phase = Phase.copying
+
+        public enum Phase: Int, Sendable, Comparable {
+            public static func < (a: Phase, b: Phase) -> Bool { a.rawValue < b.rawValue }
+
+            /// The files there under the photos' names are looked at once
+            /// more, before anything is copied.
+            case looking
+            case copying
+            /// All copied: the target is being checked (`ExportCheck`).
+            case checking
+        }
 
         public init(filesDone: Int = 0, filesTotal: Int = 0, bytesDone: Int64 = 0, bytesTotal: Int64 = 0, current: String? = nil) {
             self.filesDone = filesDone
@@ -216,7 +235,7 @@ public enum Exporter {
     /// hand. The first error ends the export too, keeping what's done.
     public static func run(_ plan: ExportPlan, from source: URL, to target: URL,
                            check: TargetCheck, confirmed: [PhotoConflict], choice: ConflictChoice,
-                           read: any FileSystem, write: any ExportFileSystem, chunk: Int = 4 << 20,
+                           read: any FileSystem, write: any ExportFileSystem, chunk: Int = 4 << 20, lanes: Int = 8,
                            relist: Duration = .seconds(10),
                            progress: (Progress) -> Void = { _ in }, shouldStop: () -> Bool = { false }) -> Outcome {
         var outcome = Outcome()
@@ -224,6 +243,11 @@ public enum Exporter {
         let confirmed = Dictionary(uniqueKeysWithValues: confirmed.map { ($0.id, $0) })
         do {
             let look = try Look(target: target, fs: write, check: check, relist: relist)
+            look.readAhead(plan.items, lanes: lanes, progress: { done, total in
+                var p = Progress(filesDone: done, filesTotal: total)
+                p.phase = .looking
+                progress(p)
+            }, shouldStop: shouldStop)
             var queue: [Queued] = []
             for item in plan.items {
                 if shouldStop() {
@@ -234,7 +258,7 @@ public enum Exporter {
                     outcome.sameNamed.append(item.place)
                     continue
                 }
-                let names = look.names(item), found = try look.at(item, names)
+                let names = look.names(item), found = try look.at(item, names, ahead: true)
                 outcome.identical += found.identical.count
                 var photo = Queued(item: item, files: found.missing, names: names)
                 if let conflict = found.conflict {
@@ -348,6 +372,8 @@ public enum Exporter {
         /// they were listed.
         private var there: [String: Set<String>] = [:]
         private var listed = ContinuousClock.now
+        /// What the names were at the start (`readAhead`).
+        private var ahead: [String: Result<FolderEntry, FileSystemError>] = [:]
 
         init(target: URL, fs: any ExportFileSystem, check: TargetCheck, relist: Duration) throws(FileSystemError) {
             self.target = target
@@ -359,7 +385,44 @@ public enum Exporter {
 
         private func list() throws(FileSystemError) {
             listed = .now
-            there = Dictionary(grouping: try fs.names(in: target).filter { !$0.hasPrefix(".") }, by: TargetName.stem).mapValues(Set.init)
+            let names: [String]
+            if let entries = try fs.entries(in: target) {
+                ahead = Dictionary(entries.map { ($0.fingerprint.name, .success($0)) }, uniquingKeysWith: { a, _ in a })
+                names = entries.map(\.fingerprint.name)
+            } else {
+                names = try fs.names(in: target)
+            }
+            there = Dictionary(grouping: names.filter { !$0.hasPrefix(".") }, by: TargetName.stem).mapValues(Set.init)
+        }
+
+        /// Looks up what's there under the items' names, several at a time,
+        /// for `at(_:_:ahead:)`: one by one, thousands take a while on a share.
+        func readAhead(_ items: [ExportPlan.Item], lanes: Int, progress: (_ done: Int, _ total: Int) -> Void, shouldStop: () -> Bool) {
+            let names = Set(items.map(\.key)).flatMap { there[$0] ?? [] }.filter { ahead[$0] == nil }
+            let found = Mutex<[String: Result<FolderEntry, FileSystemError>]>([:]), target = target, fs = fs
+            BlockingIO.each(names.count, lanes: lanes, tick: { progress($0, names.count); return !shouldStop() }) { i in
+                let result: Result<FolderEntry, FileSystemError>
+                do throws(FileSystemError) {
+                    result = .success(try fs.entry(target.appending(path: names[i], directoryHint: .notDirectory)))
+                } catch {
+                    result = .failure(error)
+                }
+                found.withLock { $0[names[i]] = result }
+            }
+            ahead.merge(found.withLock { $0 }) { _, new in new }
+        }
+
+        private func entry(_ name: String, ahead useAhead: Bool) throws(FileSystemError) -> FolderEntry {
+            if useAhead, let known = ahead[name] { return try known.get() }
+            return try fs.entry(target.appending(path: name, directoryHint: .notDirectory))
+        }
+
+        /// The same files as the page saw: a listing and a lookup can round
+        /// a date differently on some servers.
+        private static func same(_ there: Set<FileFingerprint>, _ seen: Set<FileFingerprint>) -> Bool {
+            there == seen || there.count == seen.count && there.allSatisfy { a in
+                seen.contains { $0.name == a.name && $0.size == a.size && abs($0.modificationTimeNanos - a.modificationTimeNanos) < 1_000_000_000 }
+            }
         }
 
         /// The names under `item`'s, as last listed.
@@ -374,18 +437,18 @@ public enum Exporter {
 
         /// `item` against the files there now under `names`. One that's gone
         /// isn't there; a folder, or a file that isn't ours to read, is in
-        /// the way; any other error ends the export.
-        func at(_ item: ExportPlan.Item, _ names: Set<String>) throws(FileSystemError) -> PhotoAssessment {
+        /// the way; any other error ends the export. `ahead`: as they were
+        /// at the start, not looked up again.
+        func at(_ item: ExportPlan.Item, _ names: Set<String>, ahead: Bool = false) throws(FileSystemError) -> PhotoAssessment {
             let seen = check.seen[item.key] ?? [], captureTime = TargetPhotos.reader(in: target, using: fs)
             var again = true
             while true {
                 var there: Set<FileFingerprint> = [], odd: [String] = []
                 for name in names {
-                    let url = target.appending(path: name, directoryHint: .notDirectory)
                     do throws(FileSystemError) {
-                        let print = try fs.fingerprint(of: url)
-                        if seen.contains(print) || !fs.isFolder(url) {
-                            there.insert(print)
+                        let entry = try entry(name, ahead: ahead && again)
+                        if !entry.isFolder {
+                            there.insert(entry.fingerprint)
                         } else if item.uses(name) {
                             odd.append(name)
                         }
@@ -396,6 +459,7 @@ public enum Exporter {
                         odd.append(name)
                     }
                 }
+                if Self.same(there, seen) { there = seen }
                 do throws(FileSystemError) {
                     let same: Set<FileFingerprint>? = if !odd.isEmpty { nil }
                         else if there.isEmpty { [] }
@@ -512,7 +576,7 @@ public enum Exporter {
         // A sidecar may have been saved again since it was looked up: it's
         // copied as it is now. A photo's image never changes.
         guard fresh.size == file.fingerprint.size || file.role == .sidecar else { throw changed(file.name) }
-        let writer = try folder.begin(name)
+        let writer = try folder.begin(name, size: fresh.size)
         do {
             var offset: Int64 = 0
             while offset < fresh.size {

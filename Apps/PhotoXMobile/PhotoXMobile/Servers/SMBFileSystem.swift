@@ -46,21 +46,36 @@ final class SMBFileSystem: FileSystem, @unchecked Sendable {
         url.path(percentEncoded: false).split(separator: "/").joined(separator: "/")
     }
 
-    func names(in folder: URL) throws(FileSystemError) -> [String] {
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try list(folder).map(\.name) }
+
+    /// The listing holds every size and date: one request for the folder
+    /// instead of one per file.
+    func entries(in folder: URL) throws(FileSystemError) -> [FolderEntry]? { try list(folder).map(Self.entry) }
+
+    private func list(_ folder: URL) throws(FileSystemError) -> [SMBEntry] {
         let path = Self.path(folder)
         let entries = try call(.list, folder) { (c: SMBConnection) throws(SMBError) in try c.list(path) }
         for entry in entries where !entry.isDirectory && SMBSupport.isPhoto(entry.name) {
             sizes[path.isEmpty ? entry.name : path + "/" + entry.name] = entry.size
         }
-        return entries.map(\.name)
+        return entries
     }
 
-    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+    private static func entry(_ entry: SMBEntry) -> FolderEntry {
+        FolderEntry(FileFingerprint(name: entry.name, size: entry.size, modificationTimeNanos: FileFingerprint.nanos(entry.modified)),
+                    isFolder: entry.isDirectory)
+    }
+
+    func isFolder(_ url: URL) -> Bool { (try? entry(url))?.isFolder ?? false }
+
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try entry(file).fingerprint }
+
+    func entry(_ file: URL) throws(FileSystemError) -> FolderEntry {
         try call(.attributes, file) { (c: SMBConnection) throws(SMBError) in
-            let entry = try c.stat(Self.path(file))
+            var entry = try c.stat(Self.path(file))
             if SMBSupport.isPhoto(file.lastPathComponent) { sizes[Self.path(file)] = entry.size }
-            return FileFingerprint(name: file.lastPathComponent, size: entry.size,
-                                   modificationTimeNanos: FileFingerprint.nanos(entry.modified))
+            entry.name = file.lastPathComponent
+            return Self.entry(entry)
         }
     }
 

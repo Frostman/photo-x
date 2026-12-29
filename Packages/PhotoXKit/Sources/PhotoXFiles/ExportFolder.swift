@@ -50,9 +50,9 @@ public enum ExportName {
 public protocol ExportFolder: AnyObject {
     /// Free space on the target's volume, in bytes.
     func availableBytes() throws -> Int64
-    /// Starts writing `name` into this run's temp file for it. The file
-    /// itself isn't touched until `commit`.
-    func begin(_ name: String) throws -> any ExportFileWriter
+    /// Starts writing `name`, `size` bytes, into this run's temp file for
+    /// it. The file itself isn't touched until `commit`.
+    func begin(_ name: String, size: Int64) throws -> any ExportFileWriter
     /// Renames `name`'s finished temp file to `name`. With `replacing: false`
     /// an existing `name` is never touched: `.taken`, and the temp file is
     /// left (the caller removes it). With `replacing: true` the rename goes
@@ -203,7 +203,7 @@ final class LocalExportFolder: ExportFolder {
         return overflow ? .max : bytes
     }
 
-    func begin(_ name: String) throws -> any ExportFileWriter {
+    func begin(_ name: String, size: Int64) throws -> any ExportFileWriter {
         try check(.create, name)
         let file = openat(fd, ExportName.temp(for: name, run: run), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard file >= 0 else { throw FileSystemError(.create, name: name, code: errno) }

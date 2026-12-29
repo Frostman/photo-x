@@ -83,6 +83,23 @@ final class ExportModel {
     /// What's in the target; nil while it's read (or before a target).
     private(set) var listing: Exporter.Listing?
     private(set) var scanning = false
+    /// How far reading the target is; nil in its first second (most folders
+    /// take less).
+    private(set) var readingProgress: ReadingProgress?
+
+    /// When it was first shown: for a second at least, so it doesn't flash.
+    private var readingSince = 0.0
+
+    struct ReadingProgress: Equatable {
+        /// Files, of the target's.
+        var done: Int
+        /// 0: still being listed.
+        var total: Int
+        var secondsLeft: Double?
+        var filesPerSecond: Double?
+    }
+    /// .xmp files compared so far, once that takes over a second.
+    private(set) var comparedCount: (done: Int, total: Int)?
     private(set) var sameFolder = false
     private(set) var targetProblem: String?
     private(set) var check: TargetCheck?
@@ -114,6 +131,16 @@ final class ExportModel {
 
     /// By photo ID, as indexed.
     private let captureTimes: [String: CaptureTime]
+    /// How folders are read: as when a shoot opens, and as a saved server's
+    /// settings say.
+    struct Settings {
+        /// Files at a time (the target, before and after the export).
+        var inFlight: (URL) -> Int = { _ in Indexer.defaultInFlight }
+        /// Bytes of a photo at a time.
+        var chunk: (URL) -> Int = { _ in 4 << 20 }
+    }
+
+    private let settings: Settings
     private let read: any FileSystem
     private let write: any ExportFileSystem
     private let stop = StopFlag()
@@ -130,7 +157,7 @@ final class ExportModel {
     private var finished = DispatchSemaphore(value: 0)
 
     init(folder: URL, photos: [IndexedPhoto], filter: PhotoFilter, scores: [String: Score], unsaved: [String], saving: Bool,
-         read: any FileSystem, write: any ExportFileSystem,
+         settings: Settings = Settings(), read: any FileSystem, write: any ExportFileSystem,
          photosLibrary: any PhotosLibrary, photosAlbums: any PhotosAlbums, record: PhotosRecord) {
         self.folder = folder
         self.photos = photos
@@ -138,6 +165,7 @@ final class ExportModel {
         self.scores = scores
         self.unsaved = unsaved
         self.saving = saving
+        self.settings = settings
         self.read = read
         self.write = write
         self.photosLibrary = photosLibrary
@@ -182,16 +210,24 @@ final class ExportModel {
         let pairs = check?.sidecarPairs ?? [], new = pairs.filter { compared[$0] == nil }
         guard !new.isEmpty, let target else { return changes = pairs.compactMap { compared[$0] } }
         changes = nil
+        comparedCount = nil
         let cancelled = StopFlag()
         comparing = cancelled
-        let folder = folder, read = read
+        let folder = folder, read = read, lanes = settings.inFlight(target)
+        let started = ProcessInfo.processInfo.systemUptime, last = Mutex<Double>(0)
+        let show = { @Sendable [weak self] (done: Int, total: Int) in
+            _ = Task { @MainActor in if !cancelled.isSet { self?.comparedCount = (max(done, self?.comparedCount?.done ?? 0), total) } }
+        }
         Task {
-            let found = await SidecarChange.compare(new, from: folder, in: target, using: read, shouldStop: { cancelled.isSet })
+            let found = await SidecarChange.compare(new, from: folder, in: target, using: read, lanes: lanes, progress: { done, total in
+                if ProcessInfo.processInfo.systemUptime - started >= 1, Self.due(false, last) { show(done, total) }
+            }, shouldStop: { cancelled.isSet })
             // What was read is kept, also when a newer comparison took over
             // (scores can land one by one); one that couldn't be read is
             // tried again the next time.
             if target == self.target { compared.merge(found.filter { $0.value.kind != .unreadable }) { _, now in now } }
             guard !cancelled.isSet else { return }
+            comparedCount = nil
             changes = pairs.compactMap { found[$0] ?? compared[$0] }
         }
     }
@@ -229,20 +265,7 @@ final class ExportModel {
         let places = photos.map { ($0.id, $0.photo.sidecarURL(in: folder)) }
         // Off Swift's cooperative pool (`BlockingIO`): a lookup stuck on a
         // dropped share holds one of its threads, not a pool thread.
-        let look = { @Sendable () -> SidecarLookup in
-            var found: [String: FileFingerprint] = [:]
-            for (id, url) in places {
-                if cancelled.isSet { return .cancelled }
-                do throws(FileSystemError) {
-                    found[id] = try read.fingerprint(of: url)
-                } catch where error.code == ENOENT {
-                    continue
-                } catch {
-                    return .failed("Couldn’t look up \(url.lastPathComponent): \(String(cString: strerror(error.code))). Close Export and try again.")
-                }
-            }
-            return .found(found)
-        }
+        let look = { @Sendable () -> SidecarLookup in Self.lookUp(places, using: read, cancelled: { cancelled.isSet }) }
         Task {
             let result = await BlockingIO.run(look)
             guard mine == lookups else { return }
@@ -268,7 +291,55 @@ final class ExportModel {
         }
     }
 
-    enum SidecarLookup: Sendable {
+    /// Each photo's sidecar at its place, under the name asked for. A saved
+    /// server's listing holds them all: nothing is asked for that isn't
+    /// there (some servers drop the connection then). A name there only in
+    /// another case is looked up as always: whether that's the same file is
+    /// the server's to say.
+    nonisolated static func lookUp(_ places: [(String, URL)], using read: any FileSystem, cancelled: () -> Bool) -> SidecarLookup {
+        func key(_ folder: URL, _ name: String) -> String { folder.absoluteString + "\n" + name }
+        var listed: [String: FileFingerprint] = [:], anyCase: Set<String> = []
+        var fromListing = !places.isEmpty && places.allSatisfy { !$0.1.isFileURL }
+        var found: [String: FileFingerprint] = [:]
+        do throws(FileSystemError) {
+            if fromListing {
+                for folder in Set(places.map { $0.1.deletingLastPathComponent() }) {
+                    // An empty one can't be right: the photos are in it.
+                    guard let entries = try read.entries(in: folder), !entries.isEmpty else {
+                        fromListing = false
+                        break
+                    }
+                    for entry in entries where !entry.isFolder {
+                        listed[key(folder, entry.fingerprint.name)] = entry.fingerprint
+                        anyCase.insert(key(folder, entry.fingerprint.name.lowercased()))
+                    }
+                }
+            }
+        } catch {
+            return .failed("Couldn’t look up the sidecars: \(String(cString: strerror(error.code))). Close Export and try again.")
+        }
+        for (id, url) in places {
+            if cancelled() { return .cancelled }
+            if fromListing {
+                let folder = url.deletingLastPathComponent(), name = url.lastPathComponent
+                if let sidecar = listed[key(folder, name)] {
+                    found[id] = sidecar
+                    continue
+                }
+                if !anyCase.contains(key(folder, name.lowercased())) { continue }
+            }
+            do throws(FileSystemError) {
+                found[id] = try read.fingerprint(of: url)
+            } catch where error.code == ENOENT {
+                continue
+            } catch {
+                return .failed("Couldn’t look up \(url.lastPathComponent): \(String(cString: strerror(error.code))). Close Export and try again.")
+            }
+        }
+        return .found(found)
+    }
+
+    enum SidecarLookup: Sendable, Equatable {
         case found([String: FileFingerprint])
         case failed(String)
         case cancelled
@@ -305,6 +376,7 @@ final class ExportModel {
             if mine == generation { targetDetails = details }
         }
         listing = nil
+        readingProgress = nil
         owners = TargetOwners()
         reading?.set(true)
         comparing?.set(true)
@@ -325,7 +397,12 @@ final class ExportModel {
         scanning = true
         let cancelled = StopFlag()
         reading = cancelled
-        let folder = folder, read = read, write = write, items = everything.items
+        let folder = folder, read = read, write = write, items = everything.items, lanes = settings.inFlight(target)
+        let show = { @Sendable [weak self] (progress: ReadingProgress) in
+            _ = Task { @MainActor in
+                self?.show(progress, of: mine)
+            }
+        }
         Task {
             // The same folder by another path, in use by another window.
             if let reason = await claims?.exportTargetInUse(target) {
@@ -340,37 +417,84 @@ final class ExportModel {
                 return
             }
             guard mine == generation else { return }
-            let result = await BlockingIO.run { () -> (Bool, Result<Exporter.Listing, FileSystemError>, Int64?) in
-                if write.isSameFolder(target, as: folder) { return (true, .success(.init(files: [], leftovers: [])), nil) }
+            let result = await BlockingIO.run { () -> (Bool, Result<Exporter.Reading, FileSystemError>, Int64?) in
+                let empty = Exporter.Reading(listing: .init(files: [], leftovers: []), owners: TargetOwners())
+                if write.isSameFolder(target, as: folder) { return (true, .success(empty), nil) }
                 // Free space as the run reads it (the folder is only opened).
                 let free = try? write.withExportFolder(target, from: folder) { try $0.availableBytes() }
                 do throws(FileSystemError) {
-                    return (false, .success(try Exporter.list(target, using: read, shouldStop: { cancelled.isSet })), free)
+                    return (false, .success(try Self.readTarget(target, for: items, using: read, lanes: lanes, show: show, cancelled: cancelled)), free)
                 } catch {
                     return (false, .failure(error), free)
                 }
             }
             guard mine == generation else { return }
-            // Whose the files under the photos' names are.
-            var whose = Result<TargetOwners, FileSystemError>.success(TargetOwners())
-            if !result.0, case .success(let listing) = result.1 {
-                whose = await Exporter.owners(items, in: listing, at: target, using: read, lanes: 8, shouldStop: { cancelled.isSet })
+            if readingProgress != nil {
+                try? await Task.sleep(for: .seconds(max(0, readingSince + 1 - ProcessInfo.processInfo.systemUptime)))
                 guard mine == generation else { return }
             }
+            readingProgress = nil
             scanning = false
             sameFolder = result.0
             targetFree = result.2
-            switch result.1.flatMap({ listing in whose.map { (listing, $0) } }) {
-            case .success(let (listing, owners)):
+            switch result.1 {
+            case .success(let reading):
                 if !sameFolder {
-                    self.listing = listing
-                    self.owners = owners
+                    listing = reading.listing
+                    owners = reading.owners
                 }
             case .failure(let error):
                 targetProblem = "Couldn’t read \(target.lastPathComponent): \(String(cString: strerror(error.code)))."
             }
             rebuild()
         }
+    }
+
+    /// The reports come from other threads, so perhaps late or out of order.
+    private func show(_ progress: ReadingProgress, of reading: Int) {
+        guard reading == generation, scanning, progress.done >= readingProgress?.done ?? 0 else { return }
+        if readingProgress == nil { readingSince = ProcessInfo.processInfo.systemUptime }
+        readingProgress = progress
+    }
+
+    /// Reads the target, saying how far it is once that takes over a second:
+    /// the same count and time left as when a shoot opens.
+    nonisolated private static func readTarget(_ target: URL, for items: [ExportPlan.Item], using fs: any FileSystem, lanes: Int,
+                                               show: @escaping @Sendable (ReadingProgress) -> Void, cancelled: StopFlag) throws(FileSystemError) -> Exporter.Reading {
+        func now() -> Double { ProcessInfo.processInfo.systemUptime }
+        let started = now()
+        // The listing alone can take a while, and says nothing meanwhile.
+        let listed = Mutex(false)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+            if !listed.withLock({ $0 }), !cancelled.isSet { show(ReadingProgress(done: 0, total: 0)) }
+        }
+        defer { listed.withLock { $0 = true } }
+        var estimator: TimeLeftEstimator?
+        return try Exporter.read(target, for: items, using: fs, lanes: lanes, progress: { done, total in
+            listed.withLock { $0 = true }
+            if estimator == nil { estimator = TimeLeftEstimator(total: total, start: now()) }
+            let left = estimator?.record(done: done, at: now())
+            guard now() - started >= 1 else { return }
+            show(ReadingProgress(done: done, total: total, secondsLeft: left, filesPerSecond: done > 0 ? Double(done) / (now() - started) : nil))
+        }, shouldStop: { cancelled.isSet })
+    }
+
+    /// Cancel while the target is read: back to choosing one.
+    func cancelReading() {
+        guard scanning else { return }
+        generation += 1
+        reading?.set(true)
+        comparing?.set(true)
+        releaseTarget()
+        scanning = false
+        readingProgress = nil
+        target = nil
+        targetLocation = nil
+        targetDetails = nil
+        targetFree = nil
+        listing = nil
+        changes = nil
+        check = nil
     }
 
     private func releaseTarget() {
@@ -620,6 +744,8 @@ final class ExportModel {
         let show = { @Sendable [weak self] (p: Exporter.Progress) in
             _ = Task { @MainActor in self?.progressed(.copying(p)) }
         }
+        let chunk = settings.chunk(folder), lanes = settings.inFlight(target)
+        let begun = ProcessInfo.processInfo.systemUptime
         #if DEBUG
         let fault = testCheckFault
         #endif
@@ -630,9 +756,13 @@ final class ExportModel {
                 defer { finished.signal() }
                 var outcome = await BlockingIO.run {
                     Exporter.run(plan, from: folder, to: target, check: check, confirmed: confirmed, choice: choice,
-                                 read: read, write: write,
+                                 read: read, write: write, chunk: chunk, lanes: lanes,
                                  progress: { p in
-                                     guard Self.due(p.current == nil || p.bytesDone == 0, last) else { return }
+                                     // The look at the folder first: said once
+                                     // it takes over a second.
+                                     let looking = p.phase == .looking
+                                     if looking, ProcessInfo.processInfo.systemUptime - begun < 1 { return }
+                                     guard Self.due(!looking && (p.current == nil || p.bytesDone == 0), last) else { return }
                                      show(p)
                                  },
                                  shouldStop: { stop.isSet })
@@ -644,10 +774,10 @@ final class ExportModel {
                 // Read again and compared with what should be there. Said on
                 // the page only once it takes over a second.
                 let total = outcome.expected.count, started = ProcessInfo.processInfo.systemUptime
-                outcome.check = await ExportCheck.run(outcome.expected, in: target, using: read, progress: { done in
+                outcome.check = await ExportCheck.run(outcome.expected, in: target, using: read, lanes: lanes, progress: { done in
                     guard ProcessInfo.processInfo.systemUptime - started >= 1, Self.due(false, last) else { return }
                     var p = Exporter.Progress(filesDone: done, filesTotal: total)
-                    p.checking = true
+                    p.phase = .checking
                     said.withLock { $0 = $0 ?? ProcessInfo.processInfo.systemUptime }
                     show(p)
                 }, shouldStop: { stop.isSet })
@@ -734,8 +864,8 @@ final class ExportModel {
 
     private func progressed(_ state: Run) {
         guard isRunning else { return }
-        // Several files are checked at once: their counts can cross.
-        if case .copying(let new) = state, case .copying(let old) = run, old.checking, !new.checking || new.filesDone < old.filesDone { return }
+        // Each comes in a task of its own: a late one never goes back.
+        if case .copying(let new) = state, case .copying(let old) = run, (new.phase, new.filesDone) < (old.phase, old.filesDone) { return }
         run = state
     }
 

@@ -2,6 +2,7 @@ import Foundation
 import PhotoXFiles
 import PhotoXModel
 import PhotoXSidecar
+import Synchronization
 
 /// What putting our sidecar over the one in the target changes, for a photo
 /// whose images there are the same.
@@ -54,9 +55,10 @@ public struct SidecarChange: Sendable, Equatable {
     /// Reads both sidecars of each pair, `lanes` at a time; those not read
     /// (stopped) are left out.
     public static func compare(_ pairs: [Pair], from source: URL, in target: URL, using fs: any FileSystem, lanes: Int = 8,
+                               progress: @escaping @Sendable (_ done: Int, _ total: Int) -> Void = { _, _ in },
                                shouldStop: @escaping @Sendable () -> Bool = { false }) async -> [Pair: SidecarChange] {
         guard !pairs.isEmpty else { return [:] }
-        let lanes = min(max(1, lanes), pairs.count)
+        let lanes = min(max(1, lanes), pairs.count), done = Counter()
         return await withTaskGroup(of: [Pair: SidecarChange].self) { group in
             for lane in 0 ..< lanes {
                 group.addTask {
@@ -69,6 +71,7 @@ public struct SidecarChange: Sendable, Equatable {
                             let theirs = read(target.appending(path: pair.theirs.name, directoryHint: .notDirectory), fs)
                             let compared = ours.flatMap { a in theirs.flatMap { SidecarComparison(ours: a, theirs: $0) } }
                             found[pair] = SidecarChange(stem: pair.stem, name: pair.theirs.name, compared)
+                            progress(done.next(), pairs.count)
                         }
                         return found
                     }
@@ -78,6 +81,11 @@ public struct SidecarChange: Sendable, Equatable {
             for await some in group { all.merge(some) { a, _ in a } }
             return all
         }
+    }
+
+    private final class Counter: Sendable {
+        private let n = Mutex(0)
+        func next() -> Int { n.withLock { $0 += 1; return $0 } }
     }
 
     /// The whole file; nil when it can't be read (then it's said so).

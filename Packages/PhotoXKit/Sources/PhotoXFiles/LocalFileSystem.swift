@@ -36,13 +36,16 @@ public struct LocalFileSystem: FileSystem {
         }
     }
 
-    public func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+    public func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint { try entry(file).fingerprint }
+
+    public func entry(_ file: URL) throws(FileSystemError) -> FolderEntry {
         var info = stat()
         guard stat(file.path, &info) == 0 else {
             throw FileSystemError(.attributes, name: file.lastPathComponent, code: errno)
         }
         let nanos = FileFingerprint.nanos(seconds: Int64(info.st_mtimespec.tv_sec), nanoseconds: Int64(info.st_mtimespec.tv_nsec))
-        return FileFingerprint(name: file.lastPathComponent, size: Int64(info.st_size), modificationTimeNanos: nanos)
+        return FolderEntry(FileFingerprint(name: file.lastPathComponent, size: Int64(info.st_size), modificationTimeNanos: nanos),
+                           isFolder: info.st_mode & S_IFMT == S_IFDIR)
     }
 
     public func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
