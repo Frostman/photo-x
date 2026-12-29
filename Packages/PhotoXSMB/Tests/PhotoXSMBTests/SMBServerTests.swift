@@ -311,6 +311,191 @@ struct SMBServerTests {
         // (Free space isn't asked: the test server drops the connection.)
     }
 
+    /// Export's writer: pieces on several connections while the rest is
+    /// still being read, the file's date kept, and the same bytes for every
+    /// plan and however the bytes come in.
+    @Test(arguments: [SMBReadPlan.oneAtATime, SMBReadPlan(pieces: 16, pieceSize: 512 << 10), SMBReadPlan(pieces: 4, pieceSize: 64 << 10), .fit(4)])
+    func aFileIsWrittenInPiecesAsThePlanSays(plan: SMBReadPlan) throws {
+        let creator = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let pool = SMBPool(server: t.server, password: t.password, size: plan.pieces, timeout: 5)
+        let when = Date(timeIntervalSince1970: 1_700_000_000.25)
+        for size in [0, 40, 700_000, 5_000_001] {
+            let path = "scratch/pieces-\(UUID().uuidString.prefix(8)).bin"
+            defer { try? creator.removeFile(path) }
+            let data = Data((0 ..< size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 9) })
+            let writer = try SMBPiecesWriter(creator: creator, pool: pool, path: path, size: Int64(size), plan: plan)
+            var at = 0
+            for part in [300_001, 1 << 20, .max] where at < size {
+                let end = part == .max ? size : min(size, at + part)
+                try writer.write(data[at ..< end])
+                at = end
+            }
+            try writer.finish(modified: when)
+            let entry = try creator.stat(path)
+            #expect(entry.size == Int64(size) && abs(entry.modified.timeIntervalSince(when)) < 1, "\(plan.label) \(size): \(entry)")
+            #expect(try creator.read(path) == data, "\(plan.label) \(size)")
+            #expect(throws: SMBError.self) { _ = try SMBPiecesWriter(creator: creator, pool: pool, path: path, size: Int64(size), plan: plan) }
+            #expect(try creator.read(path) == data, "never over a file that's there")
+        }
+    }
+
+    /// Stopped or short: it ends, says so, and never hangs.
+    @Test func aPiecesWriterThatCantFinishSaysSo() throws {
+        let creator = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let pool = SMBPool(server: t.server, password: t.password, size: 4, timeout: 5)
+        let plan = SMBReadPlan(pieces: 4, pieceSize: 64 << 10), run = UUID().uuidString.prefix(8)
+        defer { for name in ["a", "b", "c"] { try? creator.removeFile("scratch/\(name)-\(run)") } }
+        let stopped = try SMBPiecesWriter(creator: creator, pool: pool, path: "scratch/a-\(run)", size: 1 << 20, plan: plan)
+        try stopped.write(Data(count: 300_000))
+        stopped.close()
+        let short = try SMBPiecesWriter(creator: creator, pool: pool, path: "scratch/b-\(run)", size: 1 << 20, plan: plan)
+        try short.write(Data(count: 300_000))
+        #expect(throws: SMBError.self) { try short.finish(modified: nil) }
+        short.close()
+        // No extra connection can be made: the file is written alone, and
+        // refused once, they're left alone. Its date is kept as ever.
+        let when = Date(timeIntervalSince1970: 1_700_000_000.25)
+        let wrong = SMBPool(server: t.server, password: t.password, size: 4, timeout: 5, expectedServerGuid: "another server")
+        let data = Data((0 ..< 1_000_000).map { UInt8(truncatingIfNeeded: $0 &* 5) })
+        var files = 0
+        while files < 3 || wrong.idle > 0, files < 40 {
+            files += 1
+            let path = "scratch/c-\(run)"
+            let alone = try SMBPiecesWriter(creator: creator, pool: wrong, path: path, size: Int64(data.count), plan: plan)
+            try alone.write(data)
+            try alone.finish(modified: when)
+            #expect(try creator.read(path) == data)
+            #expect(abs(try creator.stat(path).modified.timeIntervalSince(when)) < 1)
+            try creator.removeFile(path)
+        }
+        #expect(wrong.idle == 0 && wrong.counts.connects == 0, "\(files) \(wrong.idle) \(wrong.counts)")
+        // The connection still works afterwards.
+        #expect(try creator.list("scratch").contains { $0.name.hasSuffix(run) })
+    }
+
+    /// The extra connections get no answer (a server at its limit): no file
+    /// waits for them, no worker of a later file is left waiting for one,
+    /// and once they've given up the pool goes away without a trace.
+    @Test func extraConnectionsWithoutAnAnswerHoldNothingUp() throws {
+        // Listens, never accepts: a connect gets through, nothing answers.
+        let mute = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(mute) }
+        var address = sockaddr_in(), length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafeMutablePointer(to: &address) { raw in
+            raw.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(mute, $0, length) == 0 && listen(mute, 64) == 0 && getsockname(mute, $0, &length) == 0 }
+        }
+        #expect(bound)
+        var server = t.server
+        server.port = Int(UInt16(bigEndian: address.sin_port))
+
+        let creator = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let plan = SMBReadPlan(pieces: 4, pieceSize: 64 << 10), run = UUID().uuidString.prefix(8)
+        let data = Data((0 ..< 1_000_000).map { UInt8(truncatingIfNeeded: $0 &* 11) })
+        var names: [String] = []
+        defer { for name in names { try? creator.removeFile(name) } }
+        weak var gone: SMBPool?
+        do {
+            let pool = SMBPool(server: server, password: t.password, size: 4, timeout: 2)
+            gone = pool
+            let start = ContinuousClock.now
+            for i in 0 ..< 6 {
+                let name = "scratch/mute-\(i)-\(run)"
+                names.append(name)
+                let writer = try SMBPiecesWriter(creator: creator, pool: pool, path: name, size: Int64(data.count), plan: plan)
+                try writer.write(data)
+                try writer.finish(modified: nil)
+                #expect(try creator.read(name) == data)
+            }
+            #expect(ContinuousClock.now - start < .seconds(2), "waited for a connection")
+        }
+        for _ in 0 ..< 1000 where gone != nil { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(gone == nil, "a worker still waits")
+    }
+
+    /// The connection is cut at points all through a file, on all of its
+    /// connections at once: either the file is whole, or it failed and says
+    /// so. Under its temporary name in both cases: the caller renames it only
+    /// after `finish`. The next export, on new connections, writes it.
+    @Test(.timeLimit(.minutes(2))) func aConnectionCutAnywhereInAFile() throws {
+        let direct = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let size = 3_000_001, data = Data((0 ..< size).map { UInt8(truncatingIfNeeded: $0 &* 13 &+ $0 >> 7) })
+        let plan = SMBReadPlan(pieces: 4, pieceSize: 128 << 10)
+        var whole = 0, failed = 0
+        for cut in [500, 4_000, 60_000, 200_000, 700_000, 1_500_000, 2_500_000, 3_000_000, 3_010_000, 9_000_000] {
+            let proxy = try CuttingProxy(to: t.server.port, cutAfter: cut)
+            defer { proxy.stop() }
+            var server = t.server
+            server.port = proxy.port
+            func connections() -> (SMBConnection, SMBPool) {
+                (SMBConnection(server: server, password: t.password, timeout: 3), SMBPool(server: server, password: t.password, size: plan.pieces, timeout: 3))
+            }
+            let (creator, pool) = connections()
+            let path = "scratch/cut-\(UUID().uuidString.prefix(8))"
+            defer { try? direct.removeFile(path) }
+            do {
+                let writer = try SMBPiecesWriter(creator: creator, pool: pool, path: path, size: Int64(size), plan: plan)
+                defer { writer.close() }
+                var at = 0
+                while at < size {
+                    try writer.write(data[at ..< min(size, at + 400_000)])
+                    at += 400_000
+                }
+                try writer.finish(modified: nil)
+                #expect(try direct.read(path) == data, "finished, so it's whole (cut after \(cut))")
+                whole += 1
+            } catch {
+                failed += 1
+                let again = path + "-again", (creator, pool) = connections()
+                defer { try? direct.removeFile(again) }
+                let writer = try SMBPiecesWriter(creator: creator, pool: pool, path: again, size: Int64(size), plan: plan)
+                try writer.write(data)
+                try writer.finish(modified: nil)
+                #expect(try direct.read(again) == data)
+            }
+        }
+        #expect(failed >= 7 && whole >= 1, "\(failed) failed, \(whole) whole: both ways are tested")
+    }
+
+    /// Only one of the extra connections is cut, the file's own never: a
+    /// piece it had may be lost, so the file fails, or it's whole.
+    @Test(.timeLimit(.minutes(2))) func oneConnectionCutAlone() throws {
+        let creator = SMBConnection(server: t.server, password: t.password, timeout: 5)
+        let size = 3_000_001, data = Data((0 ..< size).map { UInt8(truncatingIfNeeded: $0 &* 17 &+ $0 >> 8) })
+        let plan = SMBReadPlan(pieces: 4, pieceSize: 128 << 10)
+        var failed = 0
+        for cut in [500, 3_000, 100_000, 800_000, 1_600_000, 2_400_000] {
+            let proxy = try CuttingProxy(to: t.server.port, cutAfter: cut, alone: true)
+            defer { proxy.stop() }
+            var server = t.server
+            server.port = proxy.port
+            let pool = SMBPool(server: server, password: t.password, size: plan.pieces, timeout: 3)
+            var lost = 0
+            // Once more on the same connections: the next photo of the export.
+            for turn in 0 ..< 2 {
+                let path = "scratch/one-\(UUID().uuidString.prefix(8))"
+                defer { try? creator.removeFile(path) }
+                let writer = try SMBPiecesWriter(creator: creator, pool: pool, path: path, size: Int64(size), plan: plan)
+                defer { writer.close() }
+                do {
+                    var at = 0
+                    while at < size {
+                        try writer.write(data[at ..< min(size, at + 400_000)])
+                        at += 400_000
+                    }
+                    try writer.finish(modified: nil)
+                    #expect(try creator.read(path) == data, "finished, so it's whole (cut after \(cut), \(turn))")
+                } catch {
+                    lost += 1
+                }
+            }
+            #expect(proxy.hasCut && lost <= 1, "cut after \(cut): \(lost) failed, one at most")
+            failed += lost
+        }
+        #expect(failed >= 1)
+    }
+
     @Test func aServerWithAnotherIDIsRefused() throws {
         let id = try #require(try SMBConnection(server: t.server, password: t.password, timeout: 5).connect().serverGuid)
         let same = SMBConnection(server: t.server, password: t.password, timeout: 5, expectedServerGuid: id)

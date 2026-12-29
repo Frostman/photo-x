@@ -73,6 +73,8 @@ public final class SMBPool: @unchecked Sendable {
     public let connections: [SMBConnection]
     private let lock = NSLock()
     private var free: [Int]
+    /// Connections that couldn't be made once (`usingIdle(retiring:)`).
+    private var failedOnce: Set<Int> = []
     private let available: DispatchSemaphore
 
     /// `expectedServerGuid`: every connection refuses a server with another
@@ -83,7 +85,10 @@ public final class SMBPool: @unchecked Sendable {
             SMBConnection(server: server, password: password, timeout: timeout, expectedServerGuid: expectedServerGuid)
         }
         free = Array(0 ..< size)
-        available = DispatchSemaphore(value: size)
+        // Counted up from 0: a semaphore that goes away below the value it
+        // was made with is a crash, and a retired connection never comes back.
+        available = DispatchSemaphore(value: 0)
+        for _ in 0 ..< size { available.signal() }
     }
 
     public var server: SMBServer { connections[0].server }
@@ -200,7 +205,7 @@ public final class SMBPool: @unchecked Sendable {
         return pieces.error
     }
 
-    private static let workers = DispatchQueue(label: "PhotoXSMB.pieces", qos: .userInitiated, attributes: .concurrent)
+    static let workers = DispatchQueue(label: "PhotoXSMB.pieces", qos: .userInitiated, attributes: .concurrent)
 
     /// Makes every connection now (a benchmark's warm-up, so no timed read
     /// pays for one). Errors are left for the next real call.
@@ -210,8 +215,39 @@ public final class SMBPool: @unchecked Sendable {
         for connection in connections { _ = try? connection.connect() }
     }
 
+    /// Connections nobody is using, without the retired ones
+    /// (`usingIdle(retiring:)`).
+    public var idle: Int { lock.withLock { free.count } }
+
+    /// Runs `body` on an idle connection, or returns nil when there's none:
+    /// it never waits for one. A connection that fails while `retiring` says
+    /// so (it couldn't be made) isn't used again: at once when the server
+    /// refused it (one refused sign-in after another can lock an account),
+    /// the second time when it got no answer (each try can take many
+    /// seconds, but once may only be a burst of them overrunning the server).
+    /// Nothing may `use` the pool then: with all of them retired it would
+    /// wait forever.
+    func usingIdle<T>(retiring: () -> Bool, _ body: (SMBConnection) throws(SMBError) -> T) throws(SMBError) -> T? {
+        guard available.wait(timeout: .now()) == .success else { return nil }
+        let index = lock.withLock { free.removeLast() }
+        do throws(SMBError) {
+            let result = try body(connections[index])
+            giveBack(index)
+            return result
+        } catch {
+            let retired = retiring() && (!error.disconnected || !lock.withLock { failedOnce.insert(index).inserted })
+            if !retired { giveBack(index) }
+            throw error
+        }
+    }
+
+    private func giveBack(_ index: Int) {
+        lock.withLock { free.append(index) }
+        available.signal()
+    }
+
     /// `use` with the connection's own error type.
-    private func using<T>(_ body: (SMBConnection) throws(SMBError) -> T) throws(SMBError) -> T {
+    func using<T>(_ body: (SMBConnection) throws(SMBError) -> T) throws(SMBError) -> T {
         do {
             return try use { connection in try body(connection) }
         } catch {

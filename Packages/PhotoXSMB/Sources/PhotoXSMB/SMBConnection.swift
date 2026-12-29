@@ -660,12 +660,55 @@ public final class SMBConnection: @unchecked Sendable {
         }
     }
 
+    /// Writes the pieces `next` hands out into the existing file `path` on
+    /// one handle, then closes it: one worker of `SMBPiecesWriter`, while
+    /// the creating connection holds the file open (and flushes it at the end).
+    /// `begin` is asked once connected, before the file is opened; and it's
+    /// opened before a piece is taken, so a connection that turns out dead
+    /// loses none.
+    func writeQueued(_ path: String, begin: () -> Bool, next: () -> (offset: Int64, data: Data)?) throws(SMBError) {
+        try run("write", path) { context throws(SMBError) in
+            guard begin() else { return }
+            guard let file = smb2_open(context, path, O_WRONLY) else { throw capture("write", path, context) }
+            guard var piece = next() else {
+                smb2_close(context, file)
+                return
+            }
+            let most = Int(max(64 * 1024, smb2_get_max_write_size(context)))
+            while true {
+                let failure = piece.data.withUnsafeBytes { bytes -> SMBError? in
+                    var done = 0
+                    while done < bytes.count {
+                        let put = smb2_pwrite(context, file, bytes.baseAddress!.advanced(by: done).assumingMemoryBound(to: UInt8.self),
+                                              UInt32(min(most, bytes.count - done)), UInt64(piece.offset) + UInt64(done))
+                        if put <= 0 { return capture("write", path, context, code: put == 0 ? EIO : Self.code(put)) }
+                        done += Int(put)
+                    }
+                    return nil
+                }
+                if let failure {
+                    smb2_close(context, file)
+                    throw failure
+                }
+                guard let more = next() else { break }
+                piece = more
+            }
+            guard smb2_close(context, file) == 0 else { throw capture("close", path, context) }
+        }
+    }
+
     /// Starts a new file (fails if the name exists), kept open for writing
-    /// in order: `SMBFileWriter`. Only one at a time per connection, and
-    /// nothing else on the connection meanwhile (export's own connection).
-    public func openNew(_ path: String) throws(SMBError) -> SMBFileWriter {
+    /// in order: `SMBFileWriter`. `size`: made that long at once (zeros).
+    /// Only one at a time per connection, and nothing else on the connection
+    /// meanwhile (export's own connection).
+    public func openNew(_ path: String, size: Int64? = nil) throws(SMBError) -> SMBFileWriter {
         try run("create", path) { context throws(SMBError) in
             guard let file = smb2_open(context, path, O_WRONLY | O_CREAT | O_EXCL) else { throw capture("create", path, context) }
+            if let size, smb2_ftruncate(context, file, UInt64(size)) != 0 {
+                let failure = capture("create", path, context)
+                smb2_close(context, file)
+                throw failure
+            }
             return SMBFileWriter(connection: self, path: path, file: file, number: contextNumber)
         }
     }
@@ -1030,6 +1073,11 @@ public final class SMBFileWriter: @unchecked Sendable {
     }
 
     fileprivate func forget() { file = nil }
+
+    /// Writes `data` at `offset`, wherever that is.
+    func write(_ data: Data, at offset: Int64) throws(SMBError) {
+        try connection.write(self, data, at: UInt64(offset))
+    }
 
     /// Appends `data`.
     public func write(_ data: Data) throws(SMBError) {
