@@ -424,7 +424,13 @@ final class Probe: ExportFileSystem, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     private var listings: Int
-    init(failing: String? = nil, failingReads: String? = nil, code: Int32 = EIO, removing: Bool = false, listings: Int = .max) {
+    /// Left out of the first listing, or of all.
+    private var hiding: String?
+    private let always: Bool
+    init(failing: String? = nil, failingReads: String? = nil, code: Int32 = EIO, removing: Bool = false, listings: Int = .max,
+         hiding: String? = nil, always: Bool = false) {
+        self.hiding = hiding
+        self.always = always
         self.failing = failing
         self.failingReads = failingReads
         self.code = code
@@ -438,7 +444,8 @@ final class Probe: ExportFileSystem, @unchecked Sendable {
     func names(in folder: URL) throws(FileSystemError) -> [String] {
         let left = lock.withLock { listings -= 1; return listings }
         if left < 0 { throw FileSystemError(.list, name: folder.lastPathComponent, code: ENOENT) }
-        return try base.names(in: folder)
+        let hidden = lock.withLock { defer { if !always { hiding = nil } }; return hiding }
+        return try base.names(in: folder).filter { $0 != hidden }
     }
     func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
         lock.withLock { count += 1 }

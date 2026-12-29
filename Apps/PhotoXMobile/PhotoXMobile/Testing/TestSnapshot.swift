@@ -127,6 +127,9 @@ struct TestSnapshot: Codable, Equatable {
     var exportRemoved: Int?
     var exportUnconfirmed: Int?
     var exportSecondQuestion: String?
+    var exportChecked: Int?
+    var exportCheckProblems: Int?
+    var exportAllThere: Bool?
     var exportFailure: String?
     var exportDestination: String?
     var exportAlbum: String?
@@ -188,6 +191,7 @@ struct TestSnapshot: Codable, Equatable {
             exportAlertUp = export.testAlertUp
             exportAlertsShown = export.testAlertsShown
             exportSecondQuestion = export.testSecondQuestion
+            exportAllThere = export.allThere == .yes
             exportDestination = export.destination == .photos ? "photos" : "folder"
             exportAlbum = export.album?.title
             exportAlreadyInPhotos = export.alreadyInPhotos.count
@@ -205,6 +209,10 @@ struct TestSnapshot: Codable, Equatable {
                 exportLeftOut = o.leftOut.count
                 exportRemoved = o.removed
                 exportUnconfirmed = o.unconfirmed.count
+                if case .done(let report) = o.check {
+                    exportChecked = report.checked
+                    exportCheckProblems = report.problems.count
+                }
                 exportFailure = o.failure
             case .added(let o):
                 exportState = "done"

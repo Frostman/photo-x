@@ -429,6 +429,17 @@ final class ExportModel {
         }
     }
 
+    /// Whether every file to export is in the target already, the same ones.
+    /// Never before the sidecars were looked up (the plan has none then), and
+    /// not while a score isn't on disk: the .xmp there may be older.
+    var allThere: AllThere? {
+        guard destination == .folder, !isDemo, run == .idle, sidecars != nil, sidecarProblem == nil, !scanning,
+              let check, !plan.files.isEmpty, !check.asksTwice, check.identical.count == plan.files.count else { return nil }
+        return saving || !unsaved.isEmpty ? .butUnsaved : .yes
+    }
+
+    enum AllThere { case yes, butUnsaved }
+
     /// Files an export with `choice` would copy: all but those already
     /// there and those it skips.
     func filesToCopy(_ choice: ConflictChoice) -> [PhotoFile]? { check?.files(choice) }
@@ -462,7 +473,7 @@ final class ExportModel {
         #if DEBUG
         if let lands = testScoreLands, let first = photos.first {
             testScoreLands = nil
-            if lands == "conflict", let target, target.path.hasPrefix(FileManager.default.temporaryDirectory.path) {
+            if lands == "conflict", let target, target.path.hasPrefix(FileManager.default.temporaryDirectory.path + "/") {
                 // Not a score: another photo's file lands in the target.
                 try? Data([1]).write(to: target.appending(path: "DSC00003.ARW"))
                 return
@@ -568,20 +579,60 @@ final class ExportModel {
         begin(.copying(Exporter.Progress()))
         let finished = finished
         let last = Mutex<Double>(0)
+        let show = { @Sendable [weak self] (p: Exporter.Progress) in
+            _ = Task { @MainActor in self?.progressed(.copying(p)) }
+        }
+        #if DEBUG
+        let fault = testCheckFault
+        #endif
+        // When the page first said "Checking".
+        let said = Mutex<Double?>(nil)
         Task {
-            let outcome = await BlockingIO.run {
+            let outcome = await Task.detached(priority: .userInitiated) {
                 defer { finished.signal() }
-                return Exporter.run(plan, from: folder, to: target, check: check, confirmed: confirmed, choice: choice,
-                                    read: read, write: write,
-                                    progress: { [weak self] p in
-                                        guard Self.due(p.current == nil || p.bytesDone == 0, last) else { return }
-                                        Task { @MainActor in self?.progressed(.copying(p)) }
-                                    },
-                                    shouldStop: { stop.isSet })
+                var outcome = await BlockingIO.run {
+                    Exporter.run(plan, from: folder, to: target, check: check, confirmed: confirmed, choice: choice,
+                                 read: read, write: write,
+                                 progress: { p in
+                                     guard Self.due(p.current == nil || p.bytesDone == 0, last) else { return }
+                                     show(p)
+                                 },
+                                 shouldStop: { stop.isSet })
+                }
+                guard outcome.failure == nil, !outcome.stopped, !outcome.expected.isEmpty else { return outcome }
+                #if DEBUG
+                Self.apply(fault, to: target)
+                #endif
+                // Read again and compared with what should be there. Said on
+                // the page only once it takes over a second.
+                let total = outcome.expected.count, started = ProcessInfo.processInfo.systemUptime
+                outcome.check = await ExportCheck.run(outcome.expected, in: target, using: read, progress: { done in
+                    guard ProcessInfo.processInfo.systemUptime - started >= 1, Self.due(false, last) else { return }
+                    var p = Exporter.Progress(filesDone: done, filesTotal: total)
+                    p.checking = true
+                    said.withLock { $0 = $0 ?? ProcessInfo.processInfo.systemUptime }
+                    show(p)
+                }, shouldStop: { stop.isSet })
+                return outcome
+            }.value
+            // Said for a second at least, so it doesn't flash.
+            if let since = said.withLock({ $0 }), !stop.isSet {
+                try? await Task.sleep(for: .seconds(max(0, since + 1 - ProcessInfo.processInfo.systemUptime)))
             }
             end(.copied(outcome))
         }
     }
+
+    #if DEBUG
+    /// UI tests (`-PhotoXExportCheck`): what goes wrong in the target (the
+    /// tests' own, in the temp directory) between the copy and the check.
+    var testCheckFault: String?
+
+    nonisolated private static func apply(_ fault: String?, to target: URL) {
+        guard let fault, target.path.hasPrefix(FileManager.default.temporaryDirectory.path + "/") else { return }
+        try? FileManager.default.removeItem(at: fault == "missing" ? target.appending(path: "DSC00004.HIF") : target)
+    }
+    #endif
 
     private func startAdding() {
         guard claims?.beginAddingToPhotos() ?? true else { return }
@@ -645,6 +696,8 @@ final class ExportModel {
 
     private func progressed(_ state: Run) {
         guard isRunning else { return }
+        // Several files are checked at once: their counts can cross.
+        if case .copying(let new) = state, case .copying(let old) = run, old.checking, !new.checking || new.filesDone < old.filesDone { return }
         run = state
     }
 

@@ -71,7 +71,7 @@ enum TargetPhotos {
     }
 
     /// The same moment on the camera's clock, as finely as both have it.
-    private static func same(_ a: CaptureTime, _ b: CaptureTime) -> Bool {
+    static func same(_ a: CaptureTime, _ b: CaptureTime) -> Bool {
         a.isSameSecond(as: b) && (a.subsecondDigits == nil || b.subsecondDigits == nil || a.fraction == b.fraction)
     }
 
@@ -84,16 +84,21 @@ enum TargetPhotos {
     static func reader(in target: URL, using fs: any FileSystem) -> (FileFingerprint) throws(FileSystemError) -> CaptureTime? {
         { (file) throws(FileSystemError) in
             do throws(FileSystemError) {
-                let url = target.appending(path: file.name, directoryHint: .notDirectory)
-                if PhotoFile.Role(fileName: file.name) == .raw,
-                   let time = MetadataReader.parse(prefix: try fs.read(url, offset: 0, length: rawPrefix))?.captureTime, time.subsecondDigits != nil {
-                    return time
-                }
-                return try MetadataReader.read(url, using: fs)?.captureTime
+                return try read(file.name, in: target, using: fs)
             } catch where error.cantTell {
                 return nil
             }
         }
+    }
+
+    /// The capture time of `name` in `target`; nil when it holds none.
+    static func read(_ name: String, in target: URL, using fs: any FileSystem) throws(FileSystemError) -> CaptureTime? {
+        let url = target.appending(path: name, directoryHint: .notDirectory)
+        if PhotoFile.Role(fileName: name) == .raw,
+           let time = MetadataReader.parse(prefix: try fs.read(url, offset: 0, length: rawPrefix))?.captureTime, time.subsecondDigits != nil {
+            return time
+        }
+        return try MetadataReader.read(url, using: fs)?.captureTime
     }
 }
 

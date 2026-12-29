@@ -64,6 +64,8 @@ public struct PhotoConflict: Sendable, Equatable {
 /// One exported photo against what the target has under its name.
 struct PhotoAssessment {
     var identical: [PhotoFile] = []
+    /// The same files as they are there.
+    var identicalThere: [FileFingerprint] = []
     /// Not there, and free to go when there's no conflict. With a skipped
     /// one too, unless an image is part of it: then nothing goes.
     var missing: [PhotoFile] = []
@@ -94,6 +96,7 @@ struct PhotoAssessment {
             if let found = TargetCheck.find(file, in: there) {
                 if TargetCheck.same(file.fingerprint, found) || same.contains(found) {
                     identical.append(file)
+                    identicalThere.append(found)
                     ours.insert(found.name)
                 } else {
                     differing.append(TargetCheck.Difference(ours: file.fingerprint, theirs: found))

@@ -49,3 +49,45 @@ struct ConflictQuestion: Equatable {
         return all.prefix(most - 1).joined(separator: ", ") + " and \((all.count - most + 1).formatted()) more"
     }
 }
+
+/// What the look at the target after an export found, for the result.
+struct CheckedText: Equatable {
+    static let notChecked = "not checked"
+
+    /// Everything that should be there is.
+    var good: Bool
+    /// The result's title, unless all is well (`notChecked`: not known).
+    var title: String?
+    var lines: [String]
+
+    /// nil: nothing was there to check.
+    init?(_ check: ExportCheck.Result?) {
+        switch check {
+        case nil: return nil
+        case .stopped:
+            good = false
+            title = Self.notChecked
+            lines = ["The check didn’t finish."]
+        case .couldNot(let why):
+            good = false
+            title = Self.notChecked
+            lines = ["The folder couldn’t be read again: \(why)."]
+        case .done(let report):
+            guard report.checked > 0 else { return nil }
+            let bad = report.problems.count, n = report.checked
+            let unread = report.unreadable.count
+            good = bad == 0 && unread == 0
+            title = good ? nil : bad == 0 ? "\(unread.formatted()) of \(n.formatted()) files couldn’t be checked" : "\(bad.formatted()) of \(n.formatted()) files \(bad == 1 ? "isn’t" : "aren’t") right"
+            lines = good ? [n == 1 ? "Checked: the file is there." : "Checked: all \(n.formatted()) files are there."] : []
+            for (what, names) in [("Missing", report.missing), ("Wrong size", report.wrongSize), ("Not the right image", report.wrongImage),
+                                  ("Changed during the export", report.changed),
+                                  ("Couldn’t be read, maybe in use by another app", report.unreadable)] where !names.isEmpty {
+                lines.append("\(what): \(ConflictQuestion.names(names)).")
+            }
+            if !report.otherDate.isEmpty {
+                let d = report.otherDate.count
+                lines.append("The folder didn’t keep \(d == 1 ? "the date of a file" : "the dates of \(d.formatted()) files"). The next export may ask about \(d == 1 ? "it" : "them").")
+            }
+        }
+    }
+}

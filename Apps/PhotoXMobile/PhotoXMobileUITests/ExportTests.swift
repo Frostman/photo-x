@@ -34,6 +34,9 @@ final class ExportTests: XCTestCase {
         var exportRemoved: Int?
         var exportUnconfirmed: Int?
         var exportSecondQuestion: String?
+        var exportChecked: Int?
+        var exportCheckProblems: Int?
+        var exportAllThere: Bool?
         var exportFailure: String?
         var exportDestination: String?
         var exportAlbum: String?
@@ -96,6 +99,51 @@ final class ExportTests: XCTestCase {
         return app
     }
 
+    /// Every file is in the folder already: a clear message, nothing to
+    /// export, and Check Again reads it once more. It follows the kind.
+    @MainActor
+    func testAFolderThatHasEverythingSaysSo() throws {
+        let app = try openExport(fixture(target: "complete"))
+        _ = try waitFor(app, "all there") { $0.exportAllThere == true && $0.exportIdentical == 14 }
+        let card = element(app, "export.allThere")
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Everything is already here'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'All 14 files of these 6 photos'")).firstMatch.exists)
+        let start = element(app, "export.start")
+        XCTAssertTrue(start.label.contains("Nothing to export") && !start.isEnabled, start.label)
+        XCTAssertFalse(element(app, "export.targetSummary").exists, "nothing else in the folder")
+        screenshot(app, "export-all-there")
+        app.buttons["HIF/JPG"].firstMatch.tap()
+        _ = try waitFor(app, "HIF/JPG only: 8 there, 6 others") { $0.exportKind == "compressed" && $0.exportAllThere == true && $0.exportIdentical == 8 }
+        XCTAssertTrue(element(app, "export.targetSummary").label.contains("6 other files"))
+        element(app, "export.checkAgain").tap()
+        _ = try waitFor(app, "read again") { $0.exportScanning == false && $0.exportAllThere == true }
+    }
+
+    /// Something goes wrong in the folder right after the copy: a missing
+    /// file is named, a folder that's gone says it wasn't checked.
+    @MainActor
+    func testTheCheckAfterAnExportSaysWhatsWrong() throws {
+        for (fault, title, detail) in [("missing", "1 of 14 files isn’t right", "Missing: DSC00004.HIF"),
+                                       ("gone", "14 files exported, not checked", "couldn’t be read again")] {
+            let app = try openExport(fixture(target: "empty") + ["-PhotoXExportCheck", fault])
+            _ = try waitFor(app, "folder read") { $0.exportFiles == 14 && $0.exportExisting == 0 && $0.exportBlocked == nil }
+            element(app, "export.start").tap()
+            let s = try waitFor(app, "export done") { $0.exportState == "done" }
+            XCTAssertEqual(s.exportCopied, 14)
+            XCTAssertEqual(s.exportCheckProblems, fault == "missing" ? 1 : nil)
+            let result = element(app, "export.result")
+            XCTAssertTrue(result.waitForExistence(timeout: 5))
+            XCTAssertTrue(result.label.contains(title) && result.label.contains(detail), result.label)
+            screenshot(app, "export-check-\(fault)")
+            if fault == "missing" {
+                element(app, "export.review").tap()
+                _ = try waitFor(app, "back on the page: only that file to copy") { $0.exportState == "idle" && $0.exportIdentical == 13 && $0.exportBlocked == nil }
+                XCTAssertTrue(element(app, "export.start").label.contains("Export 1 file "), element(app, "export.start").label)
+            }
+        }
+    }
+
     /// Skip or Replace always asks once more, with names; nothing is copied
     /// until then. Returns what it said.
     @MainActor @discardableResult
@@ -144,7 +192,10 @@ final class ExportTests: XCTestCase {
         XCTAssertNil(s.exportFailure)
         let result = element(app, "export.result")
         XCTAssertTrue(result.waitForExistence(timeout: 5))
-        XCTAssertTrue(result.label.contains("8 files exported"), result.label)
+        XCTAssertTrue(result.label.contains("8 files exported") && result.label.contains("Checked: all 8 files are there."), result.label)
+        XCTAssertEqual(s.exportChecked, 8)
+        XCTAssertEqual(s.exportCheckProblems, 0)
+        XCTAssertFalse(element(app, "export.review").exists)
         screenshot(app, "export-done")
 
         element(app, "export.done").tap()
@@ -160,7 +211,7 @@ final class ExportTests: XCTestCase {
         }
         let summary = element(app, "export.targetSummary")
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        XCTAssertTrue(summary.label.contains("1 already there, skipped · 1 differs · 1 other file"), summary.label)
+        XCTAssertTrue(summary.label.contains("1 of 14 already there · 1 differs · 1 other file"), summary.label)
         summary.tap()
         XCTAssertTrue(element(app, "export.targetSummary.details").waitForExistence(timeout: 5))
         screenshot(app, "export-existing-details")

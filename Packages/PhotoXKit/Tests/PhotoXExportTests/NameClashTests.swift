@@ -365,6 +365,7 @@ struct NameClashTests {
             #expect(outcome.copied == (sidecar ? 1 : 3) && outcome.identical == (sidecar ? 0 : 1))
             #expect(s.names() == ["DSC00001.HIF"] + (sidecar ? [] : ["DSC00002.ARW"]) + ["DSC00002.HIF", "DSC00002.xmp"])
             #expect(s.contents("DSC00002.xmp")?.count == (sidecar ? 10 : 30))
+            #expect(outcome.expected.map(\.fingerprint.name).sorted() == (sidecar ? ["DSC00001.HIF"] : s.names()), "each file once")
             #expect(last?.filesDone == last?.filesTotal && last?.bytesDone == last?.bytesTotal)
         }
     }

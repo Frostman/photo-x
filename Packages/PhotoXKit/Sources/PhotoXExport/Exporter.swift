@@ -142,6 +142,9 @@ public enum Exporter {
         public var bytesTotal: Int64 = 0
         /// The file being copied.
         public var current: String?
+        /// All copied: the target is being checked (`ExportCheck`), and
+        /// `filesDone` of `filesTotal` counts that.
+        public var checking = false
 
         public init(filesDone: Int = 0, filesTotal: Int = 0, bytesDone: Int64 = 0, bytesTotal: Int64 = 0, current: String? = nil) {
             self.filesDone = filesDone
@@ -182,6 +185,12 @@ public enum Exporter {
         /// being replaced its old sidecar can be gone already. For the user
         /// to review too.
         public var unfinished: [String] = []
+        /// What should be in the target now: the files copied, and those
+        /// found there already (not what the user chose to leave).
+        public var expected: [ExpectedFile] = []
+        /// The look at the target afterwards; nil when the export stopped or
+        /// failed (the next one compares anyway).
+        public var check: ExportCheck.Result?
         public var stopped = false
         /// Why the export stopped early, for the page.
         public var failure: String?
@@ -243,6 +252,7 @@ public enum Exporter {
                         if conflict.replacesImage { outcome.leftOut.append(item.stem) }
                     }
                 }
+                outcome.expected += expected(found, item)
                 if !photo.files.isEmpty { queue.append(photo) }
             }
             if outcome.stopped {
@@ -272,6 +282,9 @@ public enum Exporter {
                                 outcome.unconfirmed.append(photo.item.stem)
                             } else {
                                 outcome.identical += photo.files.count - left.count
+                                outcome.expected += expected(found, photo.item).filter { new in
+                                    !outcome.expected.contains { $0.fingerprint.name == new.fingerprint.name }
+                                }
                             }
                             state.leaveOut(photo.files.filter { !left.contains($0) })
                             photo.files = left
@@ -304,6 +317,12 @@ public enum Exporter {
         state.current = nil
         progress(state)
         return outcome
+    }
+
+    private static func expected(_ found: PhotoAssessment, _ item: ExportPlan.Item) -> [ExpectedFile] {
+        zip(found.identical, found.identicalThere).map {
+            ExpectedFile(fingerprint: $1, role: $0.role, captureTime: item.captureTime, copied: false)
+        }
     }
 
     /// One photo's files to copy, its images first.
@@ -399,7 +418,7 @@ public enum Exporter {
         let files = photo.files.map { file in
             (file: file, name: photo.replacing.flatMap { TargetCheck.find(file, in: $0.there)?.name } ?? file.name)
         }
-        var temps: [String] = []
+        var temps: [String] = [], written: [FileFingerprint] = []
         defer { for name in temps { try? folder.removeTemp(for: name) } }
         for (file, name) in files {
             if shouldStop() {
@@ -409,11 +428,12 @@ public enum Exporter {
             state.current = file.name
             progress(state)
             temps.append(name)
-            guard try stage(file, as: name, from: source, into: folder, read: read, chunk: chunk, state: &state,
-                            progress: progress, shouldStop: shouldStop) else {
+            guard let print = try stage(file, as: name, from: source, into: folder, read: read, chunk: chunk, state: &state,
+                                        progress: progress, shouldStop: shouldStop) else {
                 outcome.stopped = true
                 return
             }
+            written.append(print)
         }
 
         func leave() {
@@ -467,6 +487,7 @@ public enum Exporter {
                 temps.removeAll { $0 == name }
                 outcome.copied += 1
                 outcome.bytes += file.fingerprint.size
+                outcome.expected.append(ExpectedFile(fingerprint: written[i], role: file.role, captureTime: photo.item.captureTime, copied: true))
                 if over { outcome.replaced += 1 }
                 state.filesDone += 1
                 progress(state)
@@ -477,11 +498,12 @@ public enum Exporter {
         }
     }
 
-    /// Writes `file` to its temp file, finished but not in place; false
-    /// when stopped. The caller removes the temp file unless it's committed.
+    /// Writes `file` to its temp file, finished but not in place, and says
+    /// what it wrote (under `name`); nil when stopped. The caller removes
+    /// the temp file unless it's committed.
     private static func stage(_ file: PhotoFile, as name: String, from source: URL, into folder: any ExportFolder,
                               read: any FileSystem, chunk: Int, state: inout Progress,
-                              progress: (Progress) -> Void, shouldStop: () -> Bool) throws -> Bool {
+                              progress: (Progress) -> Void, shouldStop: () -> Bool) throws -> FileFingerprint? {
         let url = file.url(in: source)
         let fresh = try read.fingerprint(of: url)
         // A sidecar may have been saved again since it was looked up: it's
@@ -493,7 +515,7 @@ public enum Exporter {
             while offset < fresh.size {
                 if shouldStop() {
                     writer.close()
-                    return false
+                    return nil
                 }
                 let data = try read.read(url, offset: offset, length: chunk)
                 if data.isEmpty { break }
@@ -504,7 +526,7 @@ public enum Exporter {
             }
             guard offset == fresh.size else { throw changed(file.name) }
             try writer.finish(modificationTimeNanos: fresh.modificationTimeNanos)
-            return true
+            return FileFingerprint(name: name, size: fresh.size, modificationTimeNanos: fresh.modificationTimeNanos)
         } catch {
             writer.close()
             throw error

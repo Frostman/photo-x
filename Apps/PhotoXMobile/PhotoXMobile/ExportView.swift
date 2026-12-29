@@ -462,14 +462,49 @@ struct ExportView: View {
         }
     }
 
+    /// Everything is in the folder already: said clearly, not as a grey line.
+    private func allThereCard(_ there: ExportModel.AllThere) -> some View {
+        let files = model.plan.files.count, photos = model.plan.items.count, unsaved = model.unsaved.count
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: there == .yes ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(there == .yes ? .green : .orange).font(.title3)
+            VStack(alignment: .leading, spacing: 4) {
+                Group {
+                    if there == .yes {
+                        Text("Everything is already here").fontWeight(.semibold)
+                        Text("\(files == 1 ? "The file" : "All \(files.formatted()) files") of \(photos == 1 ? "this photo" : "these \(photos.formatted()) photos") \(files == 1 ? "matches" : "match") by name, size, and date or capture time.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("All files are here, but score changes aren’t saved").fontWeight(.semibold)
+                        Text("\(unsaved == 0 ? "Some photos have" : unsaved == 1 ? "1 photo has" : "\(unsaved.formatted()) photos have") changes that aren’t in the .xmp yet, so the .xmp here may be older.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                Button("Check Again") { model.rescan() }
+                    .font(.caption.weight(.semibold))
+                    .accessibilityIdentifier("export.checkAgain")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background((there == .yes ? Color.green : .orange).opacity(0.14), in: .rect(cornerRadius: 14))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("export.allThere")
+    }
+
     @ViewBuilder private func targetSummary(_ check: TargetCheck, leftovers: Int) -> some View {
-        if check.isEmpty && leftovers == 0 {
+        let all = model.allThere
+        if let all { allThereCard(all) }
+        if all != nil && Self.otherFiles(check) == 0 && leftovers == 0 {
+            EmptyView()
+        } else if check.isEmpty && leftovers == 0 {
             Text("The folder is empty.").font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("export.targetEmpty")
         } else {
             // The folded line says what happens; the details only add to it.
             let other = Self.otherFiles(check)
-            Note(text: Self.targetLine(check, leftovers: leftovers), tint: .primary, open: $targetOpen, id: "export.targetSummary") {
+            Note(text: Self.targetLine(check, of: all == nil ? model.plan.files.count : nil, leftovers: leftovers), tint: .primary, open: $targetOpen, id: "export.targetSummary") {
                 VStack(alignment: .leading, spacing: 6) {
                     if !check.identical.isEmpty {
                         Text("**Already there**: same name, size and date, images with the same capture time too.")
@@ -504,11 +539,12 @@ struct ExportView: View {
         max(0, check.existingFiles - check.identical.count - check.differing.count)
     }
 
-    /// "32 already there, skipped · 4 differ · 5 other files".
-    static func targetLine(_ check: TargetCheck, leftovers: Int) -> String {
+    /// "32 of 284 already there · 4 differ · 5 other files"; without the
+    /// first part when the card above says that all are (`total` nil).
+    static func targetLine(_ check: TargetCheck, of total: Int?, leftovers: Int) -> String {
         let other = otherFiles(check)
         var parts: [String] = []
-        if !check.identical.isEmpty { parts.append("\(check.identical.count.formatted()) already there, skipped") }
+        if let total, !check.identical.isEmpty { parts.append("\(check.identical.count.formatted()) of \(total.formatted()) already there") }
         if !check.differing.isEmpty { parts.append("\(check.differing.count.formatted()) \(check.differing.count == 1 ? "differs" : "differ")") }
         if other > 0 { parts.append("\(other.formatted()) other \(other == 1 ? "file" : "files")") }
         if parts.isEmpty { parts.append("\(leftovers) unfinished \(leftovers == 1 ? "copy" : "copies")") }
@@ -532,7 +568,8 @@ struct ExportView: View {
                 .controlSize(.large)
                 .disabled(model.blocked != nil)
                 .accessibilityIdentifier("export.start")
-                if let why = model.blocked {
+                // The card above says it already.
+                if let why = model.blocked, model.allThere != .yes {
                     Text(why).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .accessibilityIdentifier("export.blocked")
                 }
@@ -547,6 +584,9 @@ struct ExportView: View {
                     }
                 }
             }
+        case .copying(let p) where p.checking:
+            running(done: p.filesDone, total: p.filesTotal, unit: "files", doing: "Checking ", sizes: nil,
+                    fraction: Double(p.filesDone) / Double(max(p.filesTotal, 1)), current: nil, left: nil)
         case .copying(let p):
             running(done: p.filesDone, total: p.filesTotal, unit: "files",
                     sizes: "\(ExportModel.size(p.bytesDone)) of \(ExportModel.size(p.bytesTotal))",
@@ -563,17 +603,17 @@ struct ExportView: View {
         }
     }
 
-    private func running(done: Int, total: Int, unit: String, sizes: String?, fraction: Double, current: String?, left: Double?) -> some View {
+    private func running(done: Int, total: Int, unit: String, doing: String = "", sizes: String?, fraction: Double, current: String?, left: Double?) -> some View {
         VStack(spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(Text(done.formatted()).font(.title3.bold())) / \(total.formatted()) \(unit)")
+                Text("\(doing)\(Text(done.formatted()).font(.title3.bold())) / \(total.formatted()) \(unit)")
                 Spacer()
                 if let sizes { Text(sizes) }
             }
             .font(.subheadline.monospacedDigit())
             ProgressView(value: fraction)
             HStack {
-                Text(current ?? "").font(.caption.monospaced()).lineLimit(1)
+                Text(current ?? " ").font(.caption.monospaced()).lineLimit(1)
                 Spacer()
                 if let left { Text(Self.timeLeft(left)).font(.caption.monospacedDigit()) }
             }
@@ -651,9 +691,14 @@ struct ExportView: View {
             lines.append("Not touched, something changed in the folder: \(ConflictQuestion.names(o.unconfirmed)).")
         }
         if !o.unfinished.isEmpty { lines.append("Not finished, check \(o.unfinished.count == 1 ? "it" : "them") in the folder: \(ConflictQuestion.names(o.unfinished)).") }
-        return Summary(ok: ended && open.isEmpty,
-                       title: ended ? "\(files) exported · \(ExportModel.size(o.bytes))" : o.failure != nil ? "Export stopped" : "Stopped",
-                       failure: o.failure, lines: lines.filter { !$0.isEmpty }, review: !open.isEmpty)
+        var title = ended ? "\(files) exported · \(ExportModel.size(o.bytes))" : o.failure != nil ? "Export stopped" : "Stopped"
+        let checked = CheckedText(o.check)
+        if ended, let checked {
+            if let problem = checked.title { title = problem == CheckedText.notChecked ? "\(files) exported, not checked" : problem }
+            lines += checked.lines
+        }
+        let good = open.isEmpty && checked?.good != false
+        return Summary(ok: ended && good, title: title, failure: o.failure, lines: lines.filter { !$0.isEmpty }, review: !good)
     }
 
     private func addedResult(_ o: PhotosExporter.Outcome) -> Summary {
@@ -677,6 +722,7 @@ struct ExportView: View {
         }
         let files = [.replaceChanged, .replaceAll].lazy.compactMap { model.filesToCopy($0) }.first { !$0.isEmpty }
             ?? (model.check == nil ? model.plan.files : [])
+        if files.isEmpty, model.allThere != nil { return "Nothing to export" }
         let bytes = files.reduce(0) { $0 + $1.fingerprint.size }
         return "Export \(files.count.formatted()) \(files.count == 1 ? "file" : "files") · \(ExportModel.size(bytes))"
     }

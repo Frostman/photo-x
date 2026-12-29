@@ -55,11 +55,15 @@ import UniformTypeIdentifiers
 ///   sidecar but an interrupted save's temp file that's a whole sidecar
 ///   (3★ Red, keywords), and once the shoot is open it's rated 5★: its
 ///   write finds the temp file, the sidecar's only copy (Restore it).
-/// - `-PhotoXExportTarget empty|existing|clash|source`: the Export page starts
+/// - `-PhotoXExportTarget empty|existing|clash|complete|source`: the Export page starts
 ///   with a target chosen (no picker): a fresh empty folder in the app's
 ///   temp directory; one holding a copy of DSC00001.HIF (identical), a
 ///   different DSC00001.xmp and notes.txt; the same, but with another
-///   photo's DSC00002.ARW for the sidecar; or the shoot's own folder.
+///   photo's DSC00002.ARW for the sidecar; one holding every file of the
+///   shoot; or the shoot's own folder.
+/// - `-PhotoXExportCheck missing|gone`: once the files are copied, and
+///   before they're checked, DSC00004.HIF is removed from the target, or the
+///   target itself.
 /// - `-PhotoXExportScoreLands saving|unsaved|conflict`: as the Export page's
 ///   confirm alert opens (the first time), a score change lands: still being
 ///   saved, or one that couldn't be saved (the first photo's); or another
@@ -115,6 +119,7 @@ enum TestLaunch {
         var onlyCopy = false
         var exportTarget: String?
         var exportScoreLands: String?
+        var exportCheck: String?
         var exportReaskDelayMs = 0
         var photosFake = false
         var server: String?
@@ -185,6 +190,8 @@ enum TestLaunch {
                 options.exportTarget = value
             case "-PhotoXExportScoreLands":
                 if ["saving", "unsaved", "conflict"].contains(value) { options.exportScoreLands = value }
+            case "-PhotoXExportCheck":
+                if value == "missing" || value == "gone" { options.exportCheck = value }
             case "-PhotoXExportReaskDelay":
                 if let value, let ms = Int(value), (0 ... 10_000).contains(ms) { options.exportReaskDelayMs = ms }
             case "-PhotoXDemoTour":
@@ -540,6 +547,7 @@ enum TestLaunch {
     static func applyExportTarget(to model: ExportModel) {
         guard model.target == nil, let kind = current.exportTarget, kind != "none" else { return }
         model.testScoreLands = current.exportScoreLands
+        model.testCheckFault = current.exportCheck
         if kind == "source" {
             model.choose(model.folder)
             return
@@ -548,6 +556,11 @@ enum TestLaunch {
         let dir = fm.temporaryDirectory.appendingPathComponent("PhotoXExport-target", isDirectory: true)
         try? fm.removeItem(at: dir)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if kind == "complete" {
+            for name in (try? fm.contentsOfDirectory(atPath: model.folder.path)) ?? [] {
+                try? fm.copyItem(at: model.folder.appendingPathComponent(name), to: dir.appendingPathComponent(name))
+            }
+        }
         if kind == "existing" || kind == "clash" {
             try? fm.copyItem(at: model.folder.appendingPathComponent("DSC00001.HIF"), to: dir.appendingPathComponent("DSC00001.HIF"))
             // The same photo's other sidecar; or another photo's RAW.

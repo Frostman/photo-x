@@ -362,6 +362,13 @@ extension SMBServerTests {
             }.get()
         }
         let (_, first) = try await export()
+        // Checked through the server: all there, and one that isn't is seen.
+        #expect(await ExportCheck.run(first.expected, in: target, using: read) == .done({ var r = ExportCheck.Report(); r.checked = 5; return r }()))
+        let away = out.appending(path: "DSC00002.ARW"), aside = out.deletingLastPathComponent().appending(path: "away-\(outName)")
+        try FileManager.default.moveItem(at: away, to: aside)
+        guard case .done(let report) = await ExportCheck.run(first.expected, in: target, using: read) else { Issue.record("not checked"); return }
+        #expect(report.missing == ["DSC00002.ARW"] && report.problems.count == 1)
+        try FileManager.default.moveItem(at: aside, to: away)
         #expect(first.copied == 5 && first.failure == nil, "\(first)")
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).sorted() == files.map(\.name).sorted(),
                 "the files under their own names, no temp files")

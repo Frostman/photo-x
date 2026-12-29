@@ -342,6 +342,128 @@ struct ExportModelTests {
         model.close()
     }
 
+    /// "Everything is already here" only when it's true: not before the
+    /// sidecars were looked up, nor with one that differs or a score that
+    /// isn't on disk. Check Again sees a file deleted since.
+    @Test func everythingIsHereOnlyWhenItIs() async throws {
+        let f = try Folders()
+        for name in ["DSC00001.HIF", "DSC00001.ARW", "DSC00002.HIF"] { try f.write(name, 100, seed: 3) }
+        try f.write("DSC00001.xmp", 50, seed: 2)
+        for name in ["DSC00001.HIF", "DSC00001.ARW", "DSC00002.HIF"] {   // all but the sidecar
+            try FileManager.default.copyItem(at: f.source.appending(path: name), to: f.target.appending(path: name))
+        }
+        let held = HeldLookup()
+        let index = try await Indexer.index(f.source, using: LocalFileSystem())
+        let early = ExportModel(folder: f.source, photos: index.photos, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false,
+                                read: held, write: LocalFileSystem(), photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
+                                record: PhotosRecord(url: f.root.appending(path: "photos.log")))
+        try await until { held.lookups == 1 }
+        early.choose(f.target)
+        try await until { early.check != nil }
+        #expect(early.check?.identical.count == 3 && early.allThere == nil, "the sidecars aren't known yet")
+        held.release()
+        try await until { early.sidecars != nil }
+        #expect(early.allThere == nil && early.filesToCopy(.skip)?.map(\.name) == ["DSC00001.xmp"])
+        early.close()
+
+        try FileManager.default.copyItem(at: f.source.appending(path: "DSC00001.xmp"), to: f.target.appending(path: "DSC00001.xmp"))
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        #expect(model.allThere == .yes && model.blocked != nil)
+        model.kind = .compressed
+        #expect(model.allThere == .yes)
+        model.scoresChanged(scores: [:], unsaved: ["DSC00001"], saving: false, sidecarWritten: false)
+        #expect(model.allThere == .butUnsaved)
+        model.scoresChanged(scores: [:], unsaved: [], saving: true, sidecarWritten: false)
+        #expect(model.allThere == .butUnsaved)
+        model.scoresChanged(scores: [:], unsaved: [], saving: false, sidecarWritten: false)
+        #expect(model.allThere == .yes)
+        model.isDemo = true
+        #expect(model.allThere == nil)
+        model.isDemo = false
+        try FileManager.default.removeItem(at: f.target.appending(path: "DSC00002.HIF"))
+        model.rescan()
+        #expect(model.allThere == nil)
+        try await until { !model.scanning && model.check != nil }
+        #expect(model.allThere == nil && model.filesToCopy(.skip)?.map(\.name) == ["DSC00002.HIF"] && model.blocked == nil)
+        try f.write("DSC00001.xmp", 60, seed: 2)
+        model.scoresChanged(scores: [:], unsaved: [], saving: false)
+        try await until { model.sidecars != nil && model.check?.asksTwice == true }
+        #expect(model.allThere == nil)
+        model.close()
+    }
+
+    /// The result says what the look at the folder afterwards found.
+    @Test func theResultSaysWhatTheCheckFound() async throws {
+        let f = try Folders()
+        try f.write("DSC00001.HIF", 100)
+        try f.write("DSC00001.xmp", 50, seed: 2)
+        let model = try await model(f)
+        model.choose(f.target)
+        try await until { model.check != nil }
+        model.start(.skip)
+        try await until { model.isDone }
+        guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
+        #expect(outcome.check == .done(with(ExportCheck.Report()) { $0.checked = 2 }))
+        model.close()
+        let good = CheckedText(outcome.check)
+        #expect(good?.good == true && good?.title == nil && good?.lines == ["Checked: all 2 files are there."])
+        #expect(CheckedText(nil) == nil && CheckedText(.done(.init())) == nil)
+        let bad = CheckedText(.done(with(ExportCheck.Report()) {
+            $0.checked = 284
+            $0.missing = ["a", "b"]
+            $0.wrongSize = ["c"]
+        }))
+        #expect(bad?.good == false && bad?.title == "3 of 284 files aren’t right" && bad?.lines == ["Missing: a, b.", "Wrong size: c."])
+        let dates = CheckedText(.done(with(ExportCheck.Report()) {
+            $0.checked = 3
+            $0.otherDate = ["a.xmp"]
+        }))
+        #expect(dates?.good == true && dates?.lines.count == 2)
+        let locked = CheckedText(.done(with(ExportCheck.Report()) {
+            $0.checked = 9
+            $0.unreadable = ["a"]
+        }))
+        #expect(locked?.good == false && locked?.title == "1 of 9 files couldn’t be checked" && locked?.lines.count == 1)
+        #expect(CheckedText(.stopped)?.good == false && CheckedText(.couldNot("Input/output error"))?.title == CheckedText.notChecked)
+    }
+
+    /// Stop while the folder is being checked: the copies stay, and the
+    /// result says they weren't checked. A slow check is said on the page,
+    /// for a second at least.
+    @Test func theCheckCanBeStoppedAndIsSaidWhenSlow() async throws {
+        let f = try Folders()
+        for i in 1 ... 24 { try f.write(String(format: "DSC%05d.HIF", i), 100, seed: UInt8(i)) }
+        for stops in [true, false] {
+            try? FileManager.default.removeItem(at: f.target)
+            try FileManager.default.createDirectory(at: f.target, withIntermediateDirectories: true)
+            let model = try await model(f, read: SlowTarget(target: f.target, delay: 0.5))
+            model.choose(f.target)
+            try await until { model.check != nil }
+            model.start(.skip)
+            // 24 files, 8 at a time, half a second each: 1.5 s.
+            try await until { if case .copying(let p) = model.run { p.checking } else { false } }
+            let said = ContinuousClock.now
+            if stops { model.requestStop() }
+            try await until { model.isDone }
+            guard case .copied(let outcome) = model.run else { Issue.record("not copied"); return }
+            #expect(outcome.copied == 24 && !outcome.stopped && f.names().count == 24)
+            if stops {
+                #expect(outcome.check == .stopped)
+            } else {
+                #expect(outcome.check == .done(with(ExportCheck.Report()) { $0.checked = 24 }) && ContinuousClock.now - said > .milliseconds(900))
+            }
+            model.close()
+        }
+    }
+
+    private func with<T>(_ value: T, _ change: (inout T) -> Void) -> T {
+        var value = value
+        change(&value)
+        return value
+    }
+
     /// What the second question says for each choice.
     @Test func theSecondQuestionNamesWhatHappens() async throws {
         let f = try Folders()
@@ -516,6 +638,19 @@ final class HeldLookup: ExportFileSystem, @unchecked Sendable {
     func withExportFolder<T>(_ target: URL, from source: URL, _ body: (any ExportFolder) throws -> T) throws -> T {
         try base.withExportFolder(target, from: source, body)
     }
+}
+
+/// The real file system, slow to look at files in `target`.
+struct SlowTarget: FileSystem {
+    let base = LocalFileSystem()
+    let target: URL
+    let delay: Double
+    func names(in folder: URL) throws(FileSystemError) -> [String] { try base.names(in: folder) }
+    func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
+        if file.path.hasPrefix(target.path) { Thread.sleep(forTimeInterval: delay) }
+        return try base.fingerprint(of: file)
+    }
+    func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data { try base.read(file, offset: offset, length: length) }
 }
 
 /// The real file system, noting the dispatch queue of every call.
