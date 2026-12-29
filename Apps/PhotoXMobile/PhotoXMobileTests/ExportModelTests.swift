@@ -898,3 +898,10 @@ struct SmallDisk: ExportFileSystem {
         func sync() throws { try inner.sync() }
     }
 }
+
+/// The page's words for photos stay as they were, and fit clips.
+struct ExportNounTests {
+    @Test func words() {
+        #expect(ExportNoun.photo.count(1) == "1 photo" && ExportNoun.clip.count(3) == "3 clips" && ExportNoun.item.many == "items")
+    }
+}

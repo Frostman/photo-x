@@ -20,6 +20,11 @@ final class VideoTests: XCTestCase {
         var clipShowsFull: Bool?
         var clipSound: Bool?
         var clipFocus: Bool?
+        var exportFiles: Int?
+        var exportState: String?
+        var exportCopied: Int?
+        var exportChecked: Int?
+        var exportAllThere: Bool?
     }
 
     @MainActor
@@ -194,5 +199,33 @@ final class VideoTests: XCTestCase {
         _ = try snapshot(app) { $0.clipFocus == false }
         element(app, "details.afToggle").tap()
         _ = try snapshot(app) { $0.clipFocus == true }
+    }
+
+    /// Export copies every file of each clip, and says so in clips.
+    @MainActor
+    func testExportCopiesEveryFileOfAClip() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "videos:m4root:3", "-PhotoXExportTarget", "empty"]
+        app.launch()
+        let export = element(app, "grid.export")
+        XCTAssertTrue(export.waitForExistence(timeout: 30))
+        export.tap()
+        // Three clips, each with its thumbnail and XML, one with a proxy.
+        _ = try snapshot(app) { $0.exportFiles == 10 }
+        XCTAssertTrue(element(app, "export.photos").label.contains("clips"), element(app, "export.photos").label)
+        XCTAssertTrue(element(app, "export.clipFiles").exists)
+        XCTAssertFalse(element(app, "export.kind").exists, "no RAW or HIF/JPG to choose")
+        XCTAssertFalse(element(app, "export.destination").exists, "Photos takes no clips")
+        shot(app, "videos-export")
+        let start = element(app, "export.start")
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        for _ in 0 ..< 40 where !start.isEnabled { Thread.sleep(forTimeInterval: 0.25) }
+        XCTAssertTrue(start.label.contains("10 files"), start.label)
+        start.tap()
+        _ = try snapshot(app) { $0.exportState == "done" && $0.exportCopied == 10 && $0.exportChecked == 10 }
+        XCTAssertTrue(element(app, "export.result").label.contains("10 files exported"), element(app, "export.result").label)
+        shot(app, "videos-exported")
+        element(app, "export.done").tap()
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
     }
 }

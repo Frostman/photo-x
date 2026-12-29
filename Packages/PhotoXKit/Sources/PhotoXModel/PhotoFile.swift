@@ -61,4 +61,7 @@ public struct PhotoFile: Sendable, Hashable, Codable {
 extension PhotoFile.Role {
     /// One of a photo's images: the RAW or the HIF/JPG.
     public var isImage: Bool { self == .raw || self == .compressed }
+    /// What the photo or clip is: an image, or a clip's full video. The
+    /// other files only go with it.
+    public var isMain: Bool { isImage || self == .video }
 }

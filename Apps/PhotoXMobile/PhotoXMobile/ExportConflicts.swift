@@ -14,9 +14,9 @@ struct ConflictQuestion: Equatable {
 
     /// The second question, for `choice` on what the first one showed.
     /// `changes`: what differs in the .xmp files, when it was read.
-    init(_ check: TargetCheck, choice: ConflictChoice, target: String, changes: [SidecarChange]? = nil) {
+    init(_ check: TargetCheck, choice: ConflictChoice, target: String, changes: [SidecarChange]? = nil, noun: ExportNoun = .photo) {
         // Only when it can say what changes; else the files are named below.
-        if let ratings = RatingsText(check, changes), changes?.count == ratings.n, choice != .skip {
+        if let ratings = RatingsText(check, changes, noun: noun), changes?.count == ratings.n, choice != .skip {
             self.choice = choice
             replaces = true
             title = "Update \(ratings.count) in “\(target)”?"
@@ -30,7 +30,7 @@ struct ConflictQuestion: Equatable {
         var parts: [String] = []
         if !changed.isEmpty { parts.append("Overwritten: \(Self.names(changed)).") }
         if !others.isEmpty {
-            parts.append("\(others.count == 1 ? "A different photo is" : "\(others.count.formatted()) different photos are") replaced: \(Self.names(others.map(\.stem))).")
+            parts.append("\(others.count == 1 ? "A different \(noun.one) is" : "\(others.count.formatted()) different \(noun.many) are") replaced: \(Self.names(others.map(\.stem))).")
         }
         let removed = going.flatMap(\.removed)
         if !removed.isEmpty { parts.append("Deleted, \(removed.count == 1 ? "its old sidecar" : "their old sidecars"): \(Self.names(removed)).") }
@@ -73,8 +73,8 @@ struct CheckedText: Equatable {
     var title: String?
     var lines: [String]
 
-    /// nil: nothing was there to check.
-    init?(_ check: ExportCheck.Result?) {
+    /// nil: nothing was there to check. `clips`: videos were exported.
+    init?(_ check: ExportCheck.Result?, clips: Bool = false) {
         switch check {
         case nil: return nil
         case .stopped:
@@ -92,7 +92,7 @@ struct CheckedText: Equatable {
             good = bad == 0 && unread == 0
             title = good ? nil : bad == 0 ? "\(unread.formatted()) of \(n.formatted()) files couldn’t be checked" : "\(bad.formatted()) of \(n.formatted()) files \(bad == 1 ? "isn’t" : "aren’t") right"
             lines = good ? [n == 1 ? "Checked: the file is there." : "Checked: all \(n.formatted()) files are there."] : []
-            for (what, names) in [("Missing", report.missing), ("Wrong size", report.wrongSize), ("Not the right image", report.wrongImage),
+            for (what, names) in [("Missing", report.missing), ("Wrong size", report.wrongSize), (clips ? "Not the right file" : "Not the right image", report.wrongImage),
                                   ("Changed during the export", report.changed),
                                   ("Couldn’t be read, maybe in use by another app", report.unreadable)] where !names.isEmpty {
                 lines.append("\(what): \(ConflictQuestion.names(names)).")
@@ -115,13 +115,15 @@ struct RatingsText: Equatable {
     /// Photos exported, all there; or how many files are new.
     let photos: Int
     let newFiles: Int
+    let noun: ExportNoun
 
     /// nil when anything else differs, or nothing does.
-    init?(_ check: TargetCheck?, _ changes: [SidecarChange]?, photos: Int = 0) {
+    init?(_ check: TargetCheck?, _ changes: [SidecarChange]?, photos: Int = 0, noun: ExportNoun = .photo) {
         guard let check, check.onlySidecarsDiffer, check.sameNamed.isEmpty else { return nil }
         n = check.sidecarPairs.count
         self.changes = changes
         self.photos = photos
+        self.noun = noun
         onlyScores = Self.onlyScores(changes)
         newFiles = check.files(.skip).count
     }
@@ -142,7 +144,7 @@ struct RatingsText: Equatable {
     var differ: String { "\(count) \(n == 1 ? "is" : "are") different" }
 
     /// "All 60 photos are already here".
-    var allHere: String { photos == 1 ? "The photo is already here" : "All \(photos.formatted()) photos are already here" }
+    var allHere: String { photos == 1 ? "The \(noun.one) is already here" : "All \(noun.count(photos)) are already here" }
 
     /// The first question.
     func question(_ target: String) -> String { newFiles > 0 ? "Export into “\(target)”?" : "Update \(onlyScores ? "ratings" : ".xmp files") in “\(target)”?" }
@@ -153,7 +155,7 @@ struct RatingsText: Equatable {
         return n == 1 ? "It also has edits yours doesn’t." : "\(lost.formatted()) of them also \(lost == 1 ? "has" : "have") edits yours \(lost == 1 ? "doesn’t" : "don’t")."
     }
     var message: String {
-        let there = newFiles == 0 ? photos == 1 ? "The photo is already there." : "All \(photos.formatted()) photos are already there."
+        let there = newFiles == 0 ? photos == 1 ? "The \(noun.one) is already there." : "All \(noun.count(photos)) are already there."
             : "\(newFiles.formatted()) new \(newFiles == 1 ? "file is" : "files are") copied."
         let what = onlyScores ? "a different rating or label" : "a different .xmp (rating, label or other edits)"
         return "\(there) \(n.formatted()) \(newFiles == 0 ? "" : "already there ")\(n == 1 ? "has" : "have") \(what)." + (alsoLost.map { " " + $0 } ?? "")
@@ -170,7 +172,7 @@ struct RatingsText: Equatable {
             if changes.count > most { lines.append("and \((changes.count - most).formatted()) more, all listed on the page under Details") }
             if let lost = Self.lost(changes) { lines.append(lost) }
         }
-        lines.append("The photos \(newFiles > 0 ? "already there " : "")aren’t touched. This can’t be undone.")
+        lines.append("The \(noun.many) \(newFiles > 0 ? "already there " : "")aren’t touched. This can’t be undone.")
         if newFiles > 0 { lines.append("\(newFiles.formatted()) new \(newFiles == 1 ? "file is" : "files are") copied too.") }
         return lines
     }

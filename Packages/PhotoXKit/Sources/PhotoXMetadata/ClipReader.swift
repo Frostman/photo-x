@@ -20,6 +20,7 @@ public enum ClipReader {
     public static func header(_ file: URL, size: Int64, info: URL? = nil, using fs: some FileSystem) throws(FileSystemError) -> ClipHeader? {
         guard let movie = try MovieFile.read(file, size: size, using: fs), let video = movie.video, video.seconds <= MovieFile.longest else { return nil }
         var described = movie.description.flatMap(ClipDescription.init)
+        let ownID = described?.clipID != nil
         if described == nil, let info {
             described = (try? fs.read(info, offset: 0, length: maxDescription)).flatMap(ClipDescription.init)
         }
@@ -35,6 +36,7 @@ public enum ClipReader {
                             bitDepth: video.bitDepth, chroma: video.chroma, sound: movie.sound?.format,
                             gamma: described?.gamma, primaries: described?.primaries,
                             clipID: described?.clipID.map(digest))
+        clip.idInFile = ownID
         // The first frame's record. Not worth failing the clip for.
         if let places = movie.frameData?.places, let at = places.offset(of: 0), places.size <= maxRecord,
            let bytes = try? fs.read(file, offset: at, length: places.size), let first = FrameData([UInt8](bytes)) {
@@ -47,7 +49,13 @@ public enum ClipReader {
     /// Only the recording's ID (`ClipInfo.clipID`): what tells whether
     /// a proxy is this clip's.
     public static func clipID(_ file: URL, size: Int64, using fs: some FileSystem) throws(FileSystemError) -> String? {
-        try MovieFile.read(file, size: size, using: fs)?.description.flatMap(ClipDescription.init)?.clipID.map(digest)
+        try identity(file, size: size, using: fs)?.clipID
+    }
+
+    /// What the MP4 itself says it's a recording of: its ID, and when it
+    /// started (to the second). Two small reads; nil when it says nothing.
+    public static func identity(_ file: URL, size: Int64, using fs: some FileSystem) throws(FileSystemError) -> (clipID: String?, captureTime: CaptureTime?)? {
+        try MovieFile.read(file, size: size, using: fs)?.description.flatMap(ClipDescription.init).map { ($0.clipID.map(digest), $0.captureTime) }
     }
 
     static let maxDescription = 1 << 20

@@ -67,11 +67,57 @@ import Testing
         #expect(viewer.photoWidth == 640, "the full video's width, not the thumbnail's or the proxy's")
     }
 
-    @Test func clipsArentExportedYet() async throws {
-        let (window, _, url) = try await open(.m4root)
-        defer { window.close(); try? FileManager.default.removeItem(at: url) }
+    /// Export from `M4ROOT`: every file of every clip into one folder; not
+    /// into the card, and Photos isn't offered.
+    @Test func clipsAreExportedWithAllTheirFiles() async throws {
+        let (window, shoot, url) = try await open(.m4root)
+        let target = FileManager.default.temporaryDirectory.appending(path: "VideoShootTests-target-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        defer { window.close(); try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(at: target) }
+        func until(_ what: String, _ done: () -> Bool) async throws {
+            let start = ContinuousClock.now
+            while !done() {
+                guard ContinuousClock.now - start < .seconds(10) else {
+                    Issue.record("never: \(what)")
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        #expect(await window.score(.setRating(Rating(4)!), photo: shoot.index.photos[1].id))
+        await window.app.queue.idle()
         window.openExport()
-        #expect(window.export == nil)
+        let export = try #require(window.export)
+        #expect(export.noun == .clip && export.hasClips)
+        export.choose(url.appending(path: "CLIP"))
+        try await until("refused") { !export.scanning }
+        #expect(export.sameFolder && export.blocked == "Choose another folder.")
+        export.choose(target)
+        try await until("read") { export.blocked == nil }
+        export.start(.skip)
+        try await until("done") { export.isDone }
+        guard case .copied(let outcome) = export.run else {
+            Issue.record("\(export.run)")
+            return
+        }
+        #expect(outcome.failure == nil && outcome.leftOut.isEmpty)
+        var expected: Set<String> = []
+        for folder in ["CLIP", "SUB", "THMBNL"] {
+            for file in try FileManager.default.contentsOfDirectory(at: url.appending(path: folder), includingPropertiesForKeys: nil) {
+                expected.insert(file.lastPathComponent)
+                #expect(try Data(contentsOf: file) == Data(contentsOf: target.appending(path: file.lastPathComponent)), "\(file.lastPathComponent)")
+            }
+        }
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: target.path)) == expected && expected.contains("C0002.xmp") && expected.contains("C0002S03.MP4"))
+        guard case .done(let report)? = outcome.check else {
+            Issue.record("not checked: \(String(describing: outcome.check))")
+            return
+        }
+        #expect(report.checked == expected.count && report.problems.isEmpty)
+        // Again: it's all there.
+        export.review()
+        try await until("read again") { export.allThere == .yes }
+        window.closeExport()
     }
 
     @Test func aFolderWithoutClipsSaysWhatToOpen() async throws {

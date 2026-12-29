@@ -11,19 +11,28 @@ public struct ExpectedFile: Sendable, Equatable {
     public var role: PhotoFile.Role
     /// The photo's, for an image; nil when it isn't known.
     public var captureTime: CaptureTime?
+    /// A clip's, for any of its files but the sidecar; nil when its MP4
+    /// holds none.
+    public var clipID: String?
     /// Copied by this export (or found there already).
     public var copied: Bool
 
-    public init(fingerprint: FileFingerprint, role: PhotoFile.Role, captureTime: CaptureTime?, copied: Bool) {
+    public init(fingerprint: FileFingerprint, role: PhotoFile.Role, captureTime: CaptureTime?, clipID: String? = nil, copied: Bool) {
         self.fingerprint = fingerprint
         self.role = role
         self.captureTime = role.isImage ? captureTime : nil
+        self.clipID = role == .sidecar ? nil : clipID
         self.copied = copied
     }
+
+    /// Something in the file says what it is.
+    var tells: Bool { captureTime != nil || clipID != nil && (role == .video || role == .proxy) }
+    /// Known to be the same file under any date (`TargetPhotos.own`).
+    var isSureWithoutDate: Bool { captureTime?.subsecondDigits != nil || clipID != nil }
 }
 
 /// The look at the target after an export: every file that should be there
-/// is looked up again, and every image's capture time read. It only reads.
+/// is looked up again, and every image's capture time (a video's ID) read. It only reads.
 /// It doesn't compare contents, so it's called checked, never verified.
 public enum ExportCheck {
     /// What it found; names as they are in the target.
@@ -31,7 +40,8 @@ public enum ExportCheck {
         public var checked = 0
         public var missing: [String] = []
         public var wrongSize: [String] = []
-        /// Images whose capture time isn't the photo's, or that hold none.
+        /// Images whose capture time isn't the photo's, and videos whose ID
+        /// isn't the clip's, or that hold none.
         public var wrongImage: [String] = []
         /// There before the export, and changed while it ran.
         public var changed: [String] = []
@@ -152,10 +162,10 @@ public enum ExportCheck {
         }
         do throws(FileSystemError) {
             let theirs = try fs.fingerprint(of: target.appending(path: name, directoryHint: .notDirectory))
-            var time: CaptureTime?
-            if theirs.size == file.fingerprint.size, file.captureTime != nil { time = try TargetPhotos.read(name, in: target, using: fs) }
+            var identity: FileIdentity?
+            if theirs.size == file.fingerprint.size, file.tells { identity = try TargetPhotos.read(theirs, in: target, using: fs) }
             report.checked += 1
-            compare(file, theirs, time, &report)
+            compare(file, theirs, identity, &report)
         } catch where error.code == ENOENT {
             report.checked += 1
             report.missing.append(name)
@@ -165,19 +175,21 @@ public enum ExportCheck {
         }
     }
 
-    private static func compare(_ file: ExpectedFile, _ theirs: FileFingerprint, _ time: CaptureTime?, _ report: inout Report) {
+    private static func compare(_ file: ExpectedFile, _ theirs: FileFingerprint, _ identity: FileIdentity?, _ report: inout Report) {
         let name = file.fingerprint.name
         guard theirs.size == file.fingerprint.size else { return report.wrongSize.append(name) }
         if let ours = file.captureTime {
             // One without a time, where ours has one, isn't the photo.
-            guard let time, TargetPhotos.same(ours, time) else { return report.wrongImage.append(name) }
+            guard let time = identity?.captureTime, TargetPhotos.same(ours, time) else { return report.wrongImage.append(name) }
+        } else if file.tells, identity?.clipID != file.clipID {
+            return report.wrongImage.append(name)
         }
         guard !file.fingerprint.sameContents(as: theirs) else { return }
         // Another date: a file that was there already was changed. For a
         // copy it only matters where the capture time can't stand in for it.
         if !file.copied {
             report.changed.append(name)
-        } else if file.captureTime?.subsecondDigits == nil {
+        } else if !file.isSureWithoutDate {
             report.otherDate.append(name)
         }
     }

@@ -50,6 +50,9 @@ public enum ExportName {
 public protocol ExportFolder: AnyObject {
     /// Free space on the target's volume, in bytes.
     func availableBytes() throws -> Int64
+    /// The largest file its format takes; nil when that's not known, or no
+    /// file comes near it.
+    var largestFile: Int64? { get }
     /// Starts writing `name`, `size` bytes, into this run's temp file for
     /// it. The file itself isn't touched until `commit`.
     func begin(_ name: String, size: Int64) throws -> any ExportFileWriter
@@ -66,6 +69,10 @@ public protocol ExportFolder: AnyObject {
     func removeSidecar(_ name: String) throws
     /// Flushes the folder itself, so the renames are on the device.
     func sync() throws
+}
+
+extension ExportFolder {
+    public var largestFile: Int64? { nil }
 }
 
 /// What `ExportFolder.commit` did.
@@ -227,6 +234,14 @@ final class LocalExportFolder: ExportFolder {
         var s = statfs()
         guard fstatfs(fd, &s) == 0 else { throw FileSystemError(.volume, name: ".", code: errno) }
         return Self.bytes(blocks: s.f_bavail, of: s.f_bsize)
+    }
+
+    /// FAT32 (`msdos`): a byte under 4 GiB.
+    var largestFile: Int64? {
+        var s = statfs()
+        guard fstatfs(fd, &s) == 0 else { return nil }
+        let format = withUnsafeBytes(of: &s.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return format == "msdos" ? (4 << 30) - 1 : nil
     }
 
     /// `blocks` × `size`, capped (some network volumes report made-up counts).

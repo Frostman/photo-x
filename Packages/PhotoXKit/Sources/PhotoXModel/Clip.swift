@@ -46,6 +46,12 @@ public enum ClipFileName: Sendable, Equatable {
     /// The clip `stem` would be a proxy of (`C0001` for `C0001S03`).
     public static func proxied(by stem: String) -> String? { base(of: stem, letter: "s") }
 
+    /// The clip whose side file (proxy, thumbnail or description) has the
+    /// name `stem`, whatever its extension.
+    public static func clip(ofSide stem: String) -> String? {
+        ["s", "t", "m"].lazy.compactMap { base(of: stem, letter: $0) }.first
+    }
+
     /// `stem` without a side file's ending: `letter` and two digits.
     private static func base(of stem: String, letter: Character) -> String? {
         let end = stem.suffix(3)
@@ -83,6 +89,8 @@ public struct ClipInfo: Sendable, Hashable, Codable {
     /// Names the recording, the same for a clip and its proxy, as a digest:
     /// the ID in the file has the camera's in it.
     public var clipID: String?
+    /// The MP4 itself holds the ID (else it's from the camera's XML beside it).
+    public var idInFile = false
 
     public init(duration: Double, frameRate: Double? = nil, captureFrameRate: Double? = nil, pixelSize: PixelSize? = nil,
                 codec: String? = nil, bitDepth: Int? = nil, chroma: Int? = nil, sound: String? = nil,

@@ -686,8 +686,7 @@ final class WindowModel {
 
     /// Opens the Export page for the photos the grid shows now.
     func openExport() {
-        // Export doesn't copy a clip's files yet.
-        guard case .shoot(let shoot) = screen, shoot.clips == 0, export == nil, closePrompt == nil else { return }
+        guard case .shoot(let shoot) = screen, export == nil, closePrompt == nil else { return }
         let photos = shoot.shownPhotos
         let state = Self.exportScores(photos, in: shoot)
         export = ExportModel(folder: shoot.folder, photos: photos, filter: shoot.filter,

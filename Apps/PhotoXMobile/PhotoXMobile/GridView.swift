@@ -221,7 +221,7 @@ struct GridView: View {
             }
             .visibilityPriority(.low)
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }.disabled(shoot.clips > 0)
+                Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
                     .disabled(shoot.shown.isEmpty || asking)
                     .accessibilityIdentifier("grid.export")
             }
@@ -282,7 +282,7 @@ struct GridView: View {
         let viewButtons = HStack(spacing: 8) {
             burstButton
             FilterButton(shoot: shoot)
-            Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }.disabled(shoot.clips > 0)
+            Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
                 .disabled(shoot.shown.isEmpty)

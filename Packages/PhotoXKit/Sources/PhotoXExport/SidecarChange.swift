@@ -106,5 +106,5 @@ extension TargetCheck {
 
     /// The photos are the same ones, and only sidecars differ: nothing to
     /// say about photos.
-    public var onlySidecarsDiffer: Bool { !conflicts.isEmpty && conflicts.allSatisfy { $0.kind == .changed && !$0.replacesImage } }
+    public var onlySidecarsDiffer: Bool { !conflicts.isEmpty && conflicts.allSatisfy(\.isOnlySidecar) }
 }

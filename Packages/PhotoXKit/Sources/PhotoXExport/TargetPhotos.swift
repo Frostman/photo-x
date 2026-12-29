@@ -18,6 +18,66 @@ enum TargetName {
     }
 }
 
+/// Which exported photo or clip a file in the target belongs to, by its
+/// name: a clip's side files (`C0001S03.MP4`, `C0001T01.JPG`,
+/// `C0001M01.XML`), and anything else under those names (`C0001T01.xmp`,
+/// another photo's `C0001T01.ARW`), go with it while that clip is exported:
+/// ours would land beside them. Otherwise a `…T01.JPG` is somebody's photo.
+struct TargetNames: Sendable {
+    /// Every item's key, and those of clips.
+    private let keys: Set<String>
+    private let clips: Set<String>
+
+    init(_ items: [ExportPlan.Item]) {
+        keys = Set(items.map(\.key))
+        clips = Set(items.filter(\.isClip).map(\.key))
+    }
+
+    /// `TargetName.stem`, or the exported clip it's a side file of.
+    func stem(_ name: String) -> String {
+        let stem = TargetName.stem(name)
+        guard !clips.isEmpty else { return stem }
+        // `C0001.MP4.xmp`, as some apps name a sidecar; a video that isn't
+        // exported keeps its own.
+        if PhotoFile.Role(fileName: name) == .sidecar, case .video(let video)? = ClipFileName(String(name.dropLast(4))),
+           let clip = clip(video.lowercased()) { return clip }
+        return clip(stem) ?? stem
+    }
+
+    /// The exported clip with this stem, or with a side file of it.
+    private func clip(_ stem: String) -> String? {
+        if keys.contains(stem) { return clips.contains(stem) ? stem : nil }
+        return ClipFileName.clip(ofSide: stem).flatMap { clips.contains($0) ? $0 : nil }
+    }
+
+    /// The exported clip `name` is a proxy, thumbnail or description of; nil
+    /// for any other file, and for one that's an exported photo or clip itself.
+    func side(_ name: String) -> String? {
+        guard !clips.isEmpty, !keys.contains(TargetName.stem(name)) else { return nil }
+        let clip: String? = switch ClipFileName(name) {
+        case .thumbnail(let clip)?, .info(let clip)?: clip
+        case .video(let stem)?: ClipFileName.proxied(by: stem)
+        case nil: nil
+        }
+        return clip.map { $0.lowercased() }.flatMap { clips.contains($0) ? $0 : nil }
+    }
+
+    /// Whether what's in `name` tells whose it is: an image of an exported
+    /// photo, a video of an exported clip.
+    func tells(_ name: String) -> Bool {
+        let key = stem(name)
+        guard keys.contains(key) else { return false }
+        if clips.contains(key) { return if case .video? = ClipFileName(name) { true } else { false } }
+        return PhotoFile.Role(fileName: name)?.isImage == true
+    }
+}
+
+/// What a file in the target says it is.
+struct FileIdentity: Sendable, Equatable {
+    var captureTime: CaptureTime?
+    var clipID: String?
+}
+
 /// Whose the files under the exported photos' names in the target are.
 public struct TargetOwners: Sendable, Equatable {
     /// IDs of photos whose name another photo has there.
@@ -40,15 +100,16 @@ enum TargetPhotos {
     /// speaks against it; a lone sidecar, or anything that can't be told, is
     /// another photo's (nil). Every image's capture time is compared, also
     /// when name, size and date match; without one, size and date decide.
-    /// `captureTime` reads one from a file in the target. Returns the images
+    /// `identity` reads it from a file in the target. Returns the images
     /// that are the same file under another date.
-    static func own(_ item: ExportPlan.Item, there: [FileFingerprint],
-                    captureTime: (FileFingerprint) throws(FileSystemError) -> CaptureTime?) throws(FileSystemError) -> Set<FileFingerprint>? {
+    static func own(_ item: ExportPlan.Item, there: [FileFingerprint], names: TargetNames,
+                    identity: (FileFingerprint) throws(FileSystemError) -> FileIdentity?) throws(FileSystemError) -> Set<FileFingerprint>? {
+        if item.isClip { return try ownClip(item, there: there, names: names, identity: identity) }
         var shown = false, shifted: Set<FileFingerprint> = []
         for theirs in there {
             let known = item.images.first { $0.name.lowercased() == theirs.name.lowercased() }
             guard let role = known?.role ?? PhotoFile.Role(fileName: theirs.name), role.isImage else { continue }
-            let time = item.captureTime == nil ? nil : try captureTime(theirs)
+            let time = item.captureTime == nil ? nil : try identity(theirs)?.captureTime
             if let ours = known?.fingerprint, ours.sameContents(as: theirs) {
                 if let a = item.captureTime, let b = time, !same(a, b) { return nil }
             } else {
@@ -70,6 +131,42 @@ enum TargetPhotos {
         return shown ? shifted : nil
     }
 
+    /// The same for a clip: the full video there decides. The ID the camera
+    /// writes into it, when both have one; else the same size with the same
+    /// date or start time (whole seconds). A photo under the name, or side
+    /// files alone, are another's. Once the ID shows it's this clip, its
+    /// side files of the same size are the same files too, whatever their
+    /// date (a proxy by its own ID).
+    private static func ownClip(_ item: ExportPlan.Item, there: [FileFingerprint], names: TargetNames,
+                                identity: (FileFingerprint) throws(FileSystemError) -> FileIdentity?) throws(FileSystemError) -> Set<FileFingerprint>? {
+        guard let ours = item.images.first?.fingerprint else { return nil }
+        var shown = false, proven = false, shifted: Set<FileFingerprint> = []
+        for theirs in there where names.side(theirs.name) == nil {
+            guard case .video? = ClipFileName(theirs.name) else {
+                if PhotoFile.Role(fileName: theirs.name)?.isImage == true { return nil }
+                continue
+            }
+            let id = try identity(theirs)
+            if let a = item.clipID, let b = id?.clipID {
+                guard a == b else { return nil }
+                proven = true
+                if ours.size == theirs.size, !ours.sameContents(as: theirs) { shifted.insert(theirs) }
+            } else {
+                let sameTime: Bool? = item.captureTime.flatMap { a in (id?.captureTime).map { same(a, $0) } }
+                guard ours.size == theirs.size, sameTime ?? ours.sameContents(as: theirs) else { return nil }
+            }
+            shown = true
+        }
+        guard shown else { return nil }
+        for theirs in there where proven && names.side(theirs.name) != nil {
+            guard let ours = item.files.first(where: { $0.name.lowercased() == theirs.name.lowercased() }),
+                  ours.fingerprint.size == theirs.size, !ours.fingerprint.sameContents(as: theirs) else { continue }
+            if ours.role == .proxy { guard try identity(theirs)?.clipID == item.clipID else { continue } }
+            shifted.insert(theirs)
+        }
+        return shifted
+    }
+
     /// The same moment on the camera's clock, as finely as both have it.
     static func same(_ a: CaptureTime, _ b: CaptureTime) -> Bool {
         a.isSameSecond(as: b) && (a.subsecondDigits == nil || b.subsecondDigits == nil || a.fraction == b.fraction)
@@ -79,26 +176,30 @@ enum TargetPhotos {
     /// camera file measured): a small read, since a folder can hold thousands.
     static let rawPrefix = 16 * 1024
 
-    /// Reads capture times from the files in `target` (read only). Not a
-    /// photo of the shoot: those the indexer alone reads.
-    static func reader(in target: URL, using fs: any FileSystem) -> (FileFingerprint) throws(FileSystemError) -> CaptureTime? {
+    /// Reads what the files in `target` are (read only). Not a photo of the
+    /// shoot: those the indexer alone reads.
+    static func reader(in target: URL, using fs: any FileSystem) -> (FileFingerprint) throws(FileSystemError) -> FileIdentity? {
         { (file) throws(FileSystemError) in
             do throws(FileSystemError) {
-                return try read(file.name, in: target, using: fs)
+                return try read(file, in: target, using: fs)
             } catch where error.cantTell {
                 return nil
             }
         }
     }
 
-    /// The capture time of `name` in `target`; nil when it holds none.
-    static func read(_ name: String, in target: URL, using fs: any FileSystem) throws(FileSystemError) -> CaptureTime? {
-        let url = target.appending(path: name, directoryHint: .notDirectory)
-        if PhotoFile.Role(fileName: name) == .raw,
-           let time = MetadataReader.parse(prefix: try fs.read(url, offset: 0, length: rawPrefix))?.captureTime, time.subsecondDigits != nil {
-            return time
+    /// The capture time in `file` in `target`, and of a video the clip's ID;
+    /// nil when it holds none.
+    static func read(_ file: FileFingerprint, in target: URL, using fs: any FileSystem) throws(FileSystemError) -> FileIdentity? {
+        let url = target.appending(path: file.name, directoryHint: .notDirectory)
+        if case .video? = ClipFileName(file.name) {
+            return try ClipReader.identity(url, size: file.size, using: fs).map { FileIdentity(captureTime: $0.captureTime, clipID: $0.clipID) }
         }
-        return try MetadataReader.read(url, using: fs)?.captureTime
+        if PhotoFile.Role(fileName: file.name) == .raw,
+           let time = MetadataReader.parse(prefix: try fs.read(url, offset: 0, length: rawPrefix))?.captureTime, time.subsecondDigits != nil {
+            return FileIdentity(captureTime: time)
+        }
+        return try MetadataReader.read(url, using: fs)?.captureTime.map { FileIdentity(captureTime: $0) }
     }
 }
 

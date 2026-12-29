@@ -49,10 +49,13 @@ public struct PhotoConflict: Sendable, Equatable {
     /// What Replace copies: of another photo's name all of ours, with the
     /// images there that weren't asked for, so none of theirs stays.
     let files: [PhotoFile]
-    /// An image there is replaced: no sidecar there may outlive it.
+    /// An image (or a clip's full video) there is replaced: no sidecar there
+    /// may outlive it.
     public let replacesImage: Bool
 
     public var canReplace: Bool { inTheWay.isEmpty }
+    /// Only its sidecar differs.
+    var isOnlySidecar: Bool { kind == .changed && !replacesImage && overwritten.allSatisfy(ExportName.isSidecar) }
 
     /// The conflict the user said yes to, unchanged on both sides: a rating
     /// changed since is another change than the one they saw.
@@ -108,7 +111,7 @@ struct PhotoAssessment {
             }
         }
         guard !over.isEmpty else { return }
-        let image = over.contains(where: \.role.isImage), overwritten = differing.map(\.theirs.name)
+        let image = over.contains(where: \.role.isMain), overwritten = differing.map(\.theirs.name)
         conflict = PhotoConflict(id: item.id, stem: item.stem, kind: .changed, overwritten: overwritten.sorted(),
                                  removed: image ? names.filter { isSidecar($0) && !overwritten.contains($0) && !ours.contains($0) } : [],
                                  inTheWay: [], there: there,

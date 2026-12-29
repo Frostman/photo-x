@@ -10,11 +10,14 @@ public enum ExportKind: String, Sendable, Hashable, CaseIterable {
 }
 
 /// What an export copies: the chosen images of each photo, in the grid's
-/// order, plus each photo's sidecar as found on disk.
+/// order, plus each photo's sidecar as found on disk. Of a video clip,
+/// always all its files: the full video, the proxy, the camera's thumbnail
+/// and XML, and the sidecar.
 public struct ExportPlan: Sendable, Equatable {
     public var kind: ExportKind
-    /// Photos in the export.
+    /// Photos in the export, video clips included, and how many are clips.
     public var photos: Int
+    public var clips = 0
     /// The photos with something to copy, in order. Export decides per
     /// photo, never per file: two photos can share a name (two cameras, a
     /// counter that started over), and one's sidecar must never end up
@@ -23,7 +26,8 @@ public struct ExportPlan: Sendable, Equatable {
     /// The items' files, in order: each photo's HIF/JPG, ARW, then sidecar.
     public let files: [PhotoFile]
     /// IDs of items that share a name with another one (photos from two
-    /// subfolders): the target is one folder, so none of them is copied.
+    /// subfolders), or whose files would have one: the target is one folder,
+    /// so none of them is copied.
     public let sameNamed: Set<String>
     /// Stems of photos without the RAW, or without the HIF/JPG (whether or
     /// not the kind asks for it, so the page can say so either way).
@@ -33,44 +37,60 @@ public struct ExportPlan: Sendable, Equatable {
     /// `photos` in order; `sidecars`: each photo's sidecar as found on disk
     /// now, by photo ID (the index can be out of date: a photo first rated
     /// this session has one the index doesn't know of). `captureTimes`, by
-    /// photo ID, tell a photo from another one with its name in the target.
+    /// photo ID, tell a photo from another one with its name in the target;
+    /// `clipIDs` a clip (`ClipInfo.clipID`, where the MP4 itself holds it).
     public init(_ photos: [Photo], kind: ExportKind, sidecars: [String: FileFingerprint],
-                captureTimes: [String: CaptureTime] = [:]) {
+                captureTimes: [String: CaptureTime] = [:], clipIDs: [String: String] = [:]) {
         self.kind = kind
         self.photos = photos.count
         var items: [Item] = []
         var missingRAW: [String] = [], missingCompressed: [String] = []
         for photo in photos {
+            let sidecar = sidecars[photo.id].map { PhotoFile(fingerprint: $0, role: .sidecar, folder: photo.folder) }
+            if let clip = photo.clip {
+                clips += 1
+                items.append(Item(id: photo.id, stem: photo.stem, files: clip.files + [sidecar].compactMap(\.self), images: [clip.main],
+                                  captureTime: captureTimes[photo.id], clipID: clipIDs[photo.id]))
+                continue
+            }
             if photo.raw == nil { missingRAW.append(photo.stem) }
             if photo.compressed == nil { missingCompressed.append(photo.stem) }
             let images = [kind != .raw ? photo.compressed : nil, kind != .compressed ? photo.raw : nil].compactMap(\.self)
             // A sidecar goes with its photo's image, never on its own.
             guard !images.isEmpty else { continue }
-            let sidecar = sidecars[photo.id].map { PhotoFile(fingerprint: $0, role: .sidecar, folder: photo.folder) }
             items.append(Item(id: photo.id, stem: photo.stem, files: images + [sidecar].compactMap(\.self),
                               images: photo.files.filter(\.role.isImage), captureTime: captureTimes[photo.id]))
         }
         self.items = items
         files = items.flatMap(\.files)
         var ids: [String: [String]] = [:]
-        for item in items { ids[item.key, default: []].append(item.id) }
+        for item in items {
+            // Their sidecars' names too: a photo called like a clip's
+            // thumbnail would share one with it.
+            let names = (item.files + item.images).map(\.name)
+            for name in Set([item.key + ".xmp"] + names.map { $0.lowercased() } + names.map { TargetName.stem($0) + ".xmp" }) { ids[name, default: []].append(item.id) }
+        }
         sameNamed = Set(ids.values.filter { $0.count > 1 }.joined())
         self.missingRAW = missingRAW
         self.missingCompressed = missingCompressed
     }
 
-    /// One photo in the export.
+    /// One photo, or video clip, in the export.
     public struct Item: Sendable, Equatable {
         /// `Photo.id`.
         public var id: String
         public var stem: String
-        /// What's copied, the images first.
+        /// What's copied, the images (a clip's full video) first.
         public var files: [PhotoFile]
         /// Every image of the photo, copied or not (a JPG beside its HIF
         /// too): what's compared with the target (its RAW can be there
-        /// already when the HIF/JPG goes).
+        /// already when the HIF/JPG goes). Of a clip its full video.
         public var images: [PhotoFile]
         public var captureTime: CaptureTime?
+        /// A clip's own ID, when its MP4 holds one.
+        public var clipID: String?
+
+        public var isClip: Bool { images.first?.role == .video }
 
         /// The stem as the target's files are grouped by (`TargetName.stem`).
         var key: String { stem.lowercased() }

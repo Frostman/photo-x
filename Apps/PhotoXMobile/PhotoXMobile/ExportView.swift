@@ -158,6 +158,7 @@ struct ExportView: View {
 
     private var locked: Bool { model.locksPage }
     private var toPhotos: Bool { model.destination == .photos }
+    private var noun: ExportNoun { model.noun }
 
     @ViewBuilder private var content: some View {
         let sections = Group {
@@ -207,14 +208,22 @@ struct ExportView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(model.photos.count.formatted()).font(.title.bold().monospacedDigit())
-                    Text(model.photos.count == 1 ? "photo" : "photos").foregroundStyle(.secondary)
+                    Text(model.photos.count == 1 ? noun.one : noun.many).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("export.photos")
-                FilterChips(filter: model.filter)
+                FilterChips(filter: model.filter, all: "All \(noun.many)")
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
-                    row("HIF/JPG", all.count(.compressed), on: toPhotos || model.kind != .raw)
-                    row("RAW", all.count(.raw), on: !toPhotos && model.kind != .compressed)
+                    if noun != .clip {
+                        row("HIF/JPG", all.count(.compressed), on: toPhotos || model.kind != .raw)
+                        row("RAW", all.count(.raw), on: !toPhotos && model.kind != .compressed)
+                    }
+                    if model.hasClips {
+                        row("Video", all.count(.video), on: true)
+                        row("Proxy", all.count(.proxy), on: true)
+                        row("Thumbnail", all.count(.clipThumbnail), on: true)
+                        row("Camera XML", all.count(.clipInfo), on: true)
+                    }
                     row(".xmp", model.sidecars == nil ? nil : all.count(.sidecar), on: !toPhotos)
                     Divider().gridCellUnsizedAxes(.horizontal)
                     totalRow.fontWeight(.semibold)
@@ -235,7 +244,7 @@ struct ExportView: View {
                 if !model.unsaved.isEmpty, !toPhotos {
                     let n = model.unsaved.count
                     Note(text: model.saving ? (model.writesStalled ? "Waiting: a card, drive or share isn’t answering…" : "Saving score changes…")
-                            : "\(n) \(n == 1 ? "photo has" : "photos have") score changes not saved",
+                            : "\(noun.count(n)) \(n == 1 ? "has" : "have") score changes not saved",
                          tint: .orange, open: $unsavedOpen, id: "export.unsaved") {
                         NameList(title: "Their .xmp may be older", names: model.unsaved)
                     }
@@ -284,7 +293,21 @@ struct ExportView: View {
 
     // MARK: Files
 
-    private var files: some View {
+    @ViewBuilder private var files: some View {
+        if noun == .clip {
+            Section("Files") { clipFiles }
+        } else {
+            imageFiles
+        }
+    }
+
+    private var clipFiles: some View {
+        Text("Every file of each clip: the full video, the proxy, the camera’s thumbnail and XML, and the .xmp with your rating. All side by side in one folder.")
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityIdentifier("export.clipFiles")
+    }
+
+    private var imageFiles: some View {
         Section("Files") {
             VStack(alignment: .leading, spacing: 6) {
                 Picker("Files", selection: toPhotos ? .constant(ExportKind.compressed) : $model.kind) {
@@ -297,6 +320,7 @@ struct ExportView: View {
                 .accessibilityIdentifier("export.kind")
                 Text(toPhotos ? "Photos gets the HIF/JPG, with its stars." : "Plus their .xmp sidecars, always.")
                     .font(.caption).foregroundStyle(.secondary)
+                if model.hasClips { clipFiles }
             }
         }
     }
@@ -306,12 +330,18 @@ struct ExportView: View {
     private var destination: some View {
         Section("To") {
             VStack(alignment: .leading, spacing: 8) {
-                Picker("To", selection: $model.destination) {
-                    Label("Folder", systemImage: "folder").tag(ExportModel.Destination.folder)
-                    Label("Photos", systemImage: "photo.on.rectangle").tag(ExportModel.Destination.photos)
+                // Photos takes no clips from here yet.
+                if !model.hasClips {
+                    Picker("To", selection: $model.destination) {
+                        Label("Folder", systemImage: "folder").tag(ExportModel.Destination.folder)
+                        Label("Photos", systemImage: "photo.on.rectangle").tag(ExportModel.Destination.photos)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("export.destination")
                 }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("export.destination")
+                if noun == .item {
+                    Text("Photos doesn’t take clips from PhotoX yet, so these go to a folder.").font(.caption).foregroundStyle(.secondary)
+                }
                 if toPhotos {
                     photosTarget
                 } else {
@@ -336,11 +366,11 @@ struct ExportView: View {
             } else if let check = model.check {
                 if !check.otherPhotos.isEmpty { otherPhotosNote(check.otherPhotos) }
                 if !check.sameNamed.isEmpty {
-                    Note(text: "\(check.sameNamed.count.formatted()) photos left out: they share names with each other", tint: .orange,
+                    Note(text: "\(check.sameNamed.count.formatted()) \(noun.many) left out: they share names with each other", tint: .orange,
                          open: $sameNamedOpen, id: "export.sameNamed") {
                         VStack(alignment: .leading, spacing: 6) {
                             NameList(title: "Left out", names: check.sameNamed, most: .max)
-                            Text("They’re in different subfolders, and one folder can’t hold two photos with the same name. Export each subfolder on its own.")
+                            Text(model.hasClips ? "One folder can’t hold two files with the same name. Export them into different folders." : "They’re in different subfolders, and one folder can’t hold two photos with the same name. Export each subfolder on its own.")
                         }
                     }
                 }
@@ -462,7 +492,7 @@ struct ExportView: View {
                 ProgressView(value: 0)
             }
             HStack(alignment: .firstTextBaseline) {
-                Text("Reading what’s in the folder: sizes, dates, and when the photos were taken.")
+                Text(model.hasClips ? "Reading what’s in the folder: sizes, dates, and which clips are there." : "Reading what’s in the folder: sizes, dates, and when the photos were taken.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 12)
                 Button("Cancel") { model.cancelReading() }
@@ -506,11 +536,11 @@ struct ExportView: View {
     /// Photos whose name another photo has there: Export asks, twice.
     private func otherPhotosNote(_ photos: [PhotoConflict]) -> some View {
         let n = photos.count, stuck = photos.filter { !$0.canReplace }
-        return Note(text: "\(n.formatted()) \(n == 1 ? "name is" : "names are") used by \(n == 1 ? "another photo" : "other photos") there", tint: .orange,
+        return Note(text: "\(n.formatted()) \(n == 1 ? "name is" : "names are") used by \(n == 1 ? "another \(noun.one)" : "other \(noun.many)") there", tint: .orange,
                     open: $clashesOpen, id: "export.clashes") {
             VStack(alignment: .leading, spacing: 6) {
-                NameList(title: "Different photos, same names", names: photos.map(\.stem), most: .max)
-                Text("Export asks first. Skip leaves these photos out. Replace puts yours in and takes the other photo out, with its old .xmp: files of two photos are never mixed.")
+                NameList(title: "Different \(noun.many), same names", names: photos.map(\.stem), most: .max)
+                Text("Export asks first. Skip leaves these \(noun.many) out. Replace puts yours in and takes the other \(noun.one) out, with its old .xmp: files of two \(noun.many) are never mixed.")
                 let over = photos.filter(\.canReplace).flatMap(\.overwritten), old = photos.filter(\.canReplace).flatMap(\.removed)
                 if !over.isEmpty { NameList(title: "Replace overwrites", names: over, most: .max) }
                 if !old.isEmpty { NameList(title: "Replace deletes", names: old, most: .max) }
@@ -532,11 +562,11 @@ struct ExportView: View {
                 Group {
                     if there == .yes {
                         Text("Everything is already here").fontWeight(.semibold)
-                        Text("\(files == 1 ? "The file" : "All \(files.formatted()) files") of \(photos == 1 ? "this photo" : "these \(photos.formatted()) photos") \(files == 1 ? "matches" : "match") by name, size, and date or capture time.")
+                        Text("\(files == 1 ? "The file" : "All \(files.formatted()) files") of \(photos == 1 ? "this \(noun.one)" : "these \(noun.count(photos))") \(files == 1 ? "matches" : "match") by name, size, and \(noun == .photo ? "date or capture time" : noun == .clip ? "date or clip ID" : "date, capture time or clip ID").")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("All files are here, but score changes aren’t saved").fontWeight(.semibold)
-                        Text("\(unsaved == 0 ? "Some photos have" : unsaved == 1 ? "1 photo has" : "\(unsaved.formatted()) photos have") changes that aren’t in the .xmp yet, so the .xmp here may be older.")
+                        Text("\(unsaved == 0 ? "Some \(noun.many) have" : "\(noun.count(unsaved)) \(unsaved == 1 ? "has" : "have")") changes that aren’t in the .xmp yet, so the .xmp here may be older.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -555,7 +585,7 @@ struct ExportView: View {
 
     /// Every photo is there, and only ratings (.xmp files) differ.
     private var ratingsDiffer: RatingsText? {
-        guard model.sidecars != nil, let ratings = RatingsText(model.check, model.changes, photos: model.plan.items.count), ratings.newFiles == 0 else { return nil }
+        guard model.sidecars != nil, let ratings = RatingsText(model.check, model.changes, photos: model.plan.items.count, noun: noun), ratings.newFiles == 0 else { return nil }
         return ratings
     }
 
@@ -600,7 +630,7 @@ struct ExportView: View {
             Note(text: Self.targetLine(check, of: all == nil ? model.plan.files.count : nil, changes: model.changes, leftovers: leftovers), tint: .primary, open: $targetOpen, id: "export.targetSummary") {
                 VStack(alignment: .leading, spacing: 6) {
                     if !check.identical.isEmpty {
-                        Text("**Already there**: same name, size and date, images with the same capture time too.")
+                        Text("**Already there**: same name, size and date, \(noun == .photo ? "images with the same capture time" : noun == .clip ? "videos with the same clip ID" : "with the same capture time or clip ID") too.")
                     }
                     if check.existingFiles > 0 {
                         let newest = check.newest.map { ", newest \(Self.date($0))" } ?? ""
@@ -608,13 +638,13 @@ struct ExportView: View {
                         Text("**In the folder**: \(count)\(ExportModel.size(check.existingBytes))\(newest)")
                     }
                     if check.sidecarPairs.count > 0, let changes = model.changes {
-                        Text("**The photos are the same**, their .xmp files differ. There → yours:")
+                        Text("**The \(noun.many) are the same**, their .xmp files differ. There → yours:")
                         // All of them: the question names only a few.
                         Text(changes.map(RatingsText.line).joined(separator: "\n"))
                         if let lost = RatingsText.lost(changes) { Text(lost).foregroundStyle(.orange) }
                     }
                     if check.differing.count > check.sidecarPairs.count {
-                        Text("**Differ**: the same photo, but not the same file. Export asks first:").foregroundStyle(.orange)
+                        Text("**Differ**: the same \(noun.one), but not the same file. Export asks first:").foregroundStyle(.orange)
                         let sidecars = Set(check.sidecarPairs.map(\.theirs.name)), differing = check.differing.filter { !sidecars.contains($0.theirs.name) }
                         ForEach(Array(differing.prefix(20).enumerated()), id: \.offset) { _, d in
                             Text("\(Text(d.ours.name).monospaced()) \(ExportModel.size(d.ours.size)) · \(Self.date(d.ours.modificationTimeNanos)), there \(ExportModel.size(d.theirs.size)) · \(Self.date(d.theirs.modificationTimeNanos))")
@@ -797,7 +827,7 @@ struct ExportView: View {
         if !o.unfinished.isEmpty { lines.append("Not finished, check \(o.unfinished.count == 1 ? "it" : "them") in the folder: \(ConflictQuestion.names(o.unfinished)).") }
         let done = onlyUpdated ? "\(updated) updated" : "\(files) exported"
         var title = ended ? onlyUpdated ? done : "\(files) exported · \(ExportModel.size(o.bytes))" : o.failure != nil ? "Export stopped" : "Stopped"
-        let checked = CheckedText(o.check)
+        let checked = CheckedText(o.check, clips: model.hasClips)
         if ended, let checked {
             if let problem = checked.title { title = problem == CheckedText.notChecked ? "\(done), not checked" : problem }
             lines += checked.lines
@@ -862,7 +892,7 @@ struct ExportView: View {
             if !Task.isCancelled { self.second = nil }
             return
         }
-        secondQuestion = ConflictQuestion(check, choice: second, target: target.lastPathComponent, changes: model.confirmingChanges)
+        secondQuestion = ConflictQuestion(check, choice: second, target: target.lastPathComponent, changes: model.confirmingChanges, noun: noun)
         confirmingSecond = true
         // Until it's answered: the same choice made again asks again.
         while confirmingSecond { do { try await Task.sleep(for: .milliseconds(100)) } catch { return } }
@@ -954,7 +984,7 @@ struct ExportView: View {
                        : "Replace the \(changed == 1 ? "changed file" : "\(changed) changed files")", role: .destructive) { second = .replaceChanged }
             }
             if replaceable > 0, model.tooBig[.replaceAll] == nil {
-                Button(changed > 0 ? "Replace All, also \(replaceable == 1 ? "the other photo" : "\(replaceable) other photos")"
+                Button(changed > 0 ? "Replace All, also \(replaceable == 1 ? "the other \(noun.one)" : "\(replaceable) other \(noun.many)")"
                        : replaceable == 1 && others.count == 1 ? "Replace it" : "Replace \(replaceable == others.count ? "those \(replaceable)" : "\(replaceable) of them")",
                        role: .destructive) { second = .replaceAll }
             }
@@ -975,7 +1005,7 @@ struct ExportView: View {
 
     private var confirmMessage: String {
         var parts: [String] = []
-        if !toPhotos, let ratings = RatingsText(model.confirming, model.confirmingChanges, photos: model.plan.items.count) {
+        if !toPhotos, let ratings = RatingsText(model.confirming, model.confirmingChanges, photos: model.plan.items.count, noun: noun) {
             parts.append(ratings.message)
             if let short = model.tooBig[.replaceChanged] {
                 parts.append("There isn’t space to update them: it needs \(ExportModel.size(short.need)), and \(ExportModel.size(short.free)) is free.")
@@ -987,22 +1017,22 @@ struct ExportView: View {
             }
             let changed = check.changed.flatMap(\.overwritten).count, others = check.otherPhotos
             if changed > 0 {
-                parts.append(check.sidecarPairs.count == changed ? "Photos that are the same: \(RatingsText.count(changed, model.confirmingChanges)) \(changed == 1 ? "differs" : "differ")."
-                    : "\(changed) \(changed == 1 ? "file of the same photo differs" : "files of the same photos differ").")
+                parts.append(check.sidecarPairs.count == changed ? "\(noun.many.capitalized) that are the same: \(RatingsText.count(changed, model.confirmingChanges)) \(changed == 1 ? "differs" : "differ")."
+                    : "\(changed) \(changed == 1 ? "file of the same \(noun.one) differs" : "files of the same \(noun.many) differ").")
             }
             if !others.isEmpty {
-                parts.append("\(others.count) \(others.count == 1 ? "name is used by a different photo" : "names are used by different photos") there.")
+                parts.append("\(others.count) \(others.count == 1 ? "name is used by a different \(noun.one)" : "names are used by different \(noun.many)") there.")
                 let stuck = others.filter { !$0.canReplace }.count
                 if stuck > 0 { parts.append("\(stuck == others.count ? stuck == 1 ? "It" : "They" : "\(stuck) of them") can’t be replaced: other files are in the way.") }
             }
-            if !check.sameNamed.isEmpty { parts.append("\(check.sameNamed.count) photos share names with each other and aren’t exported.") }
+            if !check.sameNamed.isEmpty { parts.append("\(check.sameNamed.count) \(noun.many) share names with each other and aren’t exported.") }
             if let short = model.tooBig[.replaceChanged] ?? model.tooBig[.replaceAll], !check.conflicts.isEmpty {
-                parts.append("There isn’t space to replace \(model.tooBig[.replaceChanged] == nil && changed > 0 ? "the other photos" : "them") as well: that export needs \(ExportModel.size(short.need)) in all, and \(ExportModel.size(short.free)) is free.")
+                parts.append("There isn’t space to replace \(model.tooBig[.replaceChanged] == nil && changed > 0 ? "the other \(noun.many)" : "them") as well: that export needs \(ExportModel.size(short.need)) in all, and \(ExportModel.size(short.free)) is free.")
             }
         }
         if !model.unsaved.isEmpty, !toPhotos {
             let n = model.unsaved.count
-            parts.append("\(n) \(n == 1 ? "photo has" : "photos have") score changes not saved; \(n == 1 ? "its" : "their") .xmp may be older.")
+            parts.append("\(noun.count(n)) \(n == 1 ? "has" : "have") score changes not saved; \(n == 1 ? "its" : "their") .xmp may be older.")
         }
         return parts.joined(separator: " ")
     }
@@ -1088,11 +1118,13 @@ private struct NameList: View {
 /// when there's none.
 struct FilterChips: View {
     var filter: PhotoFilter
+    /// What it says when nothing is filtered out.
+    var all = "All photos"
 
     var body: some View {
         FlowLayout(spacing: 6) {
             if !filter.isActive {
-                chip { Text("All photos") }
+                chip { Text(all) }
             }
             ForEach(ScoreKind.all.filter(filter.kinds.contains), id: \.self) { kind in
                 chip {

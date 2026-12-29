@@ -78,6 +78,8 @@ final class ExportModel {
     private(set) var target: URL?
     private(set) var targetLocation: FolderLocation?
     private(set) var targetFree: Int64?
+    /// The largest file its format takes, when that's a limit (FAT32).
+    private var targetLargest: Int64?
     /// The target's path inside its card, share or this device (read with the folder).
     private(set) var targetDetails: FolderDetails?
     /// What's in the target; nil while it's read (or before a target).
@@ -131,6 +133,7 @@ final class ExportModel {
 
     /// By photo ID, as indexed.
     private let captureTimes: [String: CaptureTime]
+    private let clipIDs: [String: String]
     /// How folders are read: as when a shoot opens, and as a saved server's
     /// settings say.
     struct Settings {
@@ -172,12 +175,17 @@ final class ExportModel {
         self.photosAlbums = photosAlbums
         self.record = record
         captureTimes = Dictionary(photos.compactMap { p in p.metadata?.captureTime.map { (p.id, $0) } }, uniquingKeysWith: { a, _ in a })
-        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes)
+        clipIDs = Dictionary(photos.compactMap { p in p.clip.flatMap { $0.idInFile ? $0.clipID : nil }.map { (p.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes, clipIDs: clipIDs)
         plan = all
         everything = all
         photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
         lookUpSidecars()
     }
+
+    /// What the page calls the things it exports.
+    var noun: ExportNoun { everything.clips == 0 ? .photo : everything.clips == photos.count ? .clip : .item }
+    var hasClips: Bool { everything.clips > 0 }
 
     var isRunning: Bool {
         switch run {
@@ -194,8 +202,8 @@ final class ExportModel {
     }
 
     private func rebuild() {
-        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:], captureTimes: captureTimes)
-        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:], captureTimes: captureTimes)
+        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs)
+        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs)
         check = listing.map { TargetCheck(plan, listing: $0, owners: owners) }
         photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
         compareSidecars()
@@ -417,15 +425,15 @@ final class ExportModel {
                 return
             }
             guard mine == generation else { return }
-            let result = await BlockingIO.run { () -> (Bool, Result<Exporter.Reading, FileSystemError>, Int64?) in
+            let result = await BlockingIO.run { () -> (Bool, Result<Exporter.Reading, FileSystemError>, Int64?, Int64?) in
                 let empty = Exporter.Reading(listing: .init(files: [], leftovers: []), owners: TargetOwners())
-                if write.isFolder(target, in: folder) { return (true, .success(empty), nil) }
+                if write.isFolder(target, in: folder) { return (true, .success(empty), nil, nil) }
                 // Free space as the run reads it (the folder is only opened).
-                let free = try? write.withExportFolder(target, from: folder) { try $0.availableBytes() }
+                let space = try? write.withExportFolder(target, from: folder) { (try $0.availableBytes(), $0.largestFile) }
                 do throws(FileSystemError) {
-                    return (false, .success(try Self.readTarget(target, for: items, using: read, lanes: lanes, show: show, cancelled: cancelled)), free)
+                    return (false, .success(try Self.readTarget(target, for: items, using: read, lanes: lanes, show: show, cancelled: cancelled)), space?.0, space?.1)
                 } catch {
-                    return (false, .failure(error), free)
+                    return (false, .failure(error), space?.0, space?.1)
                 }
             }
             guard mine == generation else { return }
@@ -437,6 +445,7 @@ final class ExportModel {
             scanning = false
             sameFolder = result.0
             targetFree = result.2
+            targetLargest = result.3
             switch result.1 {
             case .success(let reading):
                 if !sameFolder {
@@ -577,9 +586,12 @@ final class ExportModel {
             if scanning { return "Reading the folder first." }
             if sameFolder || targetProblem != nil { return "Choose another folder." }
             if filesToCopy(.replaceAll)?.isEmpty == true {
-                if check?.conflicts.isEmpty == false { return "Nothing else to export here. Choose a new folder for the photos that can’t go into this one." }
-                if check?.sameNamed.isEmpty == false { return "Nothing else to export. Photos that share a name can’t go into one folder." }
+                if check?.conflicts.isEmpty == false { return "Nothing else to export here. Choose a new folder for the \(noun.many) that can’t go into this one." }
+                if check?.sameNamed.isEmpty == false { return "Nothing else to export. \(noun.many.capitalized) that share a name can’t go into one folder." }
                 return "Everything is there already."
+            }
+            if let most = targetLargest, let big = filesToCopy(.replaceAll)?.first(where: { $0.fingerprint.size > most }) {
+                return "\(big.name) is \(Self.size(big.fingerprint.size)), and this drive’s format (FAT32) can’t hold files over \(Self.size(most)). Choose another folder."
             }
             if let short = bytesShort(.skip) {
                 return "Not enough space: it needs \(Self.size(short.need)), and \(Self.size(short.free)) is free."
@@ -958,6 +970,22 @@ final class ExportModel {
     nonisolated static var recordURL: URL {
         URL.applicationSupportDirectory.appending(path: "PhotoX/photos-exports.log")
     }
+}
+
+/// "photo", "clip", or "item" when there are both.
+enum ExportNoun {
+    case photo, clip, item
+
+    var one: String {
+        switch self {
+        case .photo: "photo"
+        case .clip: "clip"
+        case .item: "item"
+        }
+    }
+    var many: String { one + "s" }
+    /// "1 photo", "1,204 photos".
+    func count(_ n: Int) -> String { "\(n.formatted()) \(n == 1 ? one : many)" }
 }
 
 /// Stop, asked for on the main thread and read by the run.

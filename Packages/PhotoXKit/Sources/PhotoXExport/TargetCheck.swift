@@ -42,13 +42,13 @@ public struct TargetCheck: Sendable, Equatable {
 
     /// `owners`: whose what's there is (`Exporter.read`).
     public init(_ plan: ExportPlan, listing: Exporter.Listing, owners: TargetOwners) {
-        let existing = listing.files
+        let existing = listing.files, names = TargetNames(plan.items)
         existingFiles = existing.count
         existingBytes = existing.reduce(0) { $0 + $1.size }
         newest = existing.map(\.modificationTimeNanos).max()
-        let there = Dictionary(grouping: existing) { TargetName.stem($0.name) }
-        let folders = Dictionary(grouping: listing.folders) { TargetName.stem($0) }
-        let unreadable = Dictionary(grouping: listing.unreadable.map(\.name)) { TargetName.stem($0) }
+        let there = Dictionary(grouping: existing) { names.stem($0.name) }
+        let folders = Dictionary(grouping: listing.folders) { names.stem($0) }
+        let unreadable = Dictionary(grouping: listing.unreadable.map(\.name)) { names.stem($0) }
         var odd: [String: Set<String>] = [:]
         var identical: [String] = [], differing: [Difference] = [], conflicts: [PhotoConflict] = [], sameNamed: [String] = []
         var seen: [String: Set<FileFingerprint>] = [:], missing: [String: [PhotoFile]] = [:], order: [String] = []
