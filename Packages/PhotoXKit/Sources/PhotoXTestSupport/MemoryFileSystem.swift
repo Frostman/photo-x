@@ -212,7 +212,7 @@ public final class MemoryFileSystem: SidecarFileSystem, @unchecked Sendable {
                 let rest = path.dropFirst(prefix.count)
                 names.insert(String(rest.prefix { $0 != "/" }))
             }
-            if names.isEmpty { return .failure(FileSystemError(.list, name: folder.lastPathComponent, code: ENOENT)) }
+            if names.isEmpty { return .failure(FileSystemError(.list, name: folder.lastPathComponent, code: s.files[dir] == nil ? ENOENT : ENOTDIR)) }
             return .success(Array(names))
         }
         return try result.get()

@@ -202,6 +202,38 @@ extension SMBServerTests {
         #expect(s.app.serverStore.server(s.server.id)?.serverID == String(repeating: "41", count: 16))
     }
 
+    /// A card copied to a server: its folder has no photos itself, yet it
+    /// can be opened, as one shoot; a rating lands in its camera folder.
+    @Test @MainActor func aCardOnTheServerIsOneShoot() async throws {
+        let s = try serverApp(photos: 1)
+        defer { s.remove() }
+        let made = try TestLaunch.makeCard(folderName: "ServerCard-\(s.name)")
+        // More than a few other names in DCIM: told apart by one listing.
+        for name in ["A", "B", "C", "D"] { try FileManager.default.createDirectory(at: made.appending(path: "DCIM/\(name)"), withIntermediateDirectories: true) }
+        try Data("x".utf8).write(to: made.appending(path: "DCIM/notes.txt"))
+        try FileManager.default.moveItem(at: made, to: s.shoot.appending(path: "Card"))
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url("scratch/\(s.name)/Card")))
+        #expect(shoot.index.photos.count == 5 && shoot.index.card?.folders == ["DCIM/100MSDCF", "DCIM/101MSDCF"])
+        #expect(shoot.index.card?.videos == 2 && shoot.index.card?.otherFolders == 5)
+        #expect(await window.score(.setRating(Rating(4)!), photo: Photo.id(folder: "DCIM/101MSDCF", stem: "DSC00002")))
+        await s.app.queue.idle()
+        #expect(s.app.unsettled.isEmpty)
+        let camera = s.shoot.appending(path: "Card/DCIM")
+        #expect(FileManager.default.fileExists(atPath: camera.appending(path: "101MSDCF/DSC00002.xmp").path))
+        #expect(!FileManager.default.fileExists(atPath: camera.appending(path: "100MSDCF/DSC00002.xmp").path))
+        // Export into any of it is refused.
+        for path in ["Card", "Card/DCIM/100MSDCF", "Card/DCIM/Keepers"] {
+            window.openExport()
+            let page = try #require(window.export)
+            page.choose(s.url("scratch/\(s.name)/\(path)"))
+            for _ in 0 ..< 500 where page.scanning || page.sidecars == nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(page.sameFolder, "\(path)")
+            window.closeExport()
+        }
+        window.close()
+    }
+
     /// Over a server, a save cut short (its temp file left) waits as a
     /// leftover, and Discard removes that temp file and saves the rating; a
     /// sidecar changed elsewhere (here: on the server's own disk) waits too,

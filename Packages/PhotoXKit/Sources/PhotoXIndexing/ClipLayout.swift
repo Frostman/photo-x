@@ -42,6 +42,19 @@ public struct ClipLayout: Sendable, Equatable {
         return nil
     }
 
+    /// How many clips the camera's own folders in `root` hold (`names`: its
+    /// listing); 0 when there are none, or they can't be read. Lists only
+    /// the way to `CLIP`.
+    static func count(in root: URL, names: [String], using fs: some FileSystem) -> Int {
+        for path in [["CLIP"], ["M4ROOT", "CLIP"], ["PRIVATE", "M4ROOT", "CLIP"]] {
+            guard let (_, clips) = open(path, from: names, in: root, using: fs) else { continue }
+            let stems = Set(clips.compactMap { if case .video(let stem)? = ClipFileName($0) { stem.lowercased() } else { nil } })
+            let own = stems.count { stem in ClipFileName.proxied(by: stem).map { !stems.contains($0) } ?? true }
+            if own > 0 { return own }
+        }
+        return 0
+    }
+
     /// `CLIP` with clips in it, and the folders beside it, in the subfolder
     /// `folder` that lists `names`.
     private static func cameraFolders(_ folder: String, names: [String], in root: URL, using fs: some FileSystem) -> ClipLayout? {

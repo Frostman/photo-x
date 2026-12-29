@@ -194,6 +194,14 @@ struct ExportView: View {
             } else {
                 FolderCard(name: model.folder.lastPathComponent, kind: source?.kind ?? openKind,
                            details: source, short: true, id: "export.source")
+                if let folders = model.card?.folders.count, folders > 1 {
+                    Text("From its \(folders) camera folders.").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("export.cameraFolders")
+                }
+                // So "everything is here" is never read as "the whole card is".
+                if let left = model.card.flatMap(CardText.leftOut) {
+                    Text("Not included: \(left)").font(.caption).foregroundStyle(.orange).accessibilityIdentifier("export.notIncluded")
+                }
             }
         }
     }
@@ -250,7 +258,7 @@ struct ExportView: View {
                     Note(text: model.saving ? (model.writesStalled ? "Waiting: a card, drive or share isn’t answering…" : "Saving score changes…")
                             : "\(noun.count(n)) \(n == 1 ? "has" : "have") score changes not saved",
                          tint: .orange, open: $unsavedOpen, id: "export.unsaved") {
-                        NameList(title: "Their .xmp may be older", names: model.unsaved)
+                        NameList(title: "Their .xmp may be older", names: model.unsavedNames)
                     }
                 }
             }

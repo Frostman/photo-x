@@ -317,7 +317,7 @@ struct SettingsView: View {
                 }
                 Section {
                     NavigationLink {
-                        LabsView(shootFolder: app.openFolder, openVideos: { url in
+                        LabsView(shootFolder: app.openPhotoFolder, openVideos: { url in
                             dismiss()
                             let app = app
                             Task { await app.openVideos(url) }
@@ -590,7 +590,7 @@ struct DetailsPanel: View {
 
     private var title: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(photo.photo.stem + " · " + ViewerView.typeName((photo.photo.compressed ?? photo.photo.clip?.main)?.name ?? "x.RAW"))
+            Text(app.shownName(photo.photo) + " · " + ViewerView.typeName((photo.photo.compressed ?? photo.photo.clip?.main)?.name ?? "x.RAW"))
                 .font(.headline)
             if let t = photo.metadata?.captureTime {
                 Text(String(format: "%04d-%02d-%02d  %02d:%02d:%02d", t.year, t.month, t.day, t.hour, t.minute, t.second)

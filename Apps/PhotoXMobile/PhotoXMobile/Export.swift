@@ -47,9 +47,14 @@ final class ExportModel {
     let folder: URL
     let photos: [IndexedPhoto]
     let filter: PhotoFilter
+    /// What the shoot's photos are called on screen.
+    let shown: ShootNames
+    /// A camera card's shoot: what of the card it doesn't show, so what
+    /// isn't exported either.
+    let card: CardContents?
     /// Each photo's score as shown, by photo ID (Photos gets the stars).
     private(set) var scores: [String: Score]
-    /// Stems of exported photos whose score changes aren't on disk yet,
+    /// IDs of exported photos whose score changes aren't on disk yet,
     /// and whether any of those is still being saved (not failed).
     private(set) var unsaved: [String]
     private(set) var saving: Bool
@@ -175,7 +180,7 @@ final class ExportModel {
     private var finished = DispatchSemaphore(value: 0)
 
     init(folder: URL, photos: [IndexedPhoto], filter: PhotoFilter, scores: [String: Score], unsaved: [String], saving: Bool,
-         shared: SharedNames = .none, settings: Settings = Settings(), read: any FileSystem, write: any ExportFileSystem,
+         shared: SharedNames = .none, shown: ShootNames = .plain, card: CardContents? = nil, settings: Settings = Settings(), read: any FileSystem, write: any ExportFileSystem,
          photosLibrary: any PhotosLibrary, photosAlbums: any PhotosAlbums, record: PhotosRecord) {
         self.folder = folder
         self.photos = photos
@@ -184,6 +189,8 @@ final class ExportModel {
         self.unsaved = unsaved
         self.saving = saving
         self.shared = shared
+        self.shown = shown
+        self.card = card
         self.settings = settings
         self.read = read
         self.write = write
@@ -192,13 +199,13 @@ final class ExportModel {
         self.record = record
         captureTimes = Dictionary(photos.compactMap { p in p.metadata?.captureTime.map { (p.id, $0) } }, uniquingKeysWith: { a, _ in a })
         clipIDs = Dictionary(photos.compactMap { p in p.clip.flatMap { $0.idInFile ? $0.clipID : nil }.map { (p.id, $0) } }, uniquingKeysWith: { a, _ in a })
-        cameraItems = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes, clipIDs: clipIDs).items
+        cameraItems = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes, clipIDs: clipIDs, shown: shown).items
         let names = ExportNaming(cameraItems, shared: shared, owners: nil, suffixes: true, keepingBoth: false)
-        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes, clipIDs: clipIDs, names: names.names)
+        let all = ExportPlan(photos.map(\.photo), kind: .both, sidecars: [:], captureTimes: captureTimes, clipIDs: clipIDs, names: names.names, shown: shown)
         naming = names
         plan = all
         everything = all
-        photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
+        photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) }, shown: shown)
         lookUpSidecars()
     }
 
@@ -232,10 +239,10 @@ final class ExportModel {
     }
 
     private func rebuild() {
-        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs, names: naming.names)
-        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs, names: naming.names)
+        plan = ExportPlan(photos.map(\.photo), kind: kind, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs, names: naming.names, shown: shown)
+        everything = ExportPlan(photos.map(\.photo), kind: .both, sidecars: sidecars ?? [:], captureTimes: captureTimes, clipIDs: clipIDs, names: naming.names, shown: shown)
         check = listing.map { TargetCheck(plan, listing: $0, owners: owners) }
-        photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) })
+        photosPlan = PhotosPlan(photos.map { ($0.photo, $0.metadata?.captureTime, scores[$0.id] ?? $0.score) }, shown: shown)
         compareSidecars()
     }
 
@@ -669,7 +676,7 @@ final class ExportModel {
     /// The same for Keep Both.
     private(set) var keepBothShort: (need: Int64, free: Int64)?
 
-    /// Stems with unsaved scores when the alert opened (it warned of them).
+    /// Photos with unsaved scores when the alert opened (it warned of them).
     private var confirmingUnsaved: Set<String> = []
     /// Bumped when a choice needs the alert again (scores couldn't be saved
     /// since it was shown, so it warns of them): the page shows it again.
@@ -696,7 +703,7 @@ final class ExportModel {
                 try? Data([1]).write(to: target.appending(path: "DSC00003.ARW"))
                 return
             }
-            scoresChanged(scores: scores, unsaved: lands == "unsaved" ? unsaved + [first.photo.stem] : unsaved, saving: lands == "saving")
+            scoresChanged(scores: scores, unsaved: lands == "unsaved" ? unsaved + [first.id] : unsaved, saving: lands == "saving")
         }
         #endif
     }
@@ -731,6 +738,12 @@ final class ExportModel {
     var canKeepBoth: Int {
         guard let confirming, !keepsBoth, keepBothShort == nil else { return 0 }
         return confirming.otherPhotos.count { naming.keepBoth[$0.id] != nil }
+    }
+
+    /// `unsaved` as shown.
+    var unsavedNames: [String] {
+        let ids = Set(unsaved)
+        return photos.filter { ids.contains($0.id) }.map { shown.name($0.photo) }
     }
 
     /// Exported photos that share a name with another one of the shoot and

@@ -113,13 +113,16 @@ final class ViewerModel {
     /// live (nil: all of them). Navigation goes only to these; the photo on
     /// screen stays even when it stops matching.
     private let shownProvider: @MainActor () -> [Int]?
+    /// What the photos are called on screen.
+    let names: ShootNames
 
-    init(folder: URL, photos: [IndexedPhoto], bursts: Bursts? = nil, startAt id: String, fs: any FileSystem, screenPixels: Int,
+    init(folder: URL, photos: [IndexedPhoto], bursts: Bursts? = nil, startAt id: String, names: ShootNames = .plain, fs: any FileSystem, screenPixels: Int,
          shown: @escaping @MainActor () -> [Int]? = { nil }, retryDelays: [Duration] = ViewerModel.retryDelays) {
         self.retryDelays = retryDelays
         self.folder = folder
         self.photos = photos
         self.bursts = bursts ?? Bursts(photos)
+        self.names = names
         shownProvider = shown
         self.fs = fs
         self.screenPixels = screenPixels
@@ -863,7 +866,7 @@ struct ViewerView: View {
     /// none of this photo and kind yet), with its key and caption.
     static func sendToTV(_ model: ViewerModel, _ tv: TVModel) -> (image: CGImage, shown: ViewerModel.Key, caption: String)? {
         let place = model.shownPlace
-        let caption = TVModel.caption(name: model.current.id, position: place.position,
+        let caption = TVModel.caption(name: model.names.name(model.current.photo), position: place.position,
                                       count: place.count, isShown: place.isShown)
         guard let image = model.image, let shown = model.shown, shown.photoID == model.current.id else {
             tv.dropDetail()
@@ -1294,7 +1297,7 @@ struct ViewerView: View {
         let type = clipType ?? (model.showsRAW ? "RAW" : standardName)
             + (model.rawLoading ? " · decoding RAW…" : "")
         let zoom = model.zoom > 0 ? " · \(Int((model.zoom * 100).rounded()))%" : ""
-        return Text("\(photo.photo.stem) · \(type)\(zoom)")
+        return Text("\(app.shownName(photo.photo)) · \(type)\(zoom)")
             .font(.caption.monospacedDigit())
             .padding(.horizontal, 10).padding(.vertical, 5)
             .glassEffect()
@@ -2182,7 +2185,7 @@ struct UnsavedList: View {
     /// An earlier session's change left for the user: its photo's name,
     /// the score it would set, and Discard for it alone.
     private func earlierRow(_ record: PendingScore) -> some View {
-        let name = String(record.location.sidecarName.dropLast(4))
+        let name = app.shownName(at: record.location)
         return HStack {
             Text("\(name): \(Tile.accessibilityText(score: record.intent.applied(to: record.baseline).score))")
                 .font(.footnote)
@@ -2200,7 +2203,22 @@ struct UnsavedList: View {
     }
 
     @ViewBuilder private func row(id: String, status: SidecarWriteQueue.Status, shoot: WindowModel.Shoot) -> some View {
-        let name = shoot.photo(id)?.photo.stem ?? id
+        let name = shoot.photo(id).map { shoot.names.name($0.photo) } ?? shoot.statusLocations[id].map(app.shownName(at:)) ?? id
+        if shoot.isWithoutPhotos(shoot.statusLocations[id]) {
+            // In a camera folder that couldn't be read, or is empty: nothing
+            // to choose about a photo that can't be seen. Opening the card
+            // again tries it.
+            VStack(alignment: .leading, spacing: 6) {
+                glyphLabel("\(name): \(Tile.accessibilityText(score: shoot.score(id))) not saved", app.listState(id))
+                Text("Its folder’s photos aren’t shown now. The change is kept until they are.").font(.caption).foregroundStyle(.secondary)
+            }
+            .accessibilityIdentifier("unsaved.\(id)")
+        } else {
+            row(id: id, name: name, status: status, shoot: shoot)
+        }
+    }
+
+    @ViewBuilder private func row(id: String, name: String, status: SidecarWriteQueue.Status, shoot: WindowModel.Shoot) -> some View {
         let state = app.listState(id)
         VStack(alignment: .leading, spacing: 6) {
             switch status {

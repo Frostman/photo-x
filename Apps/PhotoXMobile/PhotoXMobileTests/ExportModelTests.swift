@@ -694,6 +694,7 @@ struct ExportModelTests {
                 photos.append(photo)
             }
             let model = ExportModel(folder: f.source, photos: photos, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false,
+                                    shown: ShootNames(cameraFolders: ["A", "B"]),
                                     read: LocalFileSystem(), write: LocalFileSystem(), photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
                                     record: PhotosRecord(url: f.root.appending(path: "photos.log")))
             model.choose(f.target)
@@ -730,7 +731,7 @@ struct ExportModelTests {
         // One twin alone gets the same name: it doesn't depend on the filter.
         for (exported, names) in [(Array(photos[1...]), ["DSC00001-100105.JPG", "DSC00002.JPG"]),
                                   (photos, ["DSC00001-100005.JPG", "DSC00001-100105.JPG", "DSC00002.JPG"])] {
-            let model = ExportModel(folder: f.source, photos: exported, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false, shared: shared,
+            let model = ExportModel(folder: f.source, photos: exported, filter: PhotoFilter(), scores: [:], unsaved: [], saving: false, shared: shared, shown: ShootNames(cameraFolders: ["A", "B"]),
                                     read: LocalFileSystem(), write: LocalFileSystem(), photosLibrary: FakePhotos.shared, photosAlbums: FakePhotos.shared,
                                     record: PhotosRecord(url: f.root.appending(path: "photos.log")))
             model.choose(f.target)

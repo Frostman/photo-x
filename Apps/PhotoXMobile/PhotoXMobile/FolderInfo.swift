@@ -195,6 +195,7 @@ struct FolderInfoView: View {
                         }
                     }
                 }
+                if let card = shoot.index.card { CardSection(shoot: shoot, card: card) }
                 let stats = shoot.stats
                 Section("Scores") {
                     item("Rated", stats.rated.formatted())

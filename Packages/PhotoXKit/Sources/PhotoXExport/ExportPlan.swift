@@ -40,29 +40,31 @@ public struct ExportPlan: Sendable, Equatable {
     /// photo ID, tell a photo from another one with its name in the target;
     /// `clipIDs` a clip (`ClipInfo.clipID`, where the MP4 itself holds it).
     /// `names`: what photos are called in the target, by photo ID, where
-    /// that isn't the camera's name (`ExportNaming`).
+    /// that isn't the camera's name (`ExportNaming`). `shown`: what the app
+    /// calls them on screen; nil, the folder in front of the name.
     public init(_ photos: [Photo], kind: ExportKind, sidecars: [String: FileFingerprint],
                 captureTimes: [String: CaptureTime] = [:], clipIDs: [String: String] = [:],
-                names: [String: String] = [:]) {
+                names: [String: String] = [:], shown: ShootNames? = nil) {
         self.kind = kind
         self.photos = photos.count
         var items: [Item] = []
         var missingRAW: [String] = [], missingCompressed: [String] = []
         func add(_ item: Item) { items.append(names[item.id].map(item.named) ?? item) }
+        func place(_ photo: Photo) -> String { shown?.name(photo) ?? (photo.folder.isEmpty ? photo.stem : photo.folder + "/" + photo.stem) }
         for photo in photos {
             let sidecar = sidecars[photo.id].map { PhotoFile(fingerprint: $0, role: .sidecar, folder: photo.folder) }
             if let clip = photo.clip {
                 clips += 1
-                add(Item(id: photo.id, stem: photo.stem, files: clip.files + [sidecar].compactMap(\.self), images: [clip.main],
+                add(Item(id: photo.id, stem: photo.stem, place: place(photo), files: clip.files + [sidecar].compactMap(\.self), images: [clip.main],
                          captureTime: captureTimes[photo.id], clipID: clipIDs[photo.id]))
                 continue
             }
-            if photo.raw == nil { missingRAW.append(photo.stem) }
-            if photo.compressed == nil { missingCompressed.append(photo.stem) }
+            if photo.raw == nil { missingRAW.append(shown?.name(photo) ?? photo.stem) }
+            if photo.compressed == nil { missingCompressed.append(shown?.name(photo) ?? photo.stem) }
             let images = [kind != .raw ? photo.compressed : nil, kind != .compressed ? photo.raw : nil].compactMap(\.self)
             // A sidecar goes with its photo's image, never on its own.
             guard !images.isEmpty else { continue }
-            add(Item(id: photo.id, stem: photo.stem, files: images + [sidecar].compactMap(\.self),
+            add(Item(id: photo.id, stem: photo.stem, place: place(photo), files: images + [sidecar].compactMap(\.self),
                      images: photo.files.filter(\.role.isImage), captureTime: captureTimes[photo.id]))
         }
         self.items = items
@@ -87,6 +89,8 @@ public struct ExportPlan: Sendable, Equatable {
         public var stem: String
         /// What it's called in the target.
         public var target: String
+        /// What it's called on screen: with its folder, if it's in one.
+        public let place: String
         /// What's copied, the images (a clip's full video) first.
         public var files: [ExportFile]
         /// Every image of the photo, copied or not (a JPG beside its HIF
@@ -97,10 +101,11 @@ public struct ExportPlan: Sendable, Equatable {
         /// A clip's own ID, when its MP4 holds one.
         public var clipID: String?
 
-        init(id: String, stem: String, files: [PhotoFile], images: [PhotoFile], captureTime: CaptureTime?, clipID: String? = nil) {
+        init(id: String, stem: String, place: String, files: [PhotoFile], images: [PhotoFile], captureTime: CaptureTime?, clipID: String? = nil) {
             self.id = id
             self.stem = stem
             target = stem
+            self.place = place
             self.files = files.map { ExportFile($0) }
             self.images = images.map { ExportFile($0) }
             self.captureTime = captureTime
@@ -134,8 +139,6 @@ public struct ExportPlan: Sendable, Equatable {
             let name = name.lowercased()
             return name == key + ".xmp" || (files + images).contains { $0.name.lowercased() == name }
         }
-        /// The stem with the photo's subfolder in front, if it's in one.
-        public var place: String { files.first.map(\.source.folder).flatMap { $0.isEmpty ? nil : $0 + "/" + stem } ?? stem }
     }
 
     public struct Count: Sendable, Equatable {

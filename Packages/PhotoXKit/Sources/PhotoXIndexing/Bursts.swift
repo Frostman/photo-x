@@ -6,7 +6,8 @@ import PhotoXModel
 ///
 /// Worked out in the shoot's photo order (by name), so a burst is always a
 /// contiguous run there: what the grid and the viewer show. A folder holds
-/// one camera's numbering, so its frames are in shooting order.
+/// one camera's numbering, so its frames are in shooting order; a burst
+/// never runs from one folder into the next.
 public struct Bursts: Sendable, Equatable {
     /// Each burst's positions in the photo list, in order; two frames or more.
     public let ranges: [Range<Int>]
@@ -14,7 +15,7 @@ public struct Bursts: Sendable, Equatable {
     private let byPosition: [Int?]
 
     public init(_ photos: [IndexedPhoto]) {
-        self.init(frames: photos.map { BurstDetector.Frame($0.metadata) })
+        self.init(frames: photos.map { BurstDetector.Frame($0.metadata, folder: $0.photo.folder) })
     }
 
     public init(frames: [BurstDetector.Frame]) {
@@ -51,17 +52,20 @@ public enum BurstDetector {
         /// Drive mode (Sony 0xb049): 2 continuous, 0 single; brackets and
         /// other modes are other values.
         public var releaseMode: Int?
+        /// The subfolder its photo is in.
+        public var folder = ""
 
-        public init(time: Double?, fileIndex: Int?, sequenceNumber: Int?, releaseMode: Int?) {
+        public init(time: Double?, fileIndex: Int?, sequenceNumber: Int?, releaseMode: Int?, folder: String = "") {
             self.time = time
             self.fileIndex = fileIndex
             self.sequenceNumber = sequenceNumber
             self.releaseMode = releaseMode
+            self.folder = folder
         }
 
-        public init(_ metadata: PhotoMetadata?) {
+        public init(_ metadata: PhotoMetadata?, folder: String = "") {
             self.init(time: metadata?.captureTime?.cameraClockSeconds, fileIndex: metadata?.sony?.sequenceFileIndex,
-                      sequenceNumber: metadata?.sony?.sequenceNumber, releaseMode: metadata?.sony?.releaseMode)
+                      sequenceNumber: metadata?.sony?.sequenceNumber, releaseMode: metadata?.sony?.releaseMode, folder: folder)
         }
 
         /// Shot in continuous drive. Only that groups for now: brackets,
@@ -92,7 +96,7 @@ public enum BurstDetector {
 
     /// Whether `frame` carries on the burst `previous` is in.
     static func joins(_ previous: Frame, _ frame: Frame) -> Bool {
-        guard previous.isContinuous, frame.isContinuous,
+        guard previous.folder == frame.folder, previous.isContinuous, frame.isContinuous,
               let t0 = previous.time, let t1 = frame.time, t1 >= t0, t1 - t0 <= maxGap else { return false }
         if let a = previous.fileIndex, let b = frame.fileIndex {
             // "Greater", not "one more": a frame deleted in the camera

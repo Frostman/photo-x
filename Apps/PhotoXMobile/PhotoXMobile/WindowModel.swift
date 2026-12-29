@@ -49,6 +49,8 @@ final class WindowModel {
         /// its own photos' sidecars (also one with no photos left); just ""
         /// when they're all in `folder`.
         let subfolders: [String]
+        /// What its photos are called on screen.
+        let names: ShootNames
         /// Video clips among its photos, and their length in seconds.
         let clips: Int
         let clipSeconds: Double
@@ -94,7 +96,8 @@ final class WindowModel {
             days = index.photos.map { ShotDay($0.metadata?.captureTime) }
             positions = Dictionary(index.photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             shootDays = Set(days)
-            subfolders = Set(index.photos.map(\.photo.folder) + index.sidecarFolders).sorted()
+            subfolders = Set(index.photos.map(\.photo.folder) + index.sidecarFolders + (index.card?.withoutPhotos ?? [])).sorted()
+            names = ShootNames(cameraFolders: index.card.map { $0.folders + $0.unreadable } ?? [])
             clips = index.photos.count { $0.photo.clip != nil }
             clipSeconds = index.photos.reduce(0) { $0 + ($1.clip?.duration ?? 0) }
             bursts = Bursts(index.photos)
@@ -189,7 +192,7 @@ final class WindowModel {
         /// The subfolder `location` is in, at any path the folder was known
         /// by (a share the Files app reconnected comes back under another
         /// one); nil when it isn't one of this shoot's.
-        private func subfolder(of location: SidecarLocation) -> String? {
+        func subfolder(of location: SidecarLocation) -> String? {
             subfolders.first { SidecarLocation.sameFolder(location.folder, ShootFolder.url($0, in: folder)) }
         }
 
@@ -197,8 +200,16 @@ final class WindowModel {
         /// from the index); nil when the folder isn't one of this shoot's, or
         /// it's of a clip this shoot doesn't show (listed as elsewhere).
         func photoID(at location: SidecarLocation) -> String? {
-            guard !index.notShown.contains(location.sidecarName.lowercased()) else { return nil }
-            return subfolder(of: location).map { Photo.id(folder: $0, stem: String(location.sidecarName.dropLast(4))) }
+            guard let folder = subfolder(of: location), index.notShown[folder]?.contains(location.sidecarName.lowercased()) != true else { return nil }
+            return Photo.id(folder: folder, stem: String(location.sidecarName.dropLast(4)))
+        }
+
+        /// Whether `location` is in a camera folder this card's shoot shows
+        /// no photos of: nothing is known about them, so nothing of theirs
+        /// is offered to be discarded.
+        func isWithoutPhotos(_ location: SidecarLocation?) -> Bool {
+            guard let card = index.card, let location, let folder = subfolder(of: location) else { return false }
+            return card.withoutPhotos.contains(folder)
         }
 
         func isSidecar(_ location: SidecarLocation, of photo: Photo) -> Bool {
@@ -280,6 +291,51 @@ final class WindowModel {
             if case .start = screen { Task { [app] in await app.refreshEarlier() } }
         }
     }
+    /// A folder of the open shoot with photos right in it (a card's first).
+    var openPhotoFolder: URL? {
+        guard case .shoot(let shoot) = screen else { return nil }
+        return ShootFolder.url(shoot.index.card?.folders.first ?? "", in: shoot.folder)
+    }
+
+    /// What `photo` of the open shoot is called on screen (`ShootNames`).
+    func shownName(_ photo: Photo) -> String {
+        guard case .shoot(let shoot) = screen else { return photo.stem }
+        return shoot.names.name(photo)
+    }
+
+    /// The photo whose sidecar `location` is, as it's called on screen; it
+    /// may be gone.
+    func shownName(at location: SidecarLocation) -> String {
+        let stem = String(location.sidecarName.dropLast(4))
+        guard case .shoot(let shoot) = screen, let folder = shoot.subfolder(of: location) else { return stem }
+        return shoot.names.name(stem, in: folder)
+    }
+
+    /// Changes not on disk yet, this session's and earlier ones', in
+    /// `folder` of the open card, which shows no photos (it can't be read,
+    /// or is empty).
+    func waiting(in folder: String, of shoot: Shoot) -> Int {
+        (app.earlierRecords.map(\.location) + app.unsettled.keys).count { $0.volume == shoot.volume && shoot.subfolder(of: $0) == folder }
+    }
+
+    /// Opens the shoot again from its folder, with its filter: for a camera
+    /// folder that couldn't be read before.
+    func reopen() async {
+        let mine = generation
+        // A tap already made is saved on the device first.
+        _ = await scoringTail?.value
+        guard mine == generation, case .shoot(let before) = screen, viewer == nil, export == nil, closePrompt == nil,
+              before.folder != demoSession else { return }
+        let last = lastViewed, collapsed = burstsCollapsed, bar = filterBarOpen
+        await open(before.folder, displayName: before.folderName == before.folder.lastPathComponent ? nil : before.folderName)
+        guard case .shoot(var now) = screen, now.folder == before.folder else { return }
+        now.filter = before.filter
+        screen = .shoot(now)
+        lastViewed = last
+        burstsCollapsed = collapsed
+        filterBarOpen = bar
+    }
+
     /// The open shoot's folder, if any.
     var openFolder: URL? {
         if case .shoot(let shoot) = screen { return shoot.folder }
@@ -458,6 +514,12 @@ final class WindowModel {
             }
             let volume = await BlockingIO.run { try? writeFS.volumeIdentity(of: url) }
             guard mine == generation else { return }
+            // What waits in a card's folder it can't show is said from the
+            // start (`CardNotes`), not a moment later.
+            if index.card?.withoutPhotos.isEmpty == false {
+                await app.refreshEarlier()
+                guard mine == generation else { return }
+            }
             thumbnails = ThumbnailCache(folder: url, fs: fileSystem)
             // On screen first, so the queue's events for it land.
             let opened = Shoot(folder: url, folderName: name, location: location, index: index, volume: volume)
@@ -473,10 +535,13 @@ final class WindowModel {
                 if case .file(let file) = Self.mainFile(photo) { mainFiles[photo.photo.folder, default: [:]][photo.photo.sidecarName] = file }
             }
             // Folder by folder: a name in one never matches another's photo.
-            for subfolder in subfolders {
+            // Not of a folder the shoot shows no photos of: it would call
+            // them gone, and offer to discard their changes. They're kept,
+            // and the grid says how many wait there.
+            for subfolder in subfolders where index.card?.withoutPhotos.contains(subfolder) != true {
                 let left = await queue.replayJournal(in: ShootFolder.url(subfolder, in: url), on: volume,
                                                      current: current[subfolder] ?? [:], mainFiles: mainFiles[subfolder] ?? [:],
-                                                     notShown: index.notShown)
+                                                     notShown: index.notShown[subfolder] ?? [])
                 guard mine == generation, case .shoot(var shoot) = screen else { return }
                 shoot.strayChanges += left.differentPhoto
                 shoot.waitingForUnreadable += left.unreadableSidecar
@@ -516,16 +581,18 @@ final class WindowModel {
         let folders = subfolders.map { ShootFolder.url($0, in: url) }
         let inside = folders.filter { $0 != url }
         if !inside.isEmpty {
-            if let clash = app.claimInside(inside, for: self) { throw HeldInside(folder: inside[0], clash: clash) }
+            if let clash = app.claimInside(inside, for: self) {
+                throw HeldInside(folder: inside.first { app.clash(at: $0, excluding: self) != nil } ?? inside[0], clash: clash)
+            }
             // By another path too, whoever claimed it first: a window that
             // did after `url` couldn't know of these.
             let others = app.foldersClaimed(besides: self), exportFS = self.exportFS
-            let same = await BlockingIO.run { inside.flatMap { folder in others.filter { exportFS.isSameFolder(folder, as: $0) } } }
+            let same = await BlockingIO.run { inside.flatMap { folder in others.filter { exportFS.isSameFolder(folder, as: $0) }.map { (folder, $0) } } }
             guard mine == generation else { throw CancellationError() }
             // Let go at once: the other window may be checking against this one.
-            if let clash = same.lazy.compactMap({ self.app.clash(at: $0, excluding: self) }).first {
+            if let (held, clash) = same.lazy.compactMap({ pair in self.app.clash(at: pair.1, excluding: self).map { (pair.0, $0) } }).first {
                 app.release(.shoot, for: self)
-                throw HeldInside(folder: inside[0], clash: clash)
+                throw HeldInside(folder: held, clash: clash)
             }
         }
         app.access.opened(url, sidecarsIn: folders)
@@ -670,7 +737,7 @@ final class WindowModel {
         lastViewed = id
         tv.willShow(id)
         // A TV picture bigger than this screen: photos decoded for it.
-        viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, bursts: shoot.bursts, startAt: id, fs: fileSystem,
+        viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, bursts: shoot.bursts, startAt: id, names: shoot.names, fs: fileSystem,
                              screenPixels: max(screenPixels, tv.decodePixels), shown: { [weak self] in self?.shownPositions })
         viewer?.clipStart = { [weak self] in
             guard let self else { return (false, false) }
@@ -693,7 +760,7 @@ final class WindowModel {
                              scores: state.scores, unsaved: state.unsaved, saving: state.saving,
                              shared: SharedNames(shoot.index.photos.map(\.photo), captureTimes: Dictionary(shoot.index.photos.compactMap { p in
                                  p.metadata?.captureTime.map { (p.id, $0) }
-                             }, uniquingKeysWith: { a, _ in a })),
+                             }, uniquingKeysWith: { a, _ in a })), shown: shoot.names, card: shoot.index.card,
                              settings: .init(inFlight: { [app] in app.indexInFlight(for: $0) }, chunk: { [app] in app.exportChunk(for: $0) }),
                              read: fileSystem, write: exportFS,
                              photosLibrary: photosLibrary, photosAlbums: photosAlbums, record: photosRecord)
@@ -709,7 +776,7 @@ final class WindowModel {
         for photo in photos {
             scores[photo.id] = shoot.scores[photo.id] ?? photo.score
             guard let status = shoot.statuses[photo.id] else { continue }
-            unsaved.append(photo.photo.stem)
+            unsaved.append(photo.id)
             switch status {
             case .pending, .slow: saving = true   // a slow write may still land
             default: break
@@ -947,7 +1014,10 @@ final class WindowModel {
             || shoot.unidentifiedChanges.contains(where: { shoot.isSidecar($0.location, of: photo.photo) }) {
             return Self.earlierChangeBlocks
         }
-        if !forCardTest, let test = cardTest.unrestored, test.matches(folder: shoot.folder, volume: shoot.volume),
+        // By the photo's own folder: on a card opened whole, a test of one
+        // of its folders still holds.
+        if !forCardTest, let test = cardTest.unrestored,
+           test.matches(folder: ShootFolder.url(photo.photo.folder, in: shoot.folder), volume: shoot.volume),
            test.holds(sidecarName: photo.photo.sidecarName, photo: Self.check(photo)) {
             return "This photo is in a Labs card test. Restore its rating in Settings → Labs first."
         }
@@ -1488,7 +1558,7 @@ final class WindowModel {
             if let opening, SidecarLocation.sameFolder(location.folder, opening) { continue }
             let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
             let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
-            var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false,
+            var entry = byFolder[key] ?? UnsavedFolder(name: CardText.title(location.folder), count: 0, stuck: false, failed: false,
                                                        openElsewhere: elsewhere, key: Self.folderKey(location))
             entry.count += 1
             switch classifier.state(status, at: location) {
@@ -1513,7 +1583,7 @@ final class WindowModel {
             if let opening, SidecarLocation.sameFolder(location.folder, opening) { continue }
             let key = SidecarLocation(folder: location.folder, volume: location.volume, sidecarName: "")
             let elsewhere = app.clash(at: location.folder, excluding: self)?.kind == .shoot
-            var entry = byFolder[key] ?? UnsavedFolder(name: location.folder.lastPathComponent, count: 0, stuck: false, failed: false,
+            var entry = byFolder[key] ?? UnsavedFolder(name: CardText.title(location.folder), count: 0, stuck: false, failed: false,
                                                        openElsewhere: elsewhere, key: Self.folderKey(location))
             entry.earlier.append(record)
             byFolder[key] = entry
@@ -1709,6 +1779,12 @@ final class WindowModel {
                 return "No photos found in \(folderName). On a NAS this usually means the share needs file IDs: set “fruit:zero_file_id = no” in the server’s SMB settings."
             }
             return "No photos found in \(folderName)."
+        case IndexError.noPhotosOnCard(let videos):
+            if videos == 0, location.kind == .networkShare { return message(for: IndexError.noPhotos, folderName: folderName, location: location) }
+            guard videos > 0 else { return "No photos on \(folderName) yet." }
+            return "No photos in \(folderName), but \(videos == 1 ? "1 video" : "\(videos.formatted()) videos"). To see \(videos == 1 ? "it" : "them"): Settings → Labs → Open Videos."
+        case IndexError.phonePhotos:
+            return "\(folderName) holds a phone’s photos, not a camera’s. Open one of the folders in DCIM."
         case IndexError.cannotList(let e):
             if let words = serverWords(e.code) { return "Couldn’t open \(folderName): \(words)" }
             return "Couldn’t open \(folderName): \(String(cString: strerror(e.code)))."

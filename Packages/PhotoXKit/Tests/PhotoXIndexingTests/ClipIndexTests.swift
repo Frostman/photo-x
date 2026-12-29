@@ -161,7 +161,7 @@ struct ClipIndexTests {
         let fs = MemoryFileSystem()
         for name in ["DSC1.JPG", "C0001.MP4", "c0002.mp4", "C0002.XMP", "DSC1.MP4", "note.txt"] { fs.add("/mixed/\(name)", data: Data([1])) }
         let folder = URL(filePath: "/mixed/", directoryHint: .isDirectory)
-        #expect(try await Indexer.index(folder, using: fs).notShown == ["c0001.xmp", "c0002.xmp"])
+        #expect(try await Indexer.index(folder, using: fs).notShown == ["": ["c0001.xmp", "c0002.xmp"]])
         #expect(try await Indexer.index(Self.root, using: Self.camera(), clips: true).notShown.isEmpty)
     }
 

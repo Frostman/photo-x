@@ -65,6 +65,7 @@ struct GridView: View {
                 }
                 // Every photo's unsaved changes, shown by the filter or not.
                 UnsavedBanner().padding(.bottom, 6)
+                CardNotes(shoot: shoot)
                 if photos.isEmpty && shoot.filter.isActive {
                     NothingMatches()
                 }
@@ -80,18 +81,18 @@ struct GridView: View {
                             let mark = stacked ? full.map { WindowModel.Shoot.BurstMark(joinsPrevious: false, joinsNext: false, frame: 1, count: $0.count) } : full
                             Tile(photo: photo, score: shoot.scores[photo.id] ?? photo.score, image: model.thumbnails.image(for: photo),
                                  isLastViewed: photo.id == lastViewedTile, burst: mark.map { ($0.frame, $0.count) }, stacked: stacked,
-                                 saveState: model.tileSaveState(photo.id, stacked: stacked))
+                                 saveState: model.tileSaveState(photo.id, stacked: stacked), name: shoot.names.name(photo.photo))
                                 .onTapGesture {
                                     let longSide = Int(max(geo.size.width, geo.size.height) * displayScale)
                                     model.openViewer(at: photo.id, screenPixels: longSide)
                                 }
-                                .accessibilityIdentifier("grid.tile.\(photo.photo.stem)")
+                                .accessibilityIdentifier("grid.tile.\(shoot.names.name(photo.photo))")
                                 .modifier(FirstTileTarget(isFirst: model.tour != nil && photo.id == photos.first?.id))
                                 // After the ID: the bar is decoration, not part of the tile's element.
                                 .overlay(alignment: .top) {
                                     if let mark {
                                         // While collapsed, a burst's bar opens it in place (and closes it again).
-                                        BurstBar(mark: mark, stem: photo.photo.stem, expanded: !stacked,
+                                        BurstBar(mark: mark, stem: shoot.names.name(photo.photo), expanded: !stacked,
                                                  onTap: model.burstsCollapsed && mark.frame == 1 ? burst.map { b in {
                                             withAnimation(.snappy(duration: 0.25)) {
                                                 if model.expandedBursts.contains(b) { model.expandedBursts.remove(b) } else { model.expandedBursts.insert(b) }
@@ -361,6 +362,10 @@ struct GridView: View {
                     }
                 }
             }
+            if let left = shoot.index.card.flatMap({ CardText.leftOut($0, unreadable: false) }) {
+                Text("Not shown: \(left)").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("card.notShown")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -505,6 +510,8 @@ struct Tile: View {
     /// Not on disk yet: saving (for over a second), waiting or needs you
     /// (a collapsed burst: its frames' worst). Nil: nothing to show.
     var saveState: SaveState? = nil
+    /// What it's called on screen (`ShootNames`).
+    var name: String
 
     var body: some View {
         Color(white: 0.12)
@@ -580,7 +587,7 @@ struct Tile: View {
             }
             .contentShape(.rect)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Self.accessibilityText(photo, score: score)
+            .accessibilityLabel(Self.accessibilityText(photo, name: name, score: score)
                                 + (stacked ? burst.map { ", burst of \($0.count), collapsed" } ?? ""
                                            : burst.map { ", burst frame \($0.frame) of \($0.count)" } ?? "")
                                 + (saveState.map { ", " + Self.saveWords($0) } ?? ""))
@@ -614,8 +621,8 @@ struct Tile: View {
         return parts.joined(separator: " ")
     }
 
-    static func accessibilityText(_ photo: IndexedPhoto, score s: Score) -> String {
-        var parts = [photo.photo.stem]
+    static func accessibilityText(_ photo: IndexedPhoto, name: String, score s: Score) -> String {
+        var parts = [name]
         if photo.photo.clip != nil { parts.append("video" + (photo.clip.map { " " + ClipText.length($0.duration) } ?? "")) }
         if s.isRejected { parts.append("rejected") } else if s.rating.stars > 0 { parts.append("\(s.rating.stars) stars") }
         if let label = s.label { parts.append(label.rawValue) }

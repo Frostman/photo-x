@@ -245,7 +245,7 @@ struct TVModelTests {
         #expect(ViewerView.tvKey(model) != loading, "the failure reaches the TV")
         _ = ViewerView.sendToTV(model, tv)
         #expect(tv.photoID == photos[1].id && tv.image == nil && tv.failed, "not the photo before")
-        #expect(tv.caption == TVModel.caption(name: photos[1].id, position: 1, count: 3, isShown: true))
+        #expect(tv.caption == TVModel.caption(name: photos[1].photo.stem, position: 1, count: 3, isShown: true))
     }
 
     /// Zoomed in on the phone, the photo's place changes (a filter): the
@@ -262,7 +262,7 @@ struct TVModelTests {
         let tv = TVModel()
         try await settle(model)
         _ = ViewerView.sendToTV(model, tv)
-        #expect(tv.caption == TVModel.caption(name: photos[1].id, position: 1, count: 3, isShown: true))
+        #expect(tv.caption == TVModel.caption(name: photos[1].photo.stem, position: 1, count: 3, isShown: true))
 
         model.needFullSize()
         try await settle(model)
@@ -272,7 +272,7 @@ struct TVModelTests {
         // Filtered out while zoomed in.
         shown.list = [0, 2]
         _ = ViewerView.sendToTV(model, tv)
-        #expect(tv.caption == TVModel.caption(name: photos[1].id, position: 1, count: 2, isShown: false))
+        #expect(tv.caption == TVModel.caption(name: photos[1].photo.stem, position: 1, count: 2, isShown: false))
         #expect(tv.photoID == photos[1].id && tv.image != nil)
         #expect(tv.captionToken == token + 1, "the new caption shows again")
     }

@@ -97,6 +97,9 @@ enum TestLaunch {
         case demo
         /// Small playable clips, opened as Labs → Open Videos does.
         case videos(count: Int, TestClips.Layout)
+        /// A camera card (`makeCard`); `locked`: one camera folder can't be
+        /// read when it opens, and can right after.
+        case card(locked: Bool)
         case path(String)
     }
 
@@ -263,6 +266,7 @@ enum TestLaunch {
             return .synthetic(count: n)
         }
         if value == "demo" { return .demo }
+        if value == "card" || value == "card:locked" { return .card(locked: value != "card") }
         // videos:<layout>:<count>
         let parts = value.split(separator: ":")
         if parts.count == 3, parts[0] == "videos", let layout = TestClips.Layout(rawValue: String(parts[1])), let n = Int(parts[2]), (1 ... 20).contains(n) {
@@ -278,7 +282,7 @@ enum TestLaunch {
         switch current.labsFolder {
         case .synthetic(let count)?: try? makeSyntheticFolder(count: count, folderName: "PhotoXFixture-labs")
         case .path(let path)?: URL(filePath: path, directoryHint: .isDirectory)
-        case .demo?, .videos?, nil: nil
+        case .demo?, .videos?, .card?, nil: nil
         }
     }
 
@@ -480,6 +484,16 @@ enum TestLaunch {
             } catch {
                 assertionFailure("fixture: \(error)")
             }
+        case .card(let locked):
+            do {
+                let card = try makeCard(lockedFolder: locked)
+                await model.open(card)
+                if locked {
+                    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: card.appendingPathComponent("DCIM/102MSDCF").path)
+                }
+            } catch {
+                assertionFailure("fixture: \(error)")
+            }
         case .path(let path):
             // A host folder (the local sample shoot): never written to.
             let url = URL(filePath: path, directoryHint: .isDirectory)
@@ -610,6 +624,40 @@ enum TestLaunch {
             }
         }
         return dir
+    }
+
+    /// What a camera leaves on a card: `100MSDCF` with DSC00001–3 and
+    /// `101MSDCF` with DSC00001 and DSC00002 (the names started over; the
+    /// second DSC00001 has 2★), a folder of the user's own next to them, and
+    /// two clips, which only have to be there. `lockedFolder`: also a
+    /// `102MSDCF` that can't be read.
+    static func makeCard(lockedFolder: Bool = false, folderName: String = "PhotoXFixture-card") throws -> URL {
+        let fm = FileManager.default
+        let card = fm.temporaryDirectory.appendingPathComponent(folderName, isDirectory: true)
+        let locked = card.appendingPathComponent("DCIM/102MSDCF", isDirectory: true)
+        // An earlier run's locked folder can't be removed as it is.
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        try? fm.removeItem(at: card)
+        func write(_ text: String, _ path: String) throws {
+            let url = card.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        for (folder, count) in [("100MSDCF", 3), ("101MSDCF", 2)] {
+            for i in 1 ... count {
+                for ext in ["ARW", "HIF"] {
+                    try write("PhotoX test \(folder) \(i) \(ext)", "DCIM/\(folder)/DSC0000\(i).\(ext)")
+                }
+            }
+        }
+        try write(sidecarText(rating: "2", label: nil), "DCIM/101MSDCF/DSC00001.xmp")
+        try write("PhotoX test", "DCIM/Keepers/DSC00009.ARW")
+        for clip in ["C0001", "C0002"] { try write("PhotoX test", "PRIVATE/M4ROOT/CLIP/\(clip).MP4") }
+        if lockedFolder {
+            try write("PhotoX test", "DCIM/102MSDCF/DSC00001.ARW")
+            try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        }
+        return card
     }
 
     /// 5★, rejected, nothing, 3★ + Red, nothing, 1★ + Green, by i % 6.
@@ -760,7 +808,7 @@ enum TestLaunch {
 }
 
 /// A minimal sidecar with `xmp:Rating` and, if given, `xmp:Label`.
-private func sidecarText(rating: String, label: String?) -> String {
+func sidecarText(rating: String, label: String?) -> String {
     let labelAttribute = label.map { " xmp:Label=\"\($0)\"" } ?? ""
     return """
         <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\

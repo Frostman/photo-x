@@ -141,6 +141,8 @@ struct ServerFolderView: View {
                     if listing.here.photos > 0 {
                         Label(SMBFolderSummary(photos: listing.here.photos).text, systemImage: "photo.on.rectangle")
                             .accessibilityIdentifier("servers.browse.photos")
+                    } else if listing.isCard {
+                        Label("Camera card", systemImage: "sdcard").accessibilityIdentifier("servers.browse.card")
                     } else if listing.folders.isEmpty {
                         ContentUnavailableView("Empty Folder", systemImage: "folder",
                                                description: Text(listing.here.otherFiles > 0
@@ -279,7 +281,7 @@ struct ServerFolderView: View {
         let place = listing.place
         if listing.state == .loaded, usable {
             switch purpose {
-            case .open where listing.here.photos > 0:
+            case .open where listing.here.photos > 0 || listing.isCard:
                 Button { choose(url, place.name) } label: {
                     Text("Open “\(place.name)”").frame(maxWidth: .infinity)
                 }

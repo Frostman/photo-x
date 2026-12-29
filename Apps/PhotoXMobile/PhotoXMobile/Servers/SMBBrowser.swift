@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PhotoXFiles
+import PhotoXIndexing
 import PhotoXSMB
 
 /// A place on a server: a share and a path inside it ("" for its top level).
@@ -245,6 +246,12 @@ final class SMBFolderListing {
     private(set) var folders: [Folder] = []
     /// What this folder holds itself.
     private(set) var here = SMBFolderSummary()
+    /// A camera card, or a copy of one (`CardLayout`): it opens as one shoot
+    /// though its photos are further down.
+    var isCard: Bool {
+        let there = folders.filter(\.openable).map(\.name)
+        return CardLayout.isDCIM(place.name) ? there.contains(where: CardLayout.isCameraFolder) : there.contains(where: CardLayout.isDCIM)
+    }
     /// What the share's connection agreed to (its encryption).
     private(set) var info: SMBSessionInfo?
     private(set) var entries = 0

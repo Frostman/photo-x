@@ -299,7 +299,7 @@ struct TestSnapshot: Codable, Equatable {
             closePrompt = model.closePrompt.map { if case .whenSaved = $0 { "whenSaved" } else { "asking" } }
             savesLeft = model.savesLeft
             if let viewer = model.viewer {
-                viewerStem = viewer.current.photo.stem
+                viewerStem = model.shownName(viewer.current.photo)
                 viewerIsClip = viewer.current.photo.clip != nil
                 if let player = viewer.clipPlayer {
                     clipPlaying = player.isPlaying
