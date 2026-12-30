@@ -159,7 +159,7 @@ struct FolderRow: View {
 
     var body: some View {
         Button { go(group) } label: {
-            LabeledContent(title) { FolderCounts(group: group).foregroundStyle(.secondary) }
+            LabeledContent(title) { MediaCounts(photos: group.count - group.clips, clips: group.clips).foregroundStyle(.secondary) }
                 .contentShape(.rect)
         }
         .foregroundStyle(.primary)
@@ -186,52 +186,71 @@ struct TreeSection: View {
     }
 }
 
-/// The line above the first divider: how many folders, and folding them
-/// all, or opening them all once every one is folded. It scrolls away with
-/// the photos.
-struct FoldAllLine: View {
-    @Environment(WindowModel.self) private var model
-    /// The folders the grid has dividers for now.
+/// The end of the header's status line on a grid with dividers: how many
+/// folders, and folding them all, or opening them all once every one seen is
+/// folded. It's there whatever a filter hides, so nothing jumps.
+struct FoldAll: View {
+    /// Every folder of the shoot.
     var groups: [FolderGroup]
+    /// Those the grid shows are all folded.
+    var allFolded: Bool
     var fold: (Set<String>) -> Void
 
     var body: some View {
-        let all = groups.allSatisfy { model.folded.contains($0.id) }
         HStack(spacing: 6) {
-            Text("\(groups.count.formatted()) folders").foregroundStyle(.secondary).accessibilityIdentifier("grid.folders.count")
-            Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
-            Button(all ? "Expand All" : "Collapse All") { fold(all ? [] : Set(groups.map(\.id))) }
-                .accessibilityIdentifier("grid.folders.all")
-            Spacer(minLength: 0)
+            HStack(spacing: 3) {
+                Image(systemName: "folder").imageScale(.small).foregroundStyle(.secondary)
+                Text(verbatim: groups.count.formatted())
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(groups.count.formatted()) folders")
+            .accessibilityIdentifier("grid.folders.count")
+            Button { fold(allFolded ? [] : Set(groups.map(\.id))) } label: {
+                // Easier to hit than the line is tall, up to the line above.
+                Text(allFolded ? "Expand All" : "Collapse All").contentShape(Rectangle().inset(by: -6))
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("grid.folders.all")
         }
-        .font(.footnote)
-        .frame(minHeight: 44)
-        .padding(.horizontal, 4)
+        .lineLimit(1)
+        .font(.footnote.monospacedDigit())
     }
 }
 
-/// How many photos and videos a folder has, with the header's icons:
-/// `▣ 300  ▷ 7`; while a filter hides some, `▣ 5 of 300  ▷ 1 of 7`. Only the
-/// kinds it has.
-struct FolderCounts: View {
-    var group: FolderGroup
-    /// What the filter shows of each; nil: no filter here.
+/// Photos and videos as icons with their numbers, as in the header:
+/// `▣ 300  ▷ 7`; with `shown`, `▣ 5 of 300  ▷ 1 of 7`. Only the kinds there
+/// are.
+struct MediaCounts: View {
+    var photos: Int
+    var clips: Int
+    /// What a filter shows of each; nil: just how many there are.
     var shown: (photos: Int, clips: Int)? = nil
+    var spacing: CGFloat = 10
+    /// The icons in a quieter colour than the numbers, as the header's others.
+    var quietIcons = false
+    /// Each number keeps the room "300 of 300" takes, so that nothing after
+    /// it moves when a filter changes what's shown.
+    var keepsRoom = false
 
     var body: some View {
-        let photos = group.count - group.clips
-        let filtered = shown.map { $0.photos + $0.clips != group.count } ?? false
-        HStack(spacing: 10) {
-            if photos > 0 { part("photo", shown?.photos, of: photos, filtered) }
-            if group.clips > 0 { part("video", shown?.clips, of: group.clips, filtered) }
+        HStack(spacing: spacing) {
+            if photos > 0 || clips == 0 { part("photo", shown?.photos, of: photos) }
+            if clips > 0 { part("video", shown?.clips, of: clips) }
         }
         .lineLimit(1)
     }
 
-    private func part(_ icon: String, _ shown: Int?, of all: Int, _ filtered: Bool) -> some View {
+    private func part(_ icon: String, _ shown: Int?, of all: Int) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: icon).imageScale(.small)
-            Text(verbatim: filtered ? "\((shown ?? all).formatted()) of \(all.formatted())" : all.formatted())
+            if quietIcons {
+                Image(systemName: icon).imageScale(.small).foregroundStyle(.secondary)
+            } else {
+                Image(systemName: icon).imageScale(.small)   // the text's colour, or the button's
+            }
+            ZStack(alignment: .leading) {
+                if keepsRoom { Text(verbatim: "\(all.formatted()) of \(all.formatted())").hidden() }
+                Text(verbatim: shown.map { "\($0.formatted()) of \(all.formatted())" } ?? all.formatted())
+            }
         }
     }
 }
@@ -254,7 +273,9 @@ struct FolderDivider: View {
         let count = ClipText.count(photos: shown - shownClips, clips: shownClips, ofPhotos: group.count - group.clips, clips: group.clips)
         Button { fold(model.folded.symmetricDifference([group.id])) } label: {
             let name = Text(verbatim: title).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-            let counts = FolderCounts(group: group, shown: (shown - shownClips, shownClips))
+            // "5 of 300" only while the filter hides some of it.
+            let counts = MediaCounts(photos: group.count - group.clips, clips: group.clips,
+                                     shown: shown == group.count ? nil : (shown - shownClips, shownClips))
                 .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)

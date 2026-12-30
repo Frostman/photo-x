@@ -269,6 +269,26 @@ import Testing
         #expect(t.window.gridTop(afterFilterChangeFrom: .none, gridID: "Day 1/dsc00030", columns: 4) == "/Day 2/Sunset")
     }
 
+    /// Collapse All turns into Expand All once every folder seen is folded.
+    @Test func allFoldedFollowsWhatsSeen() async throws {
+        let t = try Tree()
+        await t.window.open(t.url)
+        defer { t.window.close() }
+        func allFolded() throws -> Bool { t.window.allFolded(t.window.dividers, of: try t.shoot) }
+        #expect(try !allFolded())
+        t.window.folded = ["Day 2/Sunset"]
+        #expect(try !allFolded())
+        t.window.filter = PhotoFilter(folders: ["Day 2/Sunset"])
+        #expect(try allFolded(), "the only one there")
+        t.window.filter = PhotoFilter(folders: ["Day 2/Sunset", "Day 10"])
+        #expect(try !allFolded())
+        t.window.filter = PhotoFilter(kinds: [.stars(5)])
+        #expect(try t.shoot.shown.isEmpty && !allFolded(), "nothing there: every folder counts")
+        t.window.filter = .none
+        t.window.folded = ["Day 1", "Day 2/Sunset", "Day 10"]
+        #expect(try allFolded())
+    }
+
     /// A card has dividers only when asked for.
     @Test func aCardByFolder() async throws {
         let t = try Tree()

@@ -82,7 +82,12 @@ enum ClipText {
     /// The same while a filter hides some: `5 of 300 photos, 1 of 7 videos`.
     static func count(photos: Int, clips: Int, ofPhotos allPhotos: Int, clips allClips: Int) -> String {
         guard photos != allPhotos || clips != allClips else { return count(photos: allPhotos, clips: allClips) }
-        func part(_ n: Int, _ all: Int, _ one: String) -> String? { all == 0 ? nil : "\(n.formatted()) of \(all.formatted()) \(one)\(all == 1 ? "" : "s")" }
+        return shown(photos: photos, clips: clips, ofPhotos: allPhotos, clips: allClips)
+    }
+
+    /// `5 of 300 photos, 1 of 7 videos`, also when it's all of them.
+    static func shown(photos: Int, clips: Int, ofPhotos allPhotos: Int, clips allClips: Int) -> String {
+        func part(_ n: Int, _ all: Int, _ one: String) -> String? { all == 0 && (one == "video" || allClips > 0) ? nil : "\(n.formatted()) of \(all.formatted()) \(one)\(all == 1 ? "" : "s")" }
         return [part(photos, allPhotos, "photo"), part(clips, allClips, "video")].compactMap(\.self).joined(separator: ", ")
     }
 }

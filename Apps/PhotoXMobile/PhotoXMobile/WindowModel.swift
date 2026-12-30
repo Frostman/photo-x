@@ -152,6 +152,9 @@ final class WindowModel {
             return index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0], folder: folderIDs[$0], media: medium(at: $0)) }.map { index.photos[$0] }
         }
 
+        /// How many of the photos and clips the filter shows are clips.
+        var shownClips: Int { clips == 0 ? 0 : filter.isActive ? shown.count { medium(at: $0) == .video } : clips }
+
         /// Photos the filter shows, in order.
         var shownPhotos: [IndexedPhoto] { filter.isActive ? shown.map { index.photos[$0] } : index.photos }
 
@@ -931,13 +934,25 @@ final class WindowModel {
     /// Folders folded away under their dividers (`FolderGroup.id`). View
     /// only, like collapsed bursts; all open with each new shoot.
     var folded: Set<String> = []
-    /// Where the grid scrolls next (a tap on the folder page): a grid ID.
+    /// Where the grid scrolls next (a tap on the folder page, folding): a
+    /// grid ID.
     var gridJump: String?
 
     /// The folders the grid has dividers for, those with nothing to show too.
     var dividers: [FolderGroup] {
         guard case .shoot(let shoot) = screen, byFolder || shoot.index.tree != nil else { return [] }
         return shoot.groups
+    }
+
+    /// Every folder with a divider in the grid is folded; with none there
+    /// (a filter shows nothing), every folder.
+    func allFolded(_ groups: [FolderGroup], of shoot: Shoot) -> Bool {
+        let open = groups.filter { !folded.contains($0.id) }
+        guard !open.isEmpty else { return true }
+        guard shoot.filter.isActive, !shoot.shown.isEmpty else { return false }
+        return open.allSatisfy {
+            Shoot.insertionPoint(of: $0.photos.lowerBound, in: shoot.shown) == Shoot.insertionPoint(of: $0.photos.upperBound, in: shoot.shown)
+        }
     }
 
     /// A group's name on screen (the shoot's own folder by its name).

@@ -104,6 +104,7 @@ final class VideoTests: XCTestCase {
         XCTAssertEqual(order, order.sorted(), "\(order)")
         videos.tap()
         XCTAssertTrue(photo.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(element(app, "shoot.shown").label, "0 of 4 photos, 2 of 2 videos")
         XCTAssertTrue(clip.exists)
         shot(app, "mixed-filter")
     }

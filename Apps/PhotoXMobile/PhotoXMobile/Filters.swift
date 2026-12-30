@@ -354,19 +354,22 @@ struct DaysList: View {
     }
 }
 
-/// "340 shown" after the stats while a filter is on; opens the bar.
+/// The header's photos and videos while a filter is on, `▣ 5 of 300
+/// ▷ 1 of 7`; opens the bar.
 struct ShownCount: View {
     @Environment(WindowModel.self) private var model
     var shoot: WindowModel.Shoot
 
     var body: some View {
+        let clips = shoot.shownClips, photos = shoot.index.photos.count - shoot.clips
         Button {
             withAnimation(.snappy(duration: 0.25)) { model.filterBarOpen = true }
         } label: {
-            Text("\(shoot.shown.count.formatted()) shown")
-                .font(.footnote.monospacedDigit().weight(.semibold))
+            MediaCounts(photos: photos, clips: shoot.clips, shown: (shoot.shown.count - clips, clips), spacing: 14, keepsRoom: true)
+                .font(.footnote.monospacedDigit())
         }
         .buttonStyle(.borderless)
+        .accessibilityLabel(ClipText.shown(photos: shoot.shown.count - clips, clips: clips, ofPhotos: photos, clips: shoot.clips))
         .accessibilityIdentifier("shoot.shown")
     }
 }

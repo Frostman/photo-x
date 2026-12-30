@@ -117,7 +117,7 @@ final class GridFilterTests: XCTestCase {
         app.buttons["filter.kind.3"].tap()
         XCTAssertTrue(five.isSelected)
         _ = try waitFor(app, "5★ and 3★") { $0.shown == 8 && $0.filter == "3,5" }
-        XCTAssertEqual(element(app, "shoot.shown").label, "8 shown")
+        XCTAssertEqual(element(app, "shoot.shown").label, "8 of 24 photos")
         if ownButton { XCTAssertEqual(button.value as? String, "on, bar open") }
         let expected: Set<String> = ["01", "04", "07", "10", "13", "16", "19", "22"]
         XCTAssertEqual(tiles(app), expected)
@@ -147,7 +147,7 @@ final class GridFilterTests: XCTestCase {
         _ = try waitFor(app, "back to 1, skipping 2 and 3") { $0.viewerStem == "DSC00001" && $0.viewerShownPosition == 1 }
         screenshot(app, "filter-viewer")
 
-        // "8 shown" opens the bar again; Reset brings everything back.
+        // "8 of 24 photos" opens the bar again; Reset brings everything back.
         app.buttons["viewer.close"].tap()
         XCTAssertTrue(image.waitForNonExistence(timeout: 5))
         let shown = app.buttons["shoot.shown"]
@@ -243,7 +243,7 @@ final class GridFilterTests: XCTestCase {
         app.launch()
         let empty = element(app, "grid.empty")
         XCTAssertTrue(empty.waitForExistence(timeout: 20))
-        XCTAssertEqual(element(app, "shoot.shown").label, "0 shown")
+        XCTAssertEqual(element(app, "shoot.shown").label, "0 of 24 photos")
         screenshot(app, "nothing-matches")
         let reset = app.buttons["grid.empty.reset"]
         XCTAssertTrue(reset.waitForExistence(timeout: 5))

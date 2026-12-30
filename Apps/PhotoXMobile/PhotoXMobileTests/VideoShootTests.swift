@@ -145,6 +145,7 @@ import Testing
         #expect([(12, 0), (0, 1), (1, 7)].map { ClipText.count(photos: $0.0, clips: $0.1) } == ["12 photos", "1 video", "1 photo · 7 videos"])
         #expect(ClipText.count(photos: 5, clips: 1, ofPhotos: 300, clips: 7) == "5 of 300 photos, 1 of 7 videos")
         #expect(ClipText.count(photos: 0, clips: 1, ofPhotos: 1, clips: 1) == "0 of 1 photo, 1 of 1 video")
+        #expect(ClipText.shown(photos: 9, clips: 0, ofPhotos: 9, clips: 0) == "9 of 9 photos" && ClipText.shown(photos: 0, clips: 2, ofPhotos: 0, clips: 2) == "2 of 2 videos")
         #expect(ClipText.count(photos: 5, clips: 0, ofPhotos: 9, clips: 0) == "5 of 9 photos" && ClipText.count(photos: 9, clips: 0, ofPhotos: 9, clips: 0) == "9 photos")
         let clip = ClipInfo(duration: 1, frameRate: 24_000 / 1001, captureFrameRate: 120_000 / 1001, pixelSize: PixelSize(width: 3840, height: 2160),
                             codec: "hvc1", bitDepth: 10, chroma: 422, sound: "twos", gamma: "s-log3-cine")

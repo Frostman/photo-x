@@ -61,6 +61,9 @@ final class FolderTests: XCTestCase {
         try waitFor(app, "Day 1 folded") { $0.folded == "Day 1" && $0.shown == 50 }
         XCTAssertTrue(element(app, "grid.folder.1").waitForExistence(timeout: 5))
         XCTAssertFalse(element(app, "grid.tile.Day 1/DSC00001").exists)
+        // Collapse All is in the header, on the save status's line.
+        XCTAssertEqual(element(app, "grid.folders.all").frame.midY, element(app, "grid.saveStatus").frame.midY, accuracy: 3)
+        XCTAssertLessThan(element(app, "grid.folders.all").frame.maxY, first.frame.minY)
         // All of them: the grid is a list of folders.
         element(app, "grid.folders.all").tap()
         try waitFor(app, "all folded") { $0.sections == "Day 1:0,Day 2/Sunset:0,Day 10:0" }
@@ -165,5 +168,41 @@ final class FolderTests: XCTestCase {
         XCTAssertTrue(element(app, "grid.folder.1").waitForExistence(timeout: 5))
         XCTAssertEqual(element(app, "grid.folder.1").label, "101MSDCF, 2 photos")
         shot(app, "card-by-folder")
+    }
+
+    /// With the filter bar open, no pick there moves the header, the bar or
+    /// Collapse All in it, also when only one folder is left, or nothing.
+    @MainActor
+    func testFilteringMovesNothing() throws {
+        let app = launch("tree")
+        try waitFor(app, "three folders") { $0.photoCount == 50 }
+        element(app, "grid.filter").tap()
+        let four = element(app, "filter.kind.4"), five = element(app, "filter.kind.5")
+        XCTAssertTrue(four.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.6)   // the bar has slid in
+        let ids = ["location.chip", "filter.kind.unrated", "shoot.stats", "grid.folders.count", "grid.folders.all"]
+        let before = ids.map { element(app, $0).frame }
+        let status = element(app, "grid.saveStatus").frame.midY
+        XCTAssertEqual(element(app, "grid.folders.count").label, "3 folders")
+
+        four.tap()
+        try waitFor(app, "one folder left") { $0.sections == "Day 2/Sunset:1" }
+        XCTAssertEqual(element(app, "shoot.shown").label, "1 of 50 photos")
+        XCTAssertEqual(ids.map { element(app, $0).frame }, before, "one folder left")
+        XCTAssertEqual(element(app, "grid.saveStatus").frame.midY, status, accuracy: 0.5)
+        XCTAssertEqual(element(app, "shoot.stats").label, "1 rated, 0 rejected, 49 unrated")
+        Thread.sleep(forTimeInterval: 0.6)
+        shot(app, "folders-filtered-steady")
+
+        four.tap()
+        five.tap()
+        try waitFor(app, "nothing left") { $0.shown == 0 }
+        XCTAssertTrue(element(app, "grid.empty").waitForExistence(timeout: 5))
+        XCTAssertEqual(ids.map { element(app, $0).frame }, before, "nothing left")
+        Thread.sleep(forTimeInterval: 0.6)
+        shot(app, "folders-filtered-empty")
+        element(app, "grid.empty.reset").tap()
+        try waitFor(app, "all again") { $0.shown == 50 }
+        XCTAssertEqual(ids.map { element(app, $0).frame }, before, "all again")
     }
 }

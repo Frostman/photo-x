@@ -52,7 +52,6 @@ struct GridView: View {
             // Collapsed: one tile per burst (view only; the shown photos are
             // still every frame).
             let sections = model.gridSections(of: shoot)
-            let dividers = sections.compactMap(\.group)
             let firstTile = sections.first { !$0.photos.isEmpty }?.photos.first?.id
             // The tile outlined: the last viewed photo's, or its collapsed burst's.
             let lastViewedTile = model.lastViewed.flatMap(model.gridTile(for:))
@@ -67,13 +66,10 @@ struct GridView: View {
                 // Every photo's unsaved changes, shown by the filter or not.
                 UnsavedBanner().padding(.bottom, 6)
                 CardNotes(shoot: shoot)
-                if shoot.shown.isEmpty && shoot.filter.isActive {
-                    NothingMatches()
-                }
                 ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                    if dividers.count > 1 { FoldAllLine(groups: dividers) { fold($0, proxy) }.padding(.horizontal, 8) }
+                    if shoot.shown.isEmpty && shoot.filter.isActive { NothingMatches() }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: rowGap) {
                         ForEach(sections) { section in
                         Section {
@@ -108,7 +104,7 @@ struct GridView: View {
                         }
                         } header: {
                             if let group = section.group {
-                                FolderDivider(group: group, index: section.groupIndex, shown: section.shown, shownClips: section.shownClips, isFolded: section.isFolded) { fold($0, proxy) }
+                                FolderDivider(group: group, index: section.groupIndex, shown: section.shown, shownClips: section.shownClips, isFolded: section.isFolded, fold: fold)
                                     .id(section.id)
                             }
                         }
@@ -271,14 +267,13 @@ struct GridView: View {
 
     /// Folds the folders `ids` away and opens the others. The divider at the
     /// top, or the one over the photo there, stays in view.
-    private func fold(_ ids: Set<String>, _ proxy: ScrollViewProxy) {
+    private func fold(_ ids: Set<String>) {
         let top = topID
         withAnimation(.snappy(duration: 0.25)) { model.folded = ids }
         // A photo whose folder folded away: its divider. A divider: itself,
         // as what's above it may have folded.
         guard let top, let keep = WindowModel.isDivider(top) ? top : model.gridID(for: top), WindowModel.isDivider(keep) else { return }
-        topID = keep
-        DispatchQueue.main.async { proxy.scrollTo(keep, anchor: .top) }
+        model.gridJump = keep
     }
 
     @ViewBuilder private var header: some View {
@@ -327,28 +322,31 @@ struct GridView: View {
         let close = HStack(spacing: 8) { if buttons { viewButtons; shootButtons } }
         // Counted once per render; the layouts below may try several.
         let counts = shoot.stats
-        // The shown count goes under the stats when a row is too narrow.
-        // The save status ends the counts' line, in a slot of fixed width
-        // (it never moves or wraps anything when it changes).
-        // Each layout is taken only if all of it fits at full size (nothing
-        // squeezed), whatever the status says.
+        // After the counts the save status, in a slot of fixed width (it
+        // never moves or wraps anything when it changes), then the folders.
+        // On a row too narrow for all of it at full size (nothing squeezed)
+        // those two go under the counts, whatever the status says.
+        let line = ShootStats(shoot: shoot, stats: counts, filtering: model.filterBarOpen || shoot.filter.isActive)
+        let folders = model.dividers
+        let allFolded = folders.count > 1 && model.allFolded(folders, of: shoot)
+        let foldAll = Group { if folders.count > 1 { FoldAll(groups: folders, allFolded: allFolded, fold: fold).fixedSize() } }
         let stats = ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, stats: counts).fixedSize()
-                if shoot.filter.isActive { ShownCount(shoot: shoot).fixedSize() }
+            HStack(spacing: 14) {
+                line.fixedSize()
                 GridSaveStatus().fixedSize()
+                foldAll
             }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .lastTextBaseline, spacing: 10) {
-                    ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, stats: counts).fixedSize()
+            VStack(alignment: .leading, spacing: 6) {
+                line
+                HStack(spacing: 14) {
                     GridSaveStatus().fixedSize()
+                    foldAll
                 }
-                if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
-            VStack(alignment: .leading, spacing: 4) {
-                ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, stats: counts)
+            VStack(alignment: .leading, spacing: 6) {
+                line
                 GridSaveStatus()
-                if shoot.filter.isActive { ShownCount(shoot: shoot) }
+                foldAll
             }
         }
         VStack(alignment: .leading, spacing: 8) {
@@ -414,35 +412,51 @@ struct NothingMatches: View {
 /// The same counts as the Mac's status bar, with icons (as on the filter
 /// bar): photos, videos, then ★ rated, ✕ rejected, ○ unrated.
 struct ShootStats: View {
-    /// Photos and video clips together.
-    var photos: Int
-    /// Video clips among them.
-    var clips = 0
+    var shoot: WindowModel.Shoot
     var stats: WindowModel.Shoot.Stats
+    /// The filter bar is open, or a filter is on: the counts keep the room
+    /// that "5 of 300" can take, so that no filter picked there wraps or
+    /// moves anything.
+    var filtering: Bool
 
     var body: some View {
-        let c = stats
-        // Only the kinds there are.
-        let total = HStack(spacing: 14) {
-            if clips < photos || clips == 0 {
-                Label((photos - clips).formatted(), systemImage: "photo").labelStyle(StatLabel(tint: .secondary))
-            }
-            if clips > 0 { Label(clips.formatted(), systemImage: "video").labelStyle(StatLabel(tint: .secondary)) }
-        }
-        let icons = HStack(spacing: 14) {
-            Label(c.rated.formatted(), systemImage: "star.fill").labelStyle(StatLabel(tint: .yellow))
-            Label(c.rejected.formatted(), systemImage: "xmark").labelStyle(StatLabel(tint: .red))
-            Label(c.unrated.formatted(), systemImage: "circle").labelStyle(StatLabel(tint: .secondary))
-        }
         // One line, or two when even that doesn't fit (large text).
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) { total; icons }
-            VStack(alignment: .leading, spacing: 4) { total; icons }
+            HStack(spacing: 14) { total; scores }
+            VStack(alignment: .leading, spacing: 4) { total; scores }
         }
         .lineLimit(1)
         .font(.footnote.monospacedDigit())
+    }
+
+    private var photos: Int { shoot.index.photos.count - shoot.clips }
+    /// The scores, after the photos and videos where those aren't said by
+    /// their own button.
+    private var label: String {
+        let scores = "\(stats.rated) rated, \(stats.rejected) rejected, \(stats.unrated) unrated"
+        return shoot.filter.isActive ? scores : "\(ClipText.count(photos: photos, clips: shoot.clips)), \(scores)"
+    }
+
+    /// Photos and videos; while a filter is on, how many of them it shows,
+    /// as a button of its own.
+    @ViewBuilder private var total: some View {
+        if shoot.filter.isActive {
+            ShownCount(shoot: shoot)
+        } else {
+            MediaCounts(photos: photos, clips: shoot.clips, spacing: 14, quietIcons: true, keepsRoom: filtering)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var scores: some View {
+        HStack(spacing: 14) {
+            Label(stats.rated.formatted(), systemImage: "star.fill").labelStyle(StatLabel(tint: .yellow))
+            Label(stats.rejected.formatted(), systemImage: "xmark").labelStyle(StatLabel(tint: .red))
+            Label(stats.unrated.formatted(), systemImage: "circle").labelStyle(StatLabel(tint: .secondary))
+        }
+        .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(ClipText.count(photos: photos - clips, clips: clips)), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated")
+        .accessibilityLabel(label)
         .accessibilityIdentifier("shoot.stats")
     }
 

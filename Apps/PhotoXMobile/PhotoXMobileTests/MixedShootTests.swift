@@ -113,6 +113,7 @@ import Testing
         }
         await card.app.queue.idle()
         window.filter = PhotoFilter(kinds: [.stars(4)])
+        #expect(try card.shoot.shown.count == 3 && card.shoot.shownClips == 1)
         let section = try #require(window.gridSections(of: card.shoot).first)
         #expect(section.shown == 3 && section.shownClips == 1 && section.group?.count == 6 && section.group?.clips == 2)
     }
