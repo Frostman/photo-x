@@ -62,7 +62,12 @@ public enum ScoreKind: Sendable, Hashable, CustomStringConvertible {
     }
 }
 
-/// What the grid and the viewer show. Four parts, each a set of what to
+/// Photos or video clips.
+public enum MediaKind: Sendable, Hashable, CaseIterable {
+    case photo, video
+}
+
+/// What the grid and the viewer show. Five parts, each a set of what to
 /// show; an empty set shows everything (no filter there). Within a part
 /// the picks add up (5★ and 4★); between parts they narrow down (5★ and
 /// Red). Uses only what's already known about each photo; nothing is read
@@ -76,9 +81,13 @@ public struct PhotoFilter: Sendable, Hashable {
     public var days: Set<ShotDay?> = []
     /// Folders of the shoot to show (`FolderGroup.id`).
     public var folders: Set<String> = []
+    /// Photos, video clips, or both.
+    public var media: Set<MediaKind> = []
 
-    public init(kinds: Set<ScoreKind> = [], labels: Set<ColorLabel?> = [], days: Set<ShotDay?> = [], folders: Set<String> = []) {
+    public init(kinds: Set<ScoreKind> = [], labels: Set<ColorLabel?> = [], days: Set<ShotDay?> = [], folders: Set<String> = [],
+                media: Set<MediaKind> = []) {
         self.folders = folders
+        self.media = media
         self.kinds = kinds
         self.labels = labels
         self.days = days
@@ -87,15 +96,17 @@ public struct PhotoFilter: Sendable, Hashable {
     public static let none = PhotoFilter()
 
     /// Any part picks something.
-    public var isActive: Bool { !kinds.isEmpty || !labels.isEmpty || !days.isEmpty || !folders.isEmpty }
+    public var isActive: Bool { !kinds.isEmpty || !labels.isEmpty || !days.isEmpty || !folders.isEmpty || !media.isEmpty }
 
     public func passesKind(_ score: Score) -> Bool { kinds.isEmpty || kinds.contains(ScoreKind(score)) }
     public func passesLabel(_ score: Score) -> Bool { labels.isEmpty || labels.contains(score.label) }
     public func passesDay(_ day: ShotDay?) -> Bool { days.isEmpty || days.contains(day) }
     public func passesFolder(_ folder: String) -> Bool { folders.isEmpty || folders.contains(folder) }
 
-    public func matches(_ score: Score, day: ShotDay?, folder: String = "") -> Bool {
-        passesKind(score) && passesLabel(score) && passesDay(day) && passesFolder(folder)
+    public func passesMedia(_ kind: MediaKind) -> Bool { media.isEmpty || media.contains(kind) }
+
+    public func matches(_ score: Score, day: ShotDay?, folder: String = "", media: MediaKind = .photo) -> Bool {
+        passesKind(score) && passesLabel(score) && passesDay(day) && passesFolder(folder) && passesMedia(media)
     }
 
     public mutating func toggle(_ kind: ScoreKind) {
@@ -110,13 +121,17 @@ public struct PhotoFilter: Sendable, Hashable {
         if days.remove(day) == nil { days.insert(day) }
     }
 
+    public mutating func toggle(_ kind: MediaKind) {
+        if media.remove(kind) == nil { media.insert(kind) }
+    }
+
     public mutating func toggle(folder: String) {
         if folders.remove(folder) == nil { folders.insert(folder) }
     }
 }
 
 /// Counts for the filter's choices. Each counts the photos of that kind,
-/// label, day or folder that pass the other parts.
+/// label, day, folder or medium that pass the other parts.
 public struct FilterCounts: Sendable, Equatable {
     /// By score kind, within the picked days and labels.
     public var kinds: [ScoreKind: Int] = [:]
@@ -126,20 +141,23 @@ public struct FilterCounts: Sendable, Equatable {
     public var days: [ShotDay?: Int] = [:]
     /// By folder, of photos that pass the other parts.
     public var folders: [String: Int] = [:]
+    /// Photos and clips, of those that pass the other parts.
+    public var media: [MediaKind: Int] = [:]
     /// Photos that pass everything.
     public var shown = 0
 
     public init() {}
 
-    public init<Photos: Sequence>(_ photos: Photos, filter: PhotoFilter) where Photos.Element == (score: Score, day: ShotDay?, folder: String) {
-        for (score, day, folder) in photos {
+    public init<Photos: Sequence>(_ photos: Photos, filter: PhotoFilter) where Photos.Element == (score: Score, day: ShotDay?, folder: String, media: MediaKind) {
+        for (score, day, folder, medium) in photos {
             let kind = filter.passesKind(score), label = filter.passesLabel(score), inDay = filter.passesDay(day), inFolder = filter.passesFolder(folder)
-            let inDays = inDay && inFolder
+            let inMedia = filter.passesMedia(medium), inDays = inDay && inFolder && inMedia
             if inDays && label { kinds[ScoreKind(score), default: 0] += 1 }
             if inDays && kind { labels[score.label, default: 0] += 1 }
             if kind && label {
-                if inFolder { days[day, default: 0] += 1 }
-                if inDay { folders[folder, default: 0] += 1 }
+                if inFolder && inMedia { days[day, default: 0] += 1 }
+                if inDay && inMedia { folders[folder, default: 0] += 1 }
+                if inDay && inFolder { media[medium, default: 0] += 1 }
                 if inDays { shown += 1 }
             }
         }

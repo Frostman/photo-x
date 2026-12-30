@@ -55,6 +55,7 @@ final class WindowModel {
         let groups: [FolderGroup]
         /// Each photo's group (`FolderGroup.id`), in `index.photos` order.
         let folderIDs: [String]
+        private let groupsByID: [String: FolderGroup]
         /// Each photo's place in `index.photos`, by ID.
         let positions: [String: Int]
         /// Every day the shoot covers (nil: photos without a date).
@@ -111,9 +112,20 @@ final class WindowModel {
             positions = Dictionary(index.photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             shootDays = Set(days)
             subfolders = Set(index.photos.map(\.photo.folder) + index.sidecarFolders + index.withoutPhotos).sorted()
-            names = index.tree.map { ShootNames(folders: $0.folders + $0.unreadable) } ?? ShootNames(cameraFolders: index.card.map { $0.folders + $0.unreadable } ?? [])
+            names = index.tree.map { ShootNames(folders: $0.folders + $0.unreadable) } ?? ShootNames(cameraFolders: index.card.map { $0.folders + $0.unreadable.filter { CardLayout.isCameraFolder(CardText.last($0)) } } ?? [])
             groups = FolderGroup.groups(of: index)
-            folderIDs = groups.isEmpty ? Array(repeating: "", count: index.photos.count) : groups.flatMap { g in g.photos.map { _ in g.id } }
+            // Each folder's name looked at once, not each photo's.
+            var ids: [String: String] = [:]
+            let grouped = !groups.isEmpty
+            folderIDs = index.photos.map { photo in
+                guard grouped else { return "" }
+                let folder = photo.photo.folder
+                if let id = ids[folder] { return id }
+                let id = FolderGroup.id(of: folder, in: index)
+                ids[folder] = id
+                return id
+            }
+            groupsByID = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             clips = index.photos.count { $0.photo.clip != nil }
             clipSeconds = index.photos.reduce(0) { $0 + ($1.clip?.duration ?? 0) }
             bursts = Bursts(index.photos)
@@ -133,13 +145,13 @@ final class WindowModel {
                 return
             }
             let filter = filter
-            shown = index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0], folder: folderIDs[$0]) }
+            shown = index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0], folder: folderIDs[$0], media: medium(at: $0)) }
         }
 
         /// Photos `filter` would show, in order (one pass).
         func photos(matching filter: PhotoFilter) -> [IndexedPhoto] {
             guard filter.isActive else { return index.photos }
-            return index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0], folder: folderIDs[$0]) }.map { index.photos[$0] }
+            return index.photos.indices.filter { filter.matches(score(at: $0), day: days[$0], folder: folderIDs[$0], media: medium(at: $0)) }.map { index.photos[$0] }
         }
 
         /// Photos the filter shows, in order.
@@ -147,7 +159,7 @@ final class WindowModel {
 
         /// The filter lists' counts.
         var filterCounts: FilterCounts {
-            FilterCounts(index.photos.indices.lazy.map { (score: score(at: $0), day: days[$0], folder: folderIDs[$0]) }, filter: filter)
+            FilterCounts(index.photos.indices.lazy.map { (score: score(at: $0), day: days[$0], folder: folderIDs[$0], media: medium(at: $0)) }, filter: filter)
         }
 
         /// The photo to keep in view for `id` when it may be hidden: itself
@@ -222,13 +234,27 @@ final class WindowModel {
 
         /// The group of the photo at `position`.
         func group(at position: Int) -> FolderGroup? {
-            guard let last = groups.last, position < last.photos.upperBound else { return nil }
-            var low = 0, high = groups.count
-            while low < high {
-                let mid = (low + high) / 2
-                if groups[mid].photos.upperBound <= position { low = mid + 1 } else { high = mid }
-            }
-            return groups[low]
+            groups.isEmpty || !folderIDs.indices.contains(position) ? nil : groupsByID[folderIDs[position]]
+        }
+
+        func medium(at position: Int) -> MediaKind { index.photos[position].photo.clip == nil ? .photo : .video }
+
+        /// The same shoot in another order: everything known about its
+        /// photos stays (it's kept by ID).
+        func ordered(byFolder: Bool) -> Shoot {
+            let index = index.ordered(byFolder: byFolder)
+            guard index != self.index else { return self }
+            var new = Shoot(folder: folder, folderName: folderName, location: location, index: index, volume: volume)
+            new.scores = scores
+            new.statuses = statuses
+            new.pending = pending
+            new.statusLocations = statusLocations
+            new.strayChanges = strayChanges
+            new.waitingForUnreadable = waitingForUnreadable
+            new.unidentifiedChanges = unidentifiedChanges
+            new.savingSince = savingSince
+            new.filter = filter
+            return new
         }
 
         /// Whether `location` is in a folder this shoot covers and shows
@@ -360,9 +386,12 @@ final class WindowModel {
         guard case .shoot(var now) = screen, now.folder == before.folder else { return }
         now.filter = before.filter
         now.filter.folders.formIntersection(now.groups.map(\.id))
+        // Its buttons show only where there are both.
+        if now.clips == 0 || now.clips == now.index.photos.count { now.filter.media = [] }
+        screen = .shoot(now)
+        // After the shoot: it's put in this order.
         byFolder = dividers
         folded = away.intersection(now.groups.map(\.id))
-        screen = .shoot(now)
         lastViewed = last
         burstsCollapsed = collapsed
         filterBarOpen = bar
@@ -456,9 +485,8 @@ final class WindowModel {
     /// its shoot. Returns when indexing ends, is cancelled or is replaced.
     /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only).
     /// `displayName`: shown instead of the folder's name (the demo's).
-    /// `clips`: for its video clips (Labs → Open Videos), else its photos.
     /// `answer`: to what it would ask about subfolders; nil: it asks.
-    func open(_ url: URL, dngIsRAW: Bool = false, clips: Bool = false, displayName: String? = nil, answer: FolderChoice? = nil) async {
+    func open(_ url: URL, dngIsRAW: Bool = false, displayName: String? = nil, answer: FolderChoice? = nil) async {
         if export?.isRunning == true { return }
         closePrompt = nil
         // Opening a folder (or the demo) retires the start screen's demo card.
@@ -540,7 +568,7 @@ final class WindowModel {
         }
         let task = Task.detached(priority: .userInitiated) { () -> Result<ShootIndex, any Error> in
             do {
-                return .success(try await Indexer.index(url, using: fs, inFlight: inFlight, dngIsRAW: dngIsRAW, clips: clips, ask: below,
+                return .success(try await Indexer.index(url, using: fs, inFlight: inFlight, dngIsRAW: dngIsRAW, ask: below,
                                                         looking: { folders, photos, mine in
                                                             own.store(mine, ordering: .relaxed)
                                                             looked.report(IndexProgress(done: folders, total: photos))
@@ -611,8 +639,7 @@ final class WindowModel {
                 refuseOpenElsewhere(inside.folder.lastPathComponent, inside.clash)
                 return
             }
-            let noClips = clips && error as? IndexError == .noPhotos
-            screen = .start(message: noClips ? Self.noClipsMessage(name) : Self.message(for: error, folderName: name, location: location))
+            screen = .start(message: Self.message(for: error, folderName: name, location: location))
         }
     }
 
@@ -684,15 +711,6 @@ final class WindowModel {
             await queue.forgetSettled(in: folder, on: volume)
             guard mine == generation else { throw CancellationError() }
         }
-    }
-
-    /// Labs → Open Videos. A shoot that's open closes first, asking when
-    /// scores are still being saved; then nothing opens until it's closed.
-    func openVideos(_ url: URL) async {
-        if let viewer { closeViewer(at: viewer.current.id) }
-        if case .shoot = screen { await requestClose() }
-        guard case .start = screen else { return }
-        await open(url, clips: true)
     }
 
     // MARK: Demo
@@ -900,7 +918,17 @@ final class WindowModel {
     /// A card's grid has a divider for each camera folder (its page's
     /// switch). A folder opened with its subfolders always has them.
     var byFolder = false {
-        didSet { if byFolder != oldValue { folded = [] } }
+        didSet {
+            guard byFolder != oldValue else { return }
+            folded = []
+            // It goes by places in the order it was opened with.
+            if let viewer { closeViewer(at: viewer.current.id) }
+            // With videos the two are different orders, and bursts have
+            // other places in each.
+            guard case .shoot(let shoot) = screen, shoot.index.card != nil else { return }
+            expandedBursts = []
+            screen = .shoot(shoot.ordered(byFolder: byFolder))
+        }
     }
     /// Folders folded away under their dividers (`FolderGroup.id`). View
     /// only, like collapsed bursts; all open with each new shoot.
@@ -994,12 +1022,13 @@ final class WindowModel {
         guard case .shoot(var shoot) = screen else { return }
         folded.remove(group.id)
         // Hidden by the filter: shown again, as asked for.
-        func hidden() -> Bool { !shoot.shown.contains(where: group.photos.contains) }
+        func hidden() -> Bool { !shoot.shown.contains { shoot.folderIDs[$0] == group.id } }
         if hidden() { shoot.filter.folders = [] }
         if hidden() { shoot.filter = .none }
         if shoot.filter != filter { filter = shoot.filter }
         let id = Self.dividerID(group.id)
-        gridJump = dividers.isEmpty ? photo(atGridID: id).flatMap { shoot.positions[$0] }.flatMap { group.photos.contains($0) ? gridTile(for: shoot.index.photos[$0].id) : nil } : id
+        // Without dividers its first photo, wherever that is.
+        gridJump = dividers.isEmpty ? shoot.shown.first { shoot.folderIDs[$0] == group.id }.flatMap { gridTile(for: shoot.index.photos[$0].id) } : id
     }
 
     /// The tile that stands for `id` in the grid now: itself, or its
@@ -1975,21 +2004,16 @@ final class WindowModel {
         }
     }
 
-    static func noClipsMessage(_ folder: String) -> String {
-        "No videos found in \(folder). Open the card’s M4ROOT folder, or a folder with the MP4 files in it."
-    }
-
     static func message(for error: any Error, folderName: String, location: FolderLocation) -> String {
         switch error {
         case IndexError.noPhotos:
             if location.kind == .networkShare {
-                return "No photos found in \(folderName). On a NAS this usually means the share needs file IDs: set “fruit:zero_file_id = no” in the server’s SMB settings."
+                return "No photos or videos found in \(folderName). On a NAS this usually means the share needs file IDs: set “fruit:zero_file_id = no” in the server’s SMB settings."
             }
-            return "No photos found in \(folderName)."
-        case IndexError.noPhotosOnCard(let videos):
-            if videos == 0, location.kind == .networkShare { return message(for: IndexError.noPhotos, folderName: folderName, location: location) }
-            guard videos > 0 else { return "No photos on \(folderName) yet." }
-            return "No photos in \(folderName), but \(videos == 1 ? "1 video" : "\(videos.formatted()) videos"). To see \(videos == 1 ? "it" : "them"): Settings → Labs → Open Videos."
+            return "No photos or videos found in \(folderName)."
+        case IndexError.noPhotosOnCard:
+            if location.kind == .networkShare { return message(for: IndexError.noPhotos, folderName: folderName, location: location) }
+            return "No photos or videos on \(folderName) yet."
         case IndexError.phonePhotos:
             return "\(folderName) holds a phone’s photos, not a camera’s. Open one of the folders in DCIM."
         case IndexError.cannotList(let e):

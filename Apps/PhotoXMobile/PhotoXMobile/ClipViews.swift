@@ -72,11 +72,17 @@ enum ClipText {
         return "\(metres.formatted(.number.precision(.fractionLength(metres < 10 ? 2 : 1)))) m"
     }
 
-    /// The header's count: `7 clips · 2:30`, `12 photos · 7 clips · 2:30`.
+    /// `12 photos`, `7 videos`, `12 photos · 7 videos`: a folder's count.
+    static func count(photos: Int, clips: Int) -> String {
+        let videos = clips == 1 ? "1 video" : "\(clips.formatted()) videos"
+        return clips == 0 ? count(photos: photos, clips: 0, seconds: 0) : photos == 0 ? videos : count(photos: photos, clips: 0, seconds: 0) + " · " + videos
+    }
+
+    /// The header's count: `7 videos · 2:30`, `12 photos · 7 videos · 2:30`.
     static func count(photos: Int, clips: Int, seconds: Double) -> String {
         guard clips > 0 else { return photos == 1 ? "1 photo" : "\(photos.formatted()) photos" }
         return (photos > 0 ? [photos == 1 ? "1 photo" : "\(photos.formatted()) photos"] : [])
-            .appending(clips == 1 ? "1 clip" : "\(clips.formatted()) clips").appending(length(seconds)).joined(separator: " · ")
+            .appending(clips == 1 ? "1 video" : "\(clips.formatted()) videos").appending(length(seconds)).joined(separator: " · ")
     }
 }
 

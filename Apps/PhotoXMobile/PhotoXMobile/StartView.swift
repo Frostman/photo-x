@@ -206,11 +206,7 @@ struct StartView: View {
             .appTextSize()
         }
         .sheet(isPresented: $showingAbout) {
-            AboutSheet(close: { showingAbout = false }, openVideos: { url in
-                showingAbout = false
-                Task { await model.openVideos(url) }
-            })
-                .appTextSize()
+            AboutSheet(close: { showingAbout = false }).appTextSize()
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { Task { await model.open(url) } }
@@ -234,7 +230,6 @@ struct StartView: View {
 /// and Labs (benchmarks and checks, opened inside this sheet).
 private struct AboutSheet: View {
     var close: () -> Void
-    var openVideos: (URL) -> Void
     @State private var detent: PresentationDetent = .medium
     @State private var path: [Page] = []
     @State private var copied = false
@@ -290,7 +285,7 @@ private struct AboutSheet: View {
             .navigationDestination(for: Page.self) { page in
                 switch page {
                 case .labs:
-                    LabsView(shootFolder: nil, openVideos: openVideos)
+                    LabsView(shootFolder: nil)
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 SheetBarButton(title: "Done", systemImage: "checkmark", action: close).accessibilityIdentifier("labs.done")
@@ -447,21 +442,21 @@ struct FolderQuestionView: View {
     }
 
     private var content: some View {
-        let folders = question.folders == 1 ? "1 subfolder" : "\(question.folders.formatted()) subfolders"
+        let folders = question.folders == 1 ? "1 subfolder" : "\(question.folders.formatted()) subfolders", clips = question.ownClips + question.deeperClips
         return VStack(spacing: 18) {
             Spacer()
             LocationChip(folderName: state.folderName, location: state.location)
-            Text(question.own > 0 ? "This folder has subfolders with photos"
-                : question.own + question.deeper > FolderQuestion.manyPhotos ? "That’s a lot of photos" : "That’s a lot of folders")
+            Text(question.own > 0 ? clips > 0 ? "This folder has subfolders with photos or videos" : "This folder has subfolders with photos"
+                : question.own + question.deeper > FolderQuestion.manyPhotos ? (clips > 0 ? "That’s a lot of photos and videos" : "That’s a lot of photos") : "That’s a lot of folders")
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("ask.title")
             VStack(spacing: 10) {
                 if question.own > 0 {
-                    choice("This Folder Only", ExportNoun.photo.count(question.own), "ask.thisFolder", .thisFolder)
+                    choice("This Folder Only", ClipText.count(photos: question.own - question.ownClips, clips: question.ownClips), "ask.thisFolder", .thisFolder)
                 }
                 choice(question.own > 0 ? "With Subfolders" : "Open All",
-                       "\(ExportNoun.photo.count(question.own + question.deeper)), \(folders)", "ask.withSubfolders", .withSubfolders)
+                       "\(ClipText.count(photos: question.own + question.deeper - clips, clips: clips)), \(folders)", "ask.withSubfolders", .withSubfolders)
             }
             .frame(maxWidth: 360)
             if question.isBig {
@@ -551,10 +546,10 @@ struct IndexingView: View {
         guard let left = state.secondsLeft else {
             guard state.listing else { return "Estimating…" }
             guard state.looked.folders > 0 else { return "Listing…" }
-            return "\(state.looked.folders.formatted()) \(state.looked.folders == 1 ? "folder" : "folders") · \(ExportNoun.photo.count(state.looked.photos)) so far"
+            return "\(state.looked.folders.formatted()) \(state.looked.folders == 1 ? "folder" : "folders") · \(state.looked.photos.formatted()) photos and videos so far"
         }
         var text = left < 1 ? "Almost done" : "About \(Int(left.rounded(.up))) s left"
-        if let rate = state.photosPerSecond { text += " · \(Int(rate.rounded())) photos/s" }
+        if let rate = state.photosPerSecond { text += " · \(Int(rate.rounded()))/s" }
         return text
     }
 }

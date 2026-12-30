@@ -23,7 +23,7 @@ import Testing
     }
 
     @Test(.enabled(if: hasSample, "needs the local sample/ clips")) func followsThePictureAndCanBeOff() async throws {
-        let photo = try #require(try await Indexer.index(Self.sample, using: LocalFileSystem(), clips: true).photos.first { $0.photo.stem == "C0026" })
+        let photo = try #require(try await Indexer.index(Self.sample, using: LocalFileSystem()).photos.first { $0.photo.stem == "C0026" })
         let player = ClipPlayer(try #require(photo.photo.clip), info: photo.clip, in: Self.sample, muted: true)
         defer { player.close() }
         var drawn: [Bool] = []

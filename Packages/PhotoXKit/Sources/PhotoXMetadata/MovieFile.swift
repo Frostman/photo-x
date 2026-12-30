@@ -82,6 +82,9 @@ struct MovieFile: Sendable, Equatable {
     static let headLength = 4096
     /// The most read at once: the index of hours of video.
     static let maxRead = 32 * 1024 * 1024
+    /// The most boxes looked at: a camera's file has a handful, and each
+    /// can cost a read.
+    static let maxBoxes = 64
 
     /// nil when `file` isn't an MP4 PhotoX understands. The picture data is
     /// never read.
@@ -91,8 +94,9 @@ struct MovieFile: Sendable, Equatable {
         var movie = MovieFile()
         /// Where `bytes` start in the file, and the box looked at.
         var base: Int64 = 0, at: Int64 = 0
-        var pastPictures = false
-        while size - at >= 8 {
+        var pastPictures = false, boxes = 0
+        while size - at >= 8, boxes < maxBoxes {
+            boxes += 1
             if at + 16 > base + Int64(bytes.count), base + Int64(bytes.count) < size {
                 // After the pictures only the index and the description are
                 // left: all of it at once.
@@ -112,6 +116,9 @@ struct MovieFile: Sendable, Equatable {
                 guard bytes.contains(Int(at - base), length: Int(box.size)) else { break }
                 movie.take(box, in: bytes, at: Int(at - base))
             }
+            // Written in pieces (some phones, drones, screen recordings):
+            // hundreds more follow, and none says more.
+            if box.type == "moof" { break }
             if box.type == "mdat" { pastPictures = true }
             at += box.size
         }

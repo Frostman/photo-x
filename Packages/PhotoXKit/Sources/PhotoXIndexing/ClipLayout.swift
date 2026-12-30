@@ -2,9 +2,9 @@ import Foundation
 import PhotoXFiles
 import PhotoXModel
 
-/// Where a folder of videos keeps its clips and their side files: in the
-/// camera's own folders (`M4ROOT`: `CLIP`, `SUB`, `THMBNL`), or all side by
-/// side ("merged"). Told apart by what's there: the camera's own list
+/// A folder's clips and their side files: in the camera's own folders
+/// (`M4ROOT`: `CLIP`, `SUB`, `THMBNL`), or all side by side ("merged"), also
+/// beside photos. Told by what's there: the camera's own list
 /// (`MEDIAPRO.XML`) can be missing or out of date, so it's never read.
 public struct ClipLayout: Sendable, Equatable {
     /// One folder that was listed: its path in the picked folder (empty: the
@@ -25,73 +25,56 @@ public struct ClipLayout: Sendable, Equatable {
     /// where they're beside the clips).
     public var sides: [Listing]
 
-    /// Looks for clips in `root`: right in it, in its `CLIP`, or in the
-    /// `M4ROOT` (or `PRIVATE/M4ROOT`) inside it. nil: no clips. Throws only
-    /// when `root` itself can't be listed. `names`: its listing, when the
-    /// caller has it.
-    public static func find(in root: URL, names: [String]? = nil, using fs: some FileSystem) throws(FileSystemError) -> ClipLayout? {
-        let top: [String]
-        if let names { top = names } else { top = try fs.names(in: root) }
-        let visible = top.filter(PhotoGrouping.isVisible)
-        if hasClips(visible) { return ClipLayout(clips: Listing(folder: "", names: visible), sides: []) }
-        if let here = cameraFolders("", names: visible, in: root, using: fs) { return here }
-        for path in [["M4ROOT"], ["PRIVATE", "M4ROOT"]] {
-            guard let (folder, names) = open(path, from: visible, in: root, using: fs) else { continue }
-            if let there = cameraFolders(folder, names: names, in: root, using: fs) { return there }
+    /// The camera's folder of clips inside a folder, and the ones beside it
+    /// with their proxies and thumbnails: paths in the picked folder. Not
+    /// listed yet: what's settled there is forgotten first (`willRead`).
+    public struct Place: Sendable, Equatable {
+        public var clips: String
+        public var sides: [String]
+    }
+
+    /// Looks for the camera's `CLIP` in `root` (`names`: its listing), in
+    /// the `M4ROOT` there or in `PRIVATE/M4ROOT`, in any case; beside a
+    /// `DCIM` only in those two, as on a card. nil: none. A
+    /// folder on the way that can't be read is answered as if `CLIP` were in
+    /// it: listing it fails too then, and is said.
+    static func place(in root: URL, names: [String], using fs: some FileSystem) -> Place? {
+        let isCard = names.contains(where: CardLayout.isDCIM)
+        search: for parents in (isCard ? [] : [[]]) + [["M4ROOT"], ["PRIVATE", "M4ROOT"]] {
+            var at = "", inside = names
+            for (n, parent) in parents.enumerated() {
+                guard let found = find(parent, in: inside) else { continue search }
+                at = at.isEmpty ? found : at + "/" + found
+                do throws(FileSystemError) {
+                    inside = try CardLayout.list(at, in: root, using: fs)
+                } catch {
+                    if error.code == ENOTDIR || error.code == ENOENT { continue search }
+                    return Place(clips: ([at] + parents[(n + 1)...] + ["CLIP"]).joined(separator: "/"), sides: [])
+                }
+            }
+            if let place = place(at, names: inside) { return place }
         }
         return nil
     }
 
-    /// How many clips the camera's own folders in `root` hold (`names`: its
-    /// listing); 0 when there are none, or they can't be read. Lists only
-    /// the way to `CLIP`.
-    static func count(in root: URL, names: [String], using fs: some FileSystem) -> Int {
-        for path in [["CLIP"], ["M4ROOT", "CLIP"], ["PRIVATE", "M4ROOT", "CLIP"]] {
-            guard let (_, clips) = open(path, from: names, in: root, using: fs) else { continue }
-            let stems = Set(clips.compactMap { if case .video(let stem)? = ClipFileName($0) { stem.lowercased() } else { nil } })
-            let own = stems.count { stem in ClipFileName.proxied(by: stem).map { !stems.contains($0) } ?? true }
-            if own > 0 { return own }
-        }
-        return 0
+    /// `CLIP` among `names`, the listing of the subfolder `folder`, with the
+    /// folders beside it.
+    static func place(_ folder: String, names: [String]) -> Place? {
+        func path(_ name: String) -> String? { find(name, in: names).map { folder.isEmpty ? $0 : folder + "/" + $0 } }
+        guard let clips = path("CLIP") else { return nil }
+        return Place(clips: clips, sides: ["SUB", "THMBNL"].compactMap(path))
     }
 
-    /// `CLIP` with clips in it, and the folders beside it, in the subfolder
-    /// `folder` that lists `names`.
-    private static func cameraFolders(_ folder: String, names: [String], in root: URL, using fs: some FileSystem) -> ClipLayout? {
-        guard let clips = listing(of: "CLIP", from: names, under: folder, in: root, using: fs), hasClips(clips.names) else { return nil }
-        let sides = ["SUB", "THMBNL"].compactMap { listing(of: $0, from: names, under: folder, in: root, using: fs) }
-        return ClipLayout(clips: clips, sides: sides)
+    private static func find(_ name: String, in names: [String]) -> String? {
+        names.first { $0.caseInsensitiveCompare(name) == .orderedSame }
     }
 
-    /// Follows `path` down from `names`, whatever its case on the volume.
-    private static func open(_ path: [String], from names: [String], in root: URL, using fs: some FileSystem) -> (String, [String])? {
-        var folder = "", names = names
-        for part in path {
-            guard let next = listing(of: part, from: names, under: folder, in: root, using: fs) else { return nil }
-            (folder, names) = (next.folder, next.names)
-        }
-        return (folder, names)
-    }
-
-    /// The folder `name` (any case) among `names`, listed. nil when it isn't
-    /// there, isn't a folder, or can't be read.
-    private static func listing(of name: String, from names: [String], under folder: String, in root: URL,
-                                using fs: some FileSystem) -> Listing? {
-        guard let found = names.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else { return nil }
-        let path = folder.isEmpty ? found : folder + "/" + found
-        let url = ShootFolder.url(path, in: root)
-        guard var inside = try? fs.names(in: url) else { return nil }
-        // An empty first listing is a known iOS quirk: list once more.
-        if inside.isEmpty { inside = (try? fs.names(in: url)) ?? [] }
-        return Listing(folder: path, names: inside.filter(PhotoGrouping.isVisible))
-    }
-
-    /// This layout with the clips' folder listed afresh (as it was when it
-    /// can't be, or has no clips now). Only for one inside the picked
-    /// folder: that one's settled changes were forgotten before its listing.
-    func listedAgain(in root: URL, using fs: some FileSystem) -> ClipLayout {
-        guard let now = try? fs.names(in: ShootFolder.url(clips.folder, in: root)).filter(PhotoGrouping.isVisible), Self.hasClips(now) else { return self }
-        return ClipLayout(clips: Listing(folder: clips.folder, names: now), sides: sides)
+    /// The photos and clips of one folder: `names`, what's in it. `sides`:
+    /// the listings of the folders beside a camera's `CLIP`. Without any
+    /// video it's just the photos (`PhotoGrouping`). `hidden`: videos that
+    /// aren't shown, as a photo has their name and so their sidecar.
+    static func contents(of folder: String, names: [String], sides: [Listing] = []) -> (photos: [Photo], others: Int, hidden: Int) {
+        ClipLayout(clips: Listing(folder: folder, names: names), sides: sides).photos()
     }
 
     /// The sidecar names, lowercased, of the videos among `names` whose name
@@ -103,14 +86,10 @@ public struct ClipLayout: Sendable, Equatable {
         return videos.isEmpty ? [] : Set(videos).subtracting(photos.map { $0.stem.lowercased() + ".xmp" })
     }
 
-    private static func hasClips(_ names: [String]) -> Bool {
-        names.contains { if case .video? = ClipFileName($0) { true } else { false } }
-    }
-
     /// The clips, in name order, each with its side files by name alone (the
     /// indexer checks a proxy's content), and the folders' photos when they
     /// have any. `others`: visible files that belong to neither.
-    func photos() -> (photos: [Photo], others: Int) {
+    private func photos() -> (photos: [Photo], others: Int, hidden: Int) {
         func file(_ name: String, _ role: PhotoFile.Role, _ folder: String) -> PhotoFile {
             PhotoFile(fingerprint: FileFingerprint(name: name, size: 0, modificationTimeNanos: 0), role: role, folder: folder)
         }
@@ -166,6 +145,6 @@ public struct ClipLayout: Sendable, Equatable {
             return x == y ? a.id < b.id : x < y
         }
         let listed = clips.names.count + sides.reduce(0) { $0 + $1.names.count }
-        return (all, listed - all.reduce(0) { $0 + $1.files.count })
+        return (all, listed - all.reduce(0) { $0 + $1.files.count }, found.keys.count { taken.contains($0) })
     }
 }

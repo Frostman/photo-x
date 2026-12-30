@@ -349,6 +349,6 @@ struct WindowModelTests {
         defer { try? FileManager.default.removeItem(at: empty) }
         FileManager.default.createFile(atPath: empty.appendingPathComponent("notes.txt").path, contents: Data())
         await model.open(empty)
-        #expect(model.screen == .start(message: "No photos found in \(empty.lastPathComponent)."))
+        #expect(model.screen == .start(message: "No photos or videos found in \(empty.lastPathComponent)."))
     }
 }

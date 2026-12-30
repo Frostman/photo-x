@@ -11,7 +11,7 @@ import Testing
         let url = try await TestClips.makeFolder(count: count, layout: .m4root, folderName: "ClipPlayerTests-\(UUID().uuidString)")
         let journal = FileManager.default.temporaryDirectory.appending(path: "clips-\(UUID().uuidString).log")
         let window = WindowModel(app: AppModel(journalURL: journal, labsURL: nil, cardTestURL: nil, serversURL: nil))
-        await window.openVideos(url)
+        await window.open(url)
         guard case .shoot(let shoot) = window.screen else { throw CancellationError() }
         window.openViewer(at: shoot.index.photos[1].id, screenPixels: 800)
         return (window, try #require(window.viewer), url)

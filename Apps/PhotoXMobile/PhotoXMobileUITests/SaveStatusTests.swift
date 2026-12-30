@@ -72,8 +72,9 @@ final class SaveStatusTests: XCTestCase {
     @MainActor
     func testSavingShowsAfterASecondAndNothingMoves() throws {
         let app = XCUIApplication()
-        // Each save takes 3 s.
-        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:4", "-PhotoXSlowWrites", "3000"]
+        // Each save takes 3 s. The usual columns, whatever an earlier run
+        // left: with few, coming back from the viewer scrolls.
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:4", "-PhotoXSlowWrites", "3000", "-PhotoXResetGrid", "YES"]
         app.launch()
 
         // The grid: all saved, said quietly at the end of the stats line.

@@ -79,6 +79,17 @@ struct FilterBar: View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 DaysChip(shoot: shoot, isPresented: $showingDays)
+                if shoot.clips > 0, shoot.clips < shoot.index.photos.count {
+                    ForEach(MediaKind.allCases, id: \.self) { kind in
+                        let on = filter.media.contains(kind)
+                        Button { model.filter.toggle(kind) } label: { Image(systemName: kind == .photo ? "photo" : "video") }
+                            .buttonStyle(FilterChipStyle(isOn: on, square: true))
+                            .accessibilityLabel(kind == .photo ? "Photos" : "Videos")
+                            .accessibilityValue((counts.media[kind] ?? 0).formatted())
+                            .accessibilityAddTraits(on ? .isSelected : [])
+                            .accessibilityIdentifier("filter.media.\(kind)")
+                    }
+                }
                 if shoot.groups.count > 1 { FoldersChip(shoot: shoot, isPresented: $showingFolders) }
                 divider
                 kindChip(.rejected, counts) {

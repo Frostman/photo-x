@@ -67,6 +67,9 @@ struct SMBSupportTests {
         #expect(summary == SMBFolderSummary(photos: 2, folders: 1, otherFiles: 1))
         #expect(summary.text == "1 folder · 2 photos")
         #expect(SMBFolderSummary(otherFiles: 3).text == "3 files")
+        // A clip with its proxy, thumbnail and XML is one video, no photo.
+        let mixed = SMBFolderSummary.of(["C0001.MP4", "C0001S03.MP4", "C0001T01.JPG", "C0001M01.XML", "DSC1.JPG"].map(file))
+        #expect(mixed == SMBFolderSummary(photos: 1, videos: 1, folders: 0, otherFiles: 2) && mixed.text == "1 photo · 1 video")
         #expect(SMBFolderSummary().text == "Empty")
         #expect(SMBFolderSummary(photos: 1906, folders: 2).text == "2 folders · \(1906.formatted()) photos")
         #expect(SMBBrowser.openable("2026-12-14 Shoot"))

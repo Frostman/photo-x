@@ -231,10 +231,10 @@ struct ExportView: View {
                         row("RAW", all.count(.raw), on: !toPhotos && model.kind != .compressed)
                     }
                     if model.hasClips {
-                        row("Video", all.count(.video), on: true)
-                        row("Proxy", all.count(.proxy), on: true)
-                        row("Thumbnail", all.count(.clipThumbnail), on: true)
-                        row("Camera XML", all.count(.clipInfo), on: true)
+                        row("Video", all.count(.video), on: !toPhotos)
+                        row("Proxy", all.count(.proxy), on: !toPhotos)
+                        row("Thumbnail", all.count(.clipThumbnail), on: !toPhotos)
+                        row("Camera XML", all.count(.clipInfo), on: !toPhotos)
                     }
                     row(".xmp", model.sidecars == nil ? nil : all.count(.sidecar), on: !toPhotos)
                     Divider().gridCellUnsizedAxes(.horizontal)
@@ -314,7 +314,7 @@ struct ExportView: View {
     }
 
     private var clipFiles: some View {
-        Text("Every file of each clip: the full video, the proxy, the camera’s thumbnail and XML, and the .xmp with your rating. All side by side in one folder.")
+        Text("Every file of each video: the full one, the proxy, the camera’s thumbnail and XML, and the .xmp with your rating. All side by side in one folder.")
             .font(.caption).foregroundStyle(.secondary)
             .accessibilityIdentifier("export.clipFiles")
     }
@@ -332,7 +332,7 @@ struct ExportView: View {
                 .accessibilityIdentifier("export.kind")
                 Text(toPhotos ? "Photos gets the HIF/JPG, with its stars." : "Plus their .xmp sidecars, always.")
                     .font(.caption).foregroundStyle(.secondary)
-                if model.hasClips { clipFiles }
+                if model.hasClips, !toPhotos { clipFiles }
             }
         }
     }
@@ -342,8 +342,8 @@ struct ExportView: View {
     private var destination: some View {
         Section("To") {
             VStack(alignment: .leading, spacing: 8) {
-                // Photos takes no clips from here yet.
-                if !model.hasClips {
+                // Photos takes no videos from here yet.
+                if noun != .clip {
                     Picker("To", selection: $model.destination) {
                         Label("Folder", systemImage: "folder").tag(ExportModel.Destination.folder)
                         Label("Photos", systemImage: "photo.on.rectangle").tag(ExportModel.Destination.photos)
@@ -351,8 +351,11 @@ struct ExportView: View {
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("export.destination")
                 }
-                if noun == .item {
-                    Text("Photos doesn’t take clips from PhotoX yet, so these go to a folder.").font(.caption).foregroundStyle(.secondary)
+                if toPhotos, model.photosPlan.clips > 0 {
+                    let n = model.photosPlan.clips
+                    Text("\(n == 1 ? "The video isn’t" : "The \(n.formatted()) videos aren’t") added: Photos gets only photos from PhotoX for now.")
+                        .font(.caption).foregroundStyle(.orange)
+                        .accessibilityIdentifier("export.photosNoVideos")
                 }
                 if toPhotos {
                     photosTarget
@@ -506,7 +509,7 @@ struct ExportView: View {
                 ProgressView(value: 0)
             }
             HStack(alignment: .firstTextBaseline) {
-                Text(model.hasClips ? "Reading what’s in the folder: sizes, dates, and which clips are there." : "Reading what’s in the folder: sizes, dates, and when the photos were taken.")
+                Text(model.hasClips ? "Reading what’s in the folder: sizes, dates, and which videos are there." : "Reading what’s in the folder: sizes, dates, and when the photos were taken.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 12)
                 Button("Cancel") { model.cancelReading() }
@@ -636,7 +639,7 @@ struct ExportView: View {
                 Group {
                     if there == .yes {
                         Text("Everything is already here").fontWeight(.semibold)
-                        Text("\(files == 1 ? "The file" : "All \(files.formatted()) files") of \(photos == 1 ? "this \(noun.one)" : "these \(noun.count(photos))") \(files == 1 ? "matches" : "match") by name, size, and \(noun == .photo ? "date or capture time" : noun == .clip ? "date or clip ID" : "date, capture time or clip ID").")
+                        Text("\(files == 1 ? "The file" : "All \(files.formatted()) files") of \(photos == 1 ? "this \(noun.one)" : "these \(noun.count(photos))") \(files == 1 ? "matches" : "match") by name, size, and \(noun == .photo ? "date or capture time" : noun == .clip ? "date or video ID" : "date, capture time or video ID").")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("All files are here, but score changes aren’t saved").fontWeight(.semibold)
@@ -704,7 +707,7 @@ struct ExportView: View {
             Note(text: Self.targetLine(check, of: all == nil ? model.plan.files.count : nil, changes: model.changes, leftovers: leftovers), tint: .primary, open: $targetOpen, id: "export.targetSummary") {
                 VStack(alignment: .leading, spacing: 6) {
                     if !check.identical.isEmpty {
-                        Text("**Already there**: same name, size and date, \(noun == .photo ? "images with the same capture time" : noun == .clip ? "videos with the same clip ID" : "with the same capture time or clip ID") too.")
+                        Text("**Already there**: same name, size and date, \(noun == .photo ? "images with the same capture time" : noun == .clip ? "videos with the same video ID" : "with the same capture time or video ID") too.")
                     }
                     if check.existingFiles > 0 {
                         let newest = check.newest.map { ", newest \(Self.date($0))" } ?? ""
@@ -1236,6 +1239,9 @@ struct FilterChips: View {
             if filter.labels.contains(nil) { chip { Text("No label") } }
             if !filter.days.isEmpty {
                 chip { Label(DaysList.sorted(filter.days).map(DaysList.title).joined(separator: ", "), systemImage: "calendar") }
+            }
+            ForEach(MediaKind.allCases.filter(filter.media.contains), id: \.self) { kind in
+                chip { Label(kind == .photo ? "Photos" : "Videos", systemImage: kind == .photo ? "photo" : "video") }
             }
             if !filter.folders.isEmpty {
                 chip { Label(app.folderTitles(filter.folders), systemImage: "folder") }

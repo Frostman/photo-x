@@ -88,18 +88,19 @@ public struct CardLayout: Sendable, Equatable {
 public struct CardContents: Sendable, Equatable {
     /// The camera folders with photos, in the shoot's order.
     public var folders: [String] = []
-    /// Camera folders that couldn't be listed. Their photos aren't shown,
+    /// Camera folders, and the videos', that couldn't be listed. What's in
+    /// them isn't shown,
     /// and nothing is concluded about them.
     public var unreadable: [String] = []
-    /// Camera folders without photos.
+    /// Camera folders without photos or clips.
     public var empty: [String] = []
-    /// Video clips on the card, which a shoot of photos doesn't show.
-    public var videos = 0
+    /// The folder with the card's video clips, when it has any.
+    public var videos: String?
     /// Other folders in `DCIM`, not shown.
     public var otherFolders = 0
     /// Photos right in `DCIM`, in none of its folders, not shown.
     public var loosePhotos = 0
-    /// `DCIM` itself was picked, so the card's videos are out of reach.
+    /// `DCIM` itself was picked: the card's videos, if any, are out of reach.
     public var isDCIM = false
 
     public init() {}

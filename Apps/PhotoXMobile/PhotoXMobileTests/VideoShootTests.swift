@@ -5,7 +5,7 @@ import PhotoXModel
 import Testing
 @testable import PhotoXMobile
 
-/// Labs → Open Videos: small playable clips made for the test, as a card's
+/// Folders of videos: small playable clips made for the test, as a card's
 /// folders or side by side.
 @MainActor struct VideoShootTests {
     func window() -> WindowModel {
@@ -16,7 +16,7 @@ import Testing
     func open(_ layout: TestClips.Layout, count: Int = 2) async throws -> (WindowModel, WindowModel.Shoot, URL) {
         let url = try await TestClips.makeFolder(count: count, layout: layout, folderName: "VideoShootTests-\(UUID().uuidString)")
         let window = window()
-        await window.openVideos(url)
+        await window.open(url)
         guard case .shoot(let shoot) = window.screen else {
             Issue.record("not open: \(window.screen)")
             throw CancellationError()
@@ -120,17 +120,16 @@ import Testing
         window.closeExport()
     }
 
-    @Test func aFolderWithoutClipsSaysWhatToOpen() async throws {
+    @Test func anEmptyFolderSaysSo() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "VideoShootTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: url) }
-        try Data("x".utf8).write(to: url.appending(path: "DSC00001.HIF"))
         let window = window()
-        await window.openVideos(url)
-        #expect(window.screen == .start(message: WindowModel.noClipsMessage(url.lastPathComponent)))
+        await window.open(url)
+        #expect(window.screen == .start(message: "No photos or videos found in \(url.lastPathComponent)."))
     }
 
-    /// From an open shoot: that one closes, then the videos open.
+    /// Another folder opened from an open shoot takes its place.
     @Test func replacesTheOpenShoot() async throws {
         let (window, _, url) = try await open(.merged, count: 1)
         defer { window.close(); try? FileManager.default.removeItem(at: url) }
@@ -138,15 +137,16 @@ import Testing
         defer { try? FileManager.default.removeItem(at: other) }
         guard case .shoot(let shoot) = window.screen else { return }
         window.openViewer(at: shoot.index.photos[0].id, screenPixels: 500)
-        await window.openVideos(other)
+        await window.open(other)
         #expect(window.openFolder == other && window.viewer == nil)
     }
 
     @Test func words() {
         #expect([0.4, 7.2, 65, 3723].map(ClipText.length) == ["0:01", "0:07", "1:05", "1:02:03"])
-        #expect(ClipText.count(photos: 0, clips: 7, seconds: 150) == "7 clips · 2:30")
-        #expect(ClipText.count(photos: 1, clips: 1, seconds: 5) == "1 photo · 1 clip · 0:05")
+        #expect(ClipText.count(photos: 0, clips: 7, seconds: 150) == "7 videos · 2:30")
+        #expect(ClipText.count(photos: 1, clips: 1, seconds: 5) == "1 photo · 1 video · 0:05")
         #expect(ClipText.count(photos: 12, clips: 0, seconds: 0) == "12 photos")
+        #expect([(12, 0), (0, 1), (1, 7)].map { ClipText.count(photos: $0.0, clips: $0.1) } == ["12 photos", "1 video", "1 photo · 7 videos"])
         let clip = ClipInfo(duration: 1, frameRate: 24_000 / 1001, captureFrameRate: 120_000 / 1001, pixelSize: PixelSize(width: 3840, height: 2160),
                             codec: "hvc1", bitDepth: 10, chroma: 422, sound: "twos", gamma: "s-log3-cine")
         #expect(ClipText.format(clip) == "4K · 23.98p" && ClipText.slow(clip) == "5× slow" && ClipText.codec(clip) == "HEVC 4:2:2 10-bit")

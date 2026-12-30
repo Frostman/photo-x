@@ -95,7 +95,7 @@ import Testing
             == ["100/DSC00001", "100/DSC00002", "100/DSC00003", "101/DSC00001", "101/DSC00002"])
         #expect(shoot.score(Self.id("101MSDCF", "DSC00001")).rating.stars == 2 && shoot.score(Self.id("100MSDCF", "DSC00001")) == .none)
         let contents = try #require(shoot.index.card)
-        #expect(CardText.leftOut(contents) == "2 videos, 1 other folder")
+        #expect(CardText.leftOut(contents) == "1 other folder")
         #expect(window.openPhotoFolder?.lastPathComponent == "100MSDCF")
     }
 
@@ -218,7 +218,7 @@ import Testing
         var now = try shoot(window)
         #expect(now.strayChanges.isEmpty && now.unidentifiedChanges.isEmpty && now.waitingForUnreadable.isEmpty)
         #expect(CardText.notes([("102MSDCF", true, 1)])
-            == ["102MSDCF couldn’t be read, so its photos aren’t shown. 1 unsaved rating waits there."])
+            == ["102MSDCF couldn’t be read, so what’s in it isn’t shown. 1 unsaved rating waits there."])
 
         // Still locked: the same again, nothing lost.
         window.filter = PhotoFilter(kinds: [.stars(2)])
@@ -257,7 +257,7 @@ import Testing
         let target = FileManager.default.temporaryDirectory.appending(path: "CardShootTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: target) }
-        #expect(page.notIncluded == "2 videos, 1 other folder")
+        #expect(page.notIncluded == "1 other folder")
         page.choose(target)
         try await until { page.sidecars != nil && page.check != nil }
         // Only the photos without a capture time still clash.
@@ -437,7 +437,7 @@ import Testing
         one.close()
         try FileManager.default.removeItem(at: its.appending(path: "IMG_0001.JPG"))
         await one.open(phone)
-        #expect(one.screen == .start(message: "No photos on Phone yet."))
+        #expect(one.screen == .start(message: "No photos or videos on Phone yet."))
         try Data("x".utf8).write(to: its.appending(path: "IMG_0001.JPG"))
         await two.open(its)
         #expect(two.openFolder != nil)
@@ -511,21 +511,21 @@ import Testing
     @Test func aFolderNotOpenIsNamedWithItsCard() {
         func title(_ path: String) -> String { CardText.title(URL(filePath: path, directoryHint: .isDirectory)) }
         #expect(title("/a/Untitled/DCIM/100MSDCF") == "Untitled › 100MSDCF")
-        #expect(title("/a/Untitled/PRIVATE/M4ROOT/CLIP") == "Untitled › CLIP")
+        #expect(title("/a/Untitled/PRIVATE/M4ROOT/CLIP") == "Untitled › Videos")
         #expect(title("/a/Holiday") == "Holiday")
         #expect(title("/a/Holiday/100MSDCF") == "100MSDCF")
     }
 
     @Test func whatIsLeftOutInWords() {
         #expect(CardText.notes([("100MSDCF", false, 0)]).isEmpty)
-        #expect(CardText.notes([("100MSDCF", false, 3)]) == ["100MSDCF has no photos now. 3 unsaved ratings wait there."])
+        #expect(CardText.notes([("100MSDCF", false, 3)]) == ["100MSDCF has nothing in it now. 3 unsaved ratings wait there."])
         var card = CardContents()
         #expect(CardText.leftOut(card) == nil)
-        (card.videos, card.loosePhotos, card.unreadable) = (1, 3, ["DCIM/102MSDCF"])
-        #expect(CardText.leftOut(card) == "1 video, 102MSDCF (couldn’t be read), 3 photos outside the camera’s folders")
+        (card.loosePhotos, card.unreadable) = (3, ["DCIM/102MSDCF", "M4ROOT/CLIP"])
+        #expect(CardText.leftOut(card) == "102MSDCF and videos (couldn’t be read), 3 photos outside the camera’s folders")
         // Many: said together, never a wall of text.
-        #expect(CardText.notes((1 ... 30).map { ("F\($0)", true, $0 == 7 ? 2 : 0) }) == ["F1, F2, F3 and 27 more show no photos: they couldn’t be read or are empty. 2 unsaved ratings wait there."])
+        #expect(CardText.notes((1 ... 30).map { ("F\($0)", true, $0 == 7 ? 2 : 0) }) == ["F1, F2, F3 and 27 more aren’t shown: they couldn’t be read or are empty. 2 unsaved ratings wait there."])
         #expect(CardText.unread((1 ... 30).map { "F\($0)" }) == "F1, F2, F3 and 27 more (couldn’t be read)")
-        #expect(CardText.notes([("100MSDCF", true, 0)]) == ["100MSDCF couldn’t be read, so its photos aren’t shown."])
+        #expect(CardText.notes([("100MSDCF", true, 0)]) == ["100MSDCF couldn’t be read, so what’s in it isn’t shown."])
     }
 }

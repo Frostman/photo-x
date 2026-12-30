@@ -51,15 +51,18 @@ public struct IndexedPhoto: Sendable, Equatable, Identifiable {
 public struct ShootIndex: Sendable, Equatable {
     public var folder: URL
     public var photos: [IndexedPhoto]
-    /// Visible files that aren't part of any photo (videos, other files).
+    /// Visible files that aren't part of any photo or clip.
     public var otherFiles: Int
     /// The subfolders of `folder` ("": itself) that were listed for photos,
     /// where their sidecars are: also one that has no photos left.
     public var sidecarFolders: [String] = [""]
-    /// Sidecar names, lowercased, of the video clips a folder opened for its
-    /// photos has and doesn't show, by that folder: changes to those aren't
-    /// about missing photos.
+    /// Sidecar names, lowercased, of videos a folder has and doesn't show (a
+    /// proxy), by that folder: changes to those aren't about missing photos.
+    /// Not of one with a photo's name: that sidecar is the photo's.
     public var notShown: [String: Set<String>] = [:]
+    /// Videos not shown because a photo beside them has their name: they'd
+    /// share its sidecar.
+    public var hiddenVideos = 0
     /// A camera card's shoot (`CardLayout`): what it's made of.
     public var card: CardContents?
     /// A folder opened with its subfolders (`FolderTree`): what it's made of.
@@ -90,11 +93,11 @@ public struct IndexProgress: Sendable, Equatable {
 public enum IndexError: Error, Sendable, Equatable {
     /// The folder can't be listed.
     case cannotList(FileSystemError)
-    /// The folder lists no photos (twice). On a network share this is the
+    /// The folder lists no photos or clips (twice). On a network share this is the
     /// "no file IDs" server setting more often than a really empty folder.
     case noPhotos
-    /// A card without photos: how many video clips it has.
-    case noPhotosOnCard(videos: Int)
+    /// A card without photos or clips.
+    case noPhotosOnCard
     /// A phone's folders in `DCIM` (`100APPLE`): not a camera's card.
     case phonePhotos
 
@@ -115,27 +118,28 @@ public enum Indexer {
     /// Photos read at a time when opening a folder.
     public static let defaultInFlight = 4
 
-    /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only). `clips`:
-    /// the folder is opened for its video clips (`ClipLayout`); otherwise
-    /// videos are other files. `willRead`: called with the subfolders the
+    /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only; it has no
+    /// videos). `willRead`: called with the subfolders the
     /// sidecars are in (`ShootIndex.sidecarFolders`; of a card, every
     /// camera folder) before any is read; an error from it ends the run.
     ///
-    /// A folder without photos of its own that is a camera card (`CardLayout`)
-    /// is one shoot of all its camera folders' photos.
+    /// A folder's photos and video clips are one shoot (`ClipLayout`). One
+    /// without any of its own that is a camera card (`CardLayout`) is one
+    /// shoot of all its camera folders' photos and its clips. Where there
+    /// are both they're in the order of their capture times (`CaptureOrder`).
     ///
     /// `ask`: looks for photos in subfolders too, and asks what to open when
     /// that isn't clear (`FolderQuestion`); nil: subfolders are left alone.
     /// `looking`: folders listed and photos found meanwhile, and how many of
     /// those are right in `folder`.
-    public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = defaultInFlight, dngIsRAW: Bool = false, clips: Bool = false,
+    public static func index(_ folder: URL, using fs: some FileSystem, inFlight: Int = defaultInFlight, dngIsRAW: Bool = false,
                              clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
                              ask: (@Sendable (FolderQuestion) async -> FolderChoice)? = nil,
                              looking: @escaping @Sendable (Int, Int, Int) -> Void = { _, _, _ in },
                              willRead: @Sendable ([String]) async throws -> Void = { _ in },
                              progress: @escaping @Sendable (IndexProgress) -> Void = { _ in }) async throws -> ShootIndex {
         var top = FolderListing()
-        let wantsFolders = ask != nil && !clips && !dngIsRAW
+        let wantsFolders = ask != nil && !dngIsRAW
         for attempt in 0 ..< 2 {
             // Off Swift's pool too: on a dropped share the listing is the
             // first call to hang.
@@ -154,39 +158,34 @@ public enum Indexer {
             if !top.names.isEmpty || attempt == 1 { break }
         }
         let names = top.names
-        var photos: [Photo], otherFiles: Int, sidecarFolders: [String], notShown: [String: Set<String>]
         var card: CardContents?, tree: TreeContents?
-        if clips {
-            let layout = await BlockingIO.run { try? ClipLayout.find(in: folder, names: names, using: fs) }
-            guard var layout else { throw IndexError.noPhotos }
-            sidecarFolders = [layout.clips.folder]
-            try await willRead(sidecarFolders)
-            if !layout.clips.folder.isEmpty {
-                // A sidecar saved since it was listed counts too: what's
-                // settled is forgotten only now (`willRead`).
-                let found = layout
-                layout = await BlockingIO.run { found.listedAgain(in: folder, using: fs) }
-            }
-            (photos, otherFiles) = layout.photos()
-            notShown = [:]
-        } else {
-            photos = PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) }, dngIsRAW: dngIsRAW)
+        var photos: [Photo], otherFiles: Int, hidden = 0
+        if dngIsRAW {
+            photos = PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) }, dngIsRAW: true)
             otherFiles = names.count - photos.reduce(0) { $0 + $1.files.count }
-            sidecarFolders = [""]
-            notShown = ["": ClipLayout.sidecarNames(ofClipsIn: names, besides: photos)]
+        } else {
+            (photos, otherFiles, hidden) = ClipLayout.contents(of: "", names: names)
+        }
+        var sidecarFolders = [""]
+        var notShown = ["": ClipLayout.sidecarNames(ofClipsIn: names, besides: photos)]
+        do {
             var noCard: IndexError?, unread: FileSystemError?
             if photos.isEmpty, !dngIsRAW {
                 do {
-                    if let found = try await cardPhotos(in: folder, names: names, using: fs, willRead: willRead) {
-                        (photos, otherFiles, notShown) = (found.photos, found.otherFiles, found.notShown)
-                        sidecarFolders = found.card.folders
-                        card = found.card
+                    // Other folders beside only the camera's videos: all
+                    // of it is wanted, not just those.
+                    let others = wantsFolders && top.folders.contains { !FolderTree.isSkipped($0) && !cameraNames.contains($0.lowercased()) }
+                    if let found = try await cardPhotos(in: folder, names: names, others: others, using: fs, willRead: willRead) {
+                        (photos, otherFiles, hidden, notShown) = (found.photos, found.otherFiles, found.hidden, found.notShown)
+                        sidecarFolders = found.card.folders + [found.card.videos].compactMap(\.self)
+                        // Only videos: a folder like any other.
+                        card = found.card.folders.isEmpty && found.card.withoutPhotos.isEmpty ? nil : found.card
                     }
                 } catch let error as IndexError where wantsFolders && error.isNoCard {
                     noCard = error   // a phone's, or nothing in its folders: maybe photos elsewhere
                 }
             }
-            if card == nil, let ask, wantsFolders, !top.folders.allSatisfy(FolderTree.isSkipped) {
+            if card == nil, sidecarFolders == [""], let ask, wantsFolders, !top.folders.allSatisfy(FolderTree.isSkipped) {
                 let found = try await FolderTree.find(in: folder, top: top, using: fs, progress: looking)
                 unread = found.failure
                 var choice = found.deeper > 0 ? FolderChoice.withSubfolders : .thisFolder
@@ -197,7 +196,7 @@ public enum Indexer {
                 case .thisFolder: break
                 case .withSubfolders:
                     let all = try await treePhotos(found, in: folder, using: fs, willRead: willRead)
-                    (photos, otherFiles, notShown, tree) = (all.photos, all.otherFiles, all.notShown, all.tree)
+                    (photos, otherFiles, hidden, notShown, tree) = (all.photos, all.otherFiles, all.hidden, all.notShown, all.tree)
                     sidecarFolders = all.tree.folders
                 }
             }
@@ -205,7 +204,7 @@ public enum Indexer {
             if photos.isEmpty, let unread { throw IndexError.cannotList(unread) }
         }
         guard !photos.isEmpty else { throw IndexError.noPhotos }
-        if !clips, card == nil, tree == nil { try await willRead(sidecarFolders) }
+        if sidecarFolders == [""], tree == nil { try await willRead(sidecarFolders) }
 
         var estimator = TimeLeftEstimator(total: photos.count, start: clock())
         progress(IndexProgress(done: 0, total: photos.count, secondsLeft: nil))
@@ -230,8 +229,18 @@ public enum Indexer {
                 if next < photos.count { add() }
             }
         }
-        return ShootIndex(folder: folder, photos: results.compactMap { $0 }, otherFiles: otherFiles, sidecarFolders: sidecarFolders,
-                          notShown: notShown, card: card, tree: tree)
+        var index = ShootIndex(folder: folder, photos: results.compactMap { $0 }, otherFiles: otherFiles, sidecarFolders: sidecarFolders,
+                               notShown: notShown, hiddenVideos: hidden, card: card, tree: tree)
+        // By capture time where there are photos and clips: a card's all
+        // together, any other folder's within it.
+        if card == nil, index.photos.contains(where: { $0.photo.clip != nil }) {
+            var byTime: [IndexedPhoto] = []
+            for run in index.photos.chunked(by: { FolderGroup.card(of: $0.photo.folder) == FolderGroup.card(of: $1.photo.folder) }) {
+                byTime += CaptureOrder.sorted(run)
+            }
+            index.photos = byTime
+        }
+        return index.ordered(byFolder: false)
     }
 
     /// The photos of the folders `found`, folder by folder. They're listed
@@ -241,15 +250,15 @@ public enum Indexer {
     /// found now.
     private static func treePhotos(_ found: FolderTree, in folder: URL, using fs: some FileSystem,
                                    willRead: ([String]) async throws -> Void) async throws
-        -> (photos: [Photo], otherFiles: Int, notShown: [String: Set<String>], tree: TreeContents) {
+        -> (photos: [Photo], otherFiles: Int, hidden: Int, notShown: [String: Set<String>], tree: TreeContents) {
         try await willRead((found.folders + found.unreadable).sorted(by: FolderTree.before))
-        let listed = await listAll(found.folders, in: folder, using: fs)
+        let listed = await listAll(found.folders + found.folders.flatMap { found.sides[$0] ?? [] }, in: folder, using: fs)
         try Task.checkCancellation()
-        var tree = TreeContents(), photos: [Photo] = [], otherFiles = 0, notShown: [String: Set<String>] = [:], failure: FileSystemError?
+        var tree = TreeContents(), photos: [Photo] = [], otherFiles = 0, hidden = 0, notShown: [String: Set<String>] = [:], failure: FileSystemError?
         for path in found.folders {
             switch listed[path] {
             case .success(let names)?:
-                let its = FolderTree.photos(in: names, folder: path)
+                let (its, others, same) = ClipLayout.contents(of: path, names: names, sides: sideListings(found.sides[path] ?? [], listed))
                 guard !its.isEmpty else {
                     // It had photos a moment ago: not to be called empty.
                     tree.unreadable.append(path)
@@ -257,7 +266,8 @@ public enum Indexer {
                 }
                 tree.folders.append(path)
                 photos += its
-                otherFiles += names.count - its.reduce(0) { $0 + $1.files.count }
+                otherFiles += others
+                hidden += same
                 notShown[path] = ClipLayout.sidecarNames(ofClipsIn: names, besides: its)
             case .failure(let error)?:
                 tree.unreadable.append(path)
@@ -269,7 +279,7 @@ public enum Indexer {
         tree.unreadable = (tree.unreadable + found.unreadable).sorted(by: FolderTree.before)
         tree.notFollowed = found.notFollowed
         tree.otherVolumes = found.otherVolumes
-        return (photos, otherFiles, notShown, tree)
+        return (photos, otherFiles, hidden, notShown, tree)
     }
 
     /// The visible names in each of `folders`, a few listings at a time.
@@ -294,43 +304,55 @@ public enum Indexer {
         return listed
     }
 
+    /// The folders a camera makes at the top of a card, or in `M4ROOT`.
+    private static let cameraNames = FolderTree.besideClips.union(["dcim", "private", "m4root", "clip", "avf_info"])
+
     /// Camera folders listed at a time.
     private static let foldersAtOnce = 4
 
-    /// The photos of the card `folder` is (`names`: its listing), folder by
-    /// folder; nil when it isn't one. Throws when it is one and has none.
-    private static func cardPhotos(in folder: URL, names: [String], using fs: some FileSystem,
+    /// The photos and clips of the card `folder` is (`names`: its listing),
+    /// folder by folder; nil when it isn't one. `others`: it has folders
+    /// that aren't a camera's, so with no `DCIM` it isn't one. Throws when it
+    /// is one and has none.
+    private static func cardPhotos(in folder: URL, names: [String], others: Bool, using fs: some FileSystem,
                                    willRead: ([String]) async throws -> Void) async throws
-        -> (photos: [Photo], otherFiles: Int, notShown: [String: Set<String>], card: CardContents)? {
-        let found = await BlockingIO.run { () -> Result<CardLayout?, FileSystemError> in
-            do throws(FileSystemError) { return .success(try CardLayout.find(in: folder, names: names, using: fs)) } catch { return .failure(error) }
+        -> (photos: [Photo], otherFiles: Int, hidden: Int, notShown: [String: Set<String>], card: CardContents)? {
+        let found = await BlockingIO.run { () -> (Result<CardLayout?, FileSystemError>, ClipLayout.Place?) in
+            let place = ClipLayout.place(in: folder, names: names, using: fs)
+            do throws(FileSystemError) { return (.success(try CardLayout.find(in: folder, names: names, using: fs)), place) } catch { return (.failure(error), place) }
         }
-        guard let layout = try found.mapError({ IndexError.cannotList($0) }).get() else {
-            // Only the card's videos (or `M4ROOT` itself): said so.
-            let videos = await BlockingIO.run { ClipLayout.count(in: folder, names: names, using: fs) }
-            if videos > 0 { throw IndexError.noPhotosOnCard(videos: videos) }
-            return nil
-        }
+        let layout = try found.0.mapError({ IndexError.cannotList($0) }).get(), place = found.1
+        guard layout != nil || place != nil && !others else { return nil }
+        let cameraFolders = layout?.folders ?? []
         // Before any is listed: what's settled is forgotten in `willRead`,
         // and a sidecar saved after that has to be in the listing.
-        try await willRead(layout.folders)
-        let listed = await listAll(layout.folders, in: folder, using: fs)
+        try await willRead(cameraFolders + [place?.clips].compactMap(\.self))
+        let listed = await listAll(cameraFolders + (place.map { [$0.clips] + $0.sides } ?? []), in: folder, using: fs)
         try Task.checkCancellation()
-        var card = CardContents(), photos: [Photo] = [], otherFiles = 0, notShown: [String: Set<String>] = [:], failure: FileSystemError?
-        for path in layout.folders {
+        var card = CardContents(), photos: [Photo] = [], otherFiles = 0, hidden = 0, notShown: [String: Set<String>] = [:], failure: FileSystemError?
+        for path in cameraFolders + [place?.clips].compactMap(\.self) {
+            let forClips = path == place?.clips
             switch listed[path] {
             case .success(let names)?:
                 // Each by itself: a RAW never pairs with another folder's HIF.
-                let found = PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) }, folder: path)
-                guard !found.isEmpty else {
+                let sides = forClips ? sideListings(place?.sides ?? [], listed) : []
+                let its = ClipLayout.contents(of: path, names: names, sides: sides)
+                // Without a video in it: a card that has none (now: what
+                // waits there is kept), or someone's own folder called Clip.
+                if forClips, !its.photos.contains(where: { $0.clip != nil }) {
+                    if layout != nil, its.photos.isEmpty { card.empty.append(path) }
+                    continue
+                }
+                guard !its.photos.isEmpty else {
                     card.empty.append(path)
                     continue
                 }
-                card.folders.append(path)
-                photos += found
-                otherFiles += names.count - found.reduce(0) { $0 + $1.files.count }
-                notShown[path] = ClipLayout.sidecarNames(ofClipsIn: names, besides: found)
-            case .failure(let error)? where error.code == ENOTDIR:
+                if forClips { card.videos = path } else { card.folders.append(path) }
+                photos += its.photos
+                otherFiles += its.others
+                hidden += its.hidden
+                notShown[path] = ClipLayout.sidecarNames(ofClipsIn: names, besides: its.photos)
+            case .failure(let error)? where error.code == ENOTDIR || error.code == ENOENT && forClips:
                 continue   // a file with a camera folder's name
             case .failure(let error)?:
                 card.unreadable.append(path)
@@ -340,13 +362,22 @@ public enum Indexer {
             }
         }
         if photos.isEmpty, let failure { throw IndexError.cannotList(failure) }
-        card.isDCIM = layout.isDCIM
-        card.otherFolders = layout.otherFolders
-        card.loosePhotos = layout.loosePhotos
-        card.videos = await BlockingIO.run { ClipLayout.count(in: folder, names: names, using: fs) }
-        if photos.isEmpty { throw IndexError.noPhotosOnCard(videos: card.videos) }
-        if card.folders.allSatisfy(CardLayout.isPhoneFolder) { throw IndexError.phonePhotos }
-        return (photos, otherFiles, notShown, card)
+        if photos.isEmpty, layout == nil { return nil }
+        card.isDCIM = layout?.isDCIM ?? false
+        card.otherFolders = layout?.otherFolders ?? 0
+        card.loosePhotos = layout?.loosePhotos ?? 0
+        if photos.isEmpty { throw IndexError.noPhotosOnCard }
+        if !card.folders.isEmpty, card.folders.allSatisfy(CardLayout.isPhoneFolder) { throw IndexError.phonePhotos }
+        return (photos, otherFiles, hidden, notShown, card)
+    }
+
+    /// The listings of `folders`, those that could be listed: without them
+    /// clips are shown all the same, with no proxy or thumbnail.
+    private static func sideListings(_ folders: [String], _ listed: [String: Result<[String], FileSystemError>]) -> [ClipLayout.Listing] {
+        folders.compactMap { folder in
+            guard case .success(let names)? = listed[folder] else { return nil }
+            return ClipLayout.Listing(folder: folder, names: names)
+        }
     }
 
     /// One photo: fingerprints, header, sidecar. Never throws: what can't be
@@ -499,5 +530,16 @@ public struct TimeLeftEstimator: Sendable {
         guard time - start >= 1, let first = samples.first, time > first.time, done > first.done else { return nil }
         let rate = Double(done - first.done) / (time - first.time)
         return Double(total - done) / rate
+    }
+}
+
+private extension Array {
+    /// Runs of neighbours that belong together.
+    func chunked(by together: (Element, Element) -> Bool) -> [[Element]] {
+        var runs: [[Element]] = []
+        for element in self {
+            if let last = runs.last?.last, together(last, element) { runs[runs.count - 1].append(element) } else { runs.append([element]) }
+        }
+        return runs
     }
 }

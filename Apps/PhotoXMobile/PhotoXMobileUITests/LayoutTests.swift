@@ -277,14 +277,14 @@ final class LayoutTests: XCTestCase {
         element(app, "start.version").tap()
         XCTAssertTrue(element(app, "about.labs").waitForExistence(timeout: 5))
         element(app, "about.labs").tap()
-        XCTAssertTrue(element(app, "labs.openVideos").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "labs.folder").waitForExistence(timeout: 5))
         for o in orientations {
             let name = rotate(app, o)
             // Back at the top after the last turn's scrolling.
-            scrollLabs(app, to: "labs.openVideos", by: 0.3)
-            checkControls(app, ["labs.done", "labs.openVideos"], "labs \(name)")
+            scrollLabs(app, to: "labs.folder", by: 0.3)
+            checkControls(app, ["labs.done", "labs.folder"], "labs \(name)")
             screenshot(app, "labs-\(name)")
-            for id in ["labs.folder", "labs.chooseFolder", "labs.run", "labs.check"] {
+            for id in ["labs.chooseFolder", "labs.run", "labs.check"] {
                 scrollLabs(app, to: id, by: -0.3)
                 checkControls(app, ["labs.done", id], "labs \(name)")
             }

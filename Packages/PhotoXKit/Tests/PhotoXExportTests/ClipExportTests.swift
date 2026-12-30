@@ -47,7 +47,7 @@ struct ClipExportTests {
 
     /// The plan the app makes of a folder opened for its videos.
     func plan(_ root: URL) async throws -> ExportPlan {
-        let index = try await Indexer.index(root, using: fs, clips: true)
+        let index = try await Indexer.index(root, using: fs)
         return ExportPlan(index.photos.map(\.photo), kind: .both,
                           sidecars: Dictionary(uniqueKeysWithValues: index.photos.compactMap { p in p.photo.sidecar.map { (p.id, $0.fingerprint) } }),
                           captureTimes: Dictionary(uniqueKeysWithValues: index.photos.compactMap { p in p.metadata?.captureTime.map { (p.id, $0) } }),
@@ -395,7 +395,7 @@ struct ClipExportTests {
         try clip(material: 2, in: s.source, rated: "4")
         let before = s.names()
         func named(_ keepingBoth: Bool) async throws -> (ExportPlan, ExportNaming, TargetCheck) {
-            let index = try await Indexer.index(s.source, using: fs, clips: true), photos = index.photos.map(\.photo)
+            let index = try await Indexer.index(s.source, using: fs), photos = index.photos.map(\.photo)
             let sidecars = Dictionary(uniqueKeysWithValues: index.photos.compactMap { p in p.photo.sidecar.map { (p.id, $0.fingerprint) } })
             let times = Dictionary(uniqueKeysWithValues: index.photos.compactMap { p in p.metadata?.captureTime.map { (p.id, $0) } })
             let ids = Dictionary(uniqueKeysWithValues: index.photos.compactMap { p in p.clip?.clipID.map { (p.id, $0) } })
@@ -413,7 +413,7 @@ struct ClipExportTests {
         let again = try await named(false)
         #expect(again.2.conflicts.isEmpty && again.2.files(.skip).isEmpty && again.1.alreadyNamed.count == 1)
         // The folder opened for its videos shows two clips, each with its own files.
-        let opened = try await Indexer.index(s.target, using: fs, clips: true)
+        let opened = try await Indexer.index(s.target, using: fs)
         #expect(opened.photos.map(\.photo.stem) == ["C0001", "C0001-030405"] && opened.photos.allSatisfy { $0.photo.clip?.proxy != nil && $0.photo.clip?.thumbnail != nil })
     }
 }

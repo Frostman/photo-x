@@ -3,10 +3,8 @@ import SwiftUI
 
 /// Where a folder chosen in the Servers sheet goes.
 enum ServersPurpose: Equatable {
-    /// Start → Servers: a folder with photos opens as the shoot.
+    /// Start → Servers: a folder with photos or videos opens as the shoot.
     case open
-    /// Labs → Open Videos on a Server: any folder is opened for its clips.
-    case openVideos
     /// Export → Saved Server: any folder is the export target.
     case exportTarget
     /// A server's speed test: an empty folder, not a share's top level.
@@ -237,7 +235,7 @@ private struct ServersListView: View {
                 Section { Text("The saved servers couldn’t be read. New ones are kept until PhotoX quits.").foregroundStyle(.red) }
             }
         }
-        .navigationTitle(purpose == .exportTarget ? "Export to a Server" : purpose == .openVideos ? "Videos on a Server" : "Servers")
+        .navigationTitle(purpose == .exportTarget ? "Export to a Server" : "Servers")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done", action: close).accessibilityIdentifier("servers.done")

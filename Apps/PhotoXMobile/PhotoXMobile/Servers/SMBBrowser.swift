@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import PhotoXFiles
 import PhotoXIndexing
+import PhotoXModel
 import PhotoXSMB
 
 /// A place on a server: a share and a path inside it ("" for its top level).
@@ -24,15 +25,25 @@ struct SMBPlace: Hashable, Sendable {
 /// one photo), folders, and other files.
 struct SMBFolderSummary: Equatable, Sendable {
     var photos = 0
+    /// MP4s, but not a clip's proxy.
+    var videos = 0
     var folders = 0
     var otherFiles = 0
 
     static func of(_ entries: [SMBEntry]) -> SMBFolderSummary {
         var summary = SMBFolderSummary()
         var stems = Set<String>()
+        let clips = Set(entries.compactMap { entry -> String? in
+            if !entry.isDirectory, SMBBrowser.listed(entry.name), case .video(let stem)? = ClipFileName(entry.name) { stem.lowercased() } else { nil }
+        })
+        summary.videos = clips.count { ClipFileName.proxied(by: $0).map { !clips.contains($0) } ?? true }
         for entry in entries where SMBBrowser.listed(entry.name) {
             if entry.isDirectory {
                 summary.folders += 1
+            } else if case .video? = ClipFileName(entry.name) {
+                continue
+            } else if case .thumbnail(let clip)? = ClipFileName(entry.name), clips.contains(clip.lowercased()) {
+                summary.otherFiles += 1
             } else if SMBSupport.isPhoto(entry.name) {
                 let name = entry.name
                 stems.insert(String(name[..<(name.lastIndex(of: ".") ?? name.endIndex)]).lowercased())
@@ -44,11 +55,12 @@ struct SMBFolderSummary: Equatable, Sendable {
         return summary
     }
 
-    /// "2 folders · 860 photos", "1 photo", "3 files", "Empty".
+    /// "2 folders · 860 photos", "1 photo · 3 videos", "3 files", "Empty".
     var text: String {
         var parts: [String] = []
         if folders > 0 { parts.append(folders == 1 ? "1 folder" : "\(folders.formatted()) folders") }
         if photos > 0 { parts.append(photos == 1 ? "1 photo" : "\(photos.formatted()) photos") }
+        if videos > 0 { parts.append(videos == 1 ? "1 video" : "\(videos.formatted()) videos") }
         if parts.isEmpty, otherFiles > 0 { parts.append(otherFiles == 1 ? "1 file" : "\(otherFiles.formatted()) files") }
         return parts.isEmpty ? "Empty" : parts.joined(separator: " · ")
     }

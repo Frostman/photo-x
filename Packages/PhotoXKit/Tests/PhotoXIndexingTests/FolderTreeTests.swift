@@ -50,6 +50,13 @@ struct FolderTreeTests {
         #expect((index.tree == nil) == (choice == .thisFolder))
     }
 
+    /// Clips count too, and are told apart.
+    @Test func clipsInTheQuestion() async throws {
+        let (index, asked) = try await Self.open(Self.trip(["DSC1.JPG", "C0001.MP4", "Day 1/C0002.MP4", "M4ROOT/CLIP/C0003.MP4", "M4ROOT/THMBNL/C0003T01.JPG"]))
+        #expect(asked == FolderQuestion(own: 2, deeper: 2, folders: 2, isBig: false, ownClips: 1, deeperClips: 2))
+        #expect(index.photos.count == 4)
+    }
+
     /// Nothing to ask, and nothing extra listed but the subfolders.
     @Test func subfoldersWithoutPhotosDontAsk() async throws {
         let fs = Self.trip(["DSC00001.JPG", "Notes/a.txt", ".hidden/DSC00001.JPG", "@eaDir/DSC00001.JPG", "Library.photoslibrary/DSC00001.JPG", "Cat.lrdata/x/DSC00001.JPG"])
@@ -75,11 +82,24 @@ struct FolderTreeTests {
         #expect(two.card == nil && two.photos.map(\.id) == ["A/DCIM/100MSDCF/dsc00001", "B/DCIM/100MSDCF/dsc00001"])
         let phone = try await Self.open(Self.trip(["DCIM/100APPLE/IMG_0001.JPG", "DCIM/101APPLE/IMG_0001.JPG"])).index
         #expect(phone.card == nil && phone.tree?.folders.count == 2)
-        // Videos only, with the camera's JPG thumbnails of them: no photos.
+        // The camera's JPG thumbnails of its videos are never photos.
         let videos = ["PRIVATE/M4ROOT/CLIP/C0001.MP4", "PRIVATE/M4ROOT/THMBNL/C0001T01.JPG", "AVF_INFO/x/DSC00001.JPG"]
-        await #expect(throws: IndexError.noPhotosOnCard(videos: 1)) { try await Self.open(Self.trip(["DCIM/100MSDCF/a.txt"] + videos)) }
-        await #expect(throws: IndexError.noPhotosOnCard(videos: 1)) { try await Self.open(Self.trip(videos)) }
-        #expect(try await Self.open(Self.trip(["Card A/DCIM/100MSDCF/DSC00001.JPG"] + videos.map { "Card A/" + $0 })).index.photos.count == 1)
+        #expect(try await Self.open(Self.trip(["DCIM/100MSDCF/a.txt"] + videos)).index.photos.map(\.id) == ["PRIVATE/M4ROOT/CLIP/c0001"])
+        let only = try await Self.open(Self.trip(videos)).index
+        #expect(only.photos.map(\.id) == ["PRIVATE/M4ROOT/CLIP/c0001"] && only.card == nil && only.tree == nil)
+        // A card inside a folder of others: one group, its videos in it.
+        let inside = try await Self.open(Self.trip(["Card A/DCIM/100MSDCF/DSC00001.JPG", "Card A/Extra/DSC00001.JPG", "B/DSC1.JPG"] + videos.map { "Card A/" + $0 })).index
+        #expect(FolderGroup.groups(of: inside).map { "\($0.id) \($0.count) \($0.clips)" } == ["B 1 0", "Card A 2 1", "Card A/Extra 1 0"])
+        #expect(inside.photos.first { $0.photo.clip != nil }?.photo.clip?.thumbnail != nil)
+        // Videos beside a folder that isn't the camera's: both.
+        let edits = try await Self.open(Self.trip(videos + ["Edits/DSC1.JPG"])).index
+        #expect(FolderGroup.groups(of: edits).map(\.title) == ["Edits", "Videos"])
+        // Someone's own folders, called alike: every one is there.
+        let own = try await Self.open(Self.trip(["Trip/Clip/DSC1.JPG", "Trip/Sub/DSC1.JPG", "Trip/General/DSC1.JPG"])).index
+        #expect(own.tree?.folders == ["Trip/Clip", "Trip/General", "Trip/Sub"])
+        // Renamed, it's still the camera's folder of videos.
+        let renamed = try await Self.open(Self.trip(["Wedding/CLIP/C0001.MP4", "Wedding/THMBNL/C0001T01.JPG", "Other/DSC1.JPG"])).index
+        #expect(renamed.photos.map(\.id) == ["Other/dsc1", "Wedding/CLIP/c0001"])
     }
 
     @Test func aFolderThatCantBeListed() async throws {
@@ -180,7 +200,7 @@ struct FolderTreeTests {
     /// Dividers: one per folder, one per card inside a folder of others.
     @Test func groups() async throws {
         func groups(_ files: [String]) async throws -> [String] {
-            FolderGroup.groups(of: try await Self.open(Self.trip(files)).index).map { "\($0.id)|\($0.title)|\($0.photos.count)" }
+            FolderGroup.groups(of: try await Self.open(Self.trip(files)).index).map { "\($0.id)|\($0.title)|\($0.count)" }
         }
         #expect(try await groups(["DSC00001.JPG", "Day 2/Sunset/DSC00001.JPG", "Day 2/DSC00002.JPG", "Day 2/DSC00003.JPG"])
             == ["||1", "Day 2|Day 2|2", "Day 2/Sunset|Day 2 › Sunset|1"])
@@ -188,12 +208,10 @@ struct FolderTreeTests {
         #expect(try await groups(["DCIM/100APPLE/IMG_0001.JPG", "DCIM/101APPLE/IMG_0001.JPG"]) == ["DCIM/100APPLE|100APPLE|1", "DCIM/101APPLE|101APPLE|1"])
         #expect(try await groups(["DCIM/100MSDCF/DSC00001.JPG", "DCIM/101MSDCF/DSC00001.JPG"]) == ["DCIM/100MSDCF|100MSDCF|1", "DCIM/101MSDCF|101MSDCF|1"])
         #expect(try await groups(["DSC00001.JPG"]) == [])
-        // Other folders' photos between a card's: each folder is its own, no two alike.
-        for files in [["A/DCIM/100MSDCF/DSC00001.JPG", "A/DCIM/100MSDCF/edits/DSC00001.JPG", "A/DCIM/101MSDCF/DSC00001.JPG"],
-                      ["A/DSC00001.JPG", "A/Backup/DSC00001.JPG", "A/DCIM/100MSDCF/DSC00001.JPG"]] {
-            let ids = FolderGroup.groups(of: try await Self.open(Self.trip(files)).index).map(\.id)
-            #expect(ids.count == 3 && Set(ids).count == 3, "\(ids)")
-        }
+        // Other folders' photos never come between a card's.
+        #expect(try await groups(["A/DCIM/100MSDCF/DSC00001.JPG", "A/DCIM/100MSDCF/edits/DSC00001.JPG", "A/DCIM/101MSDCF/DSC00001.JPG"])
+            == ["A|A|2", "A/DCIM/100MSDCF/edits|A › 100MSDCF › edits|1"])
+        #expect(try await groups(["A/DSC00001.JPG", "A/Backup/DSC00001.JPG", "A/DCIM/100MSDCF/DSC00001.JPG"]) == ["A|A|2", "A/Backup|A › Backup|1"])
         #expect(FolderGroup.title("DCIM") == "DCIM")
     }
 

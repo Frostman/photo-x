@@ -178,10 +178,6 @@ struct LabsView: View {
     @Environment(WindowModel.self) private var app
     @Environment(\.displayScale) private var displayScale
     var shootFolder: URL?
-    /// Closes the sheet Labs is in, then opens the folder's videos.
-    var openVideos: (URL) -> Void = { _ in }
-    @State private var pickingVideos = false
-    @State private var choosingServer = false
     @State private var picked: URL?
     @State private var picking = false
     @State private var includeNames = false
@@ -195,7 +191,6 @@ struct LabsView: View {
 
     var body: some View {
         Form {
-            experimentalSection
             folderSection
             readOnlySection
             // A saved test stays restorable even where Start is hidden.
@@ -212,41 +207,6 @@ struct LabsView: View {
             if shootFolder == nil, picked == nil, let url = TestLaunch.labsFolder() { picked = url }
         }
         #endif
-    }
-
-    private var experimentalSection: some View {
-        Section {
-            Button { pickingVideos = true } label: {
-                Label {
-                    VStack(alignment: .leading) {
-                        Text("Open Videos")
-                        Text("M4ROOT or merged").font(.caption).foregroundStyle(.secondary)
-                    }
-                } icon: {
-                    Image(systemName: "video")
-                }
-            }
-            .accessibilityIdentifier("labs.openVideos")
-            .fileImporter(isPresented: $pickingVideos, allowedContentTypes: [.folder]) { result in
-                if case .success(let url) = result { openVideos(url) }
-            }
-            Button { choosingServer = true } label: {
-                Label("Open Videos on a Saved Server…", systemImage: "server.rack")
-            }
-            .accessibilityIdentifier("labs.openServerVideos")
-            .sheet(isPresented: $choosingServer) {
-                ServersSheet(app: app.app, window: app, purpose: .openVideos, choose: { url, _ in
-                    choosingServer = false
-                    openVideos(url)
-                }, close: { choosingServer = false })
-                .appTextSize()
-            }
-            Toggle("Play Videos Automatically", isOn: Bindable(app.app.settings).autoplayClips).accessibilityIdentifier("labs.autoplayClips")
-        } header: {
-            Text("Experimental")
-        } footer: {
-            Text("Sony clips: the card’s M4ROOT folder, or one folder with every clip’s files side by side. Opening M4ROOT, not the CLIP folder in it, lets PhotoX use the camera’s thumbnails and proxies. A clip starts without sound and loops; iOS’s own Auto-Play setting (Accessibility → Motion) can turn that off too.")
-        }
     }
 
     private var folderSection: some View {

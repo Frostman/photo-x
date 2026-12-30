@@ -87,9 +87,9 @@ struct PhotoFilterTests {
     }
 
     @Test func countsAreFacets() {
-        let photos: [(score: Score, day: ShotDay?, folder: String)] = [
-            (Self.score(5), Self.d5, "A"), (Self.score(5, label: .red), Self.d6, "B"), (Self.score(3), Self.d5, "A"),
-            (Self.score(), Self.d5, "A"), (Self.score(label: .red), Self.d6, "B"), (Self.score(rejected: true), nil, "B"),
+        let photos: [(score: Score, day: ShotDay?, folder: String, media: MediaKind)] = [
+            (Self.score(5), Self.d5, "A", .photo), (Self.score(5, label: .red), Self.d6, "B", .photo), (Self.score(3), Self.d5, "A", .photo),
+            (Self.score(), Self.d5, "A", .photo), (Self.score(label: .red), Self.d6, "B", .photo), (Self.score(rejected: true), nil, "B", .photo),
         ]
         var f = PhotoFilter()
         var c = FilterCounts(photos, filter: f)
@@ -124,8 +124,8 @@ struct PhotoFilterTests {
 
     /// Folders narrow the others down, and are counted within them.
     @Test func foldersAreAFourthPart() {
-        let photos: [(score: Score, day: ShotDay?, folder: String)] = [
-            (Self.score(5), Self.d5, "A"), (Self.score(5), Self.d6, "B"), (Self.score(3), Self.d5, "B"), (Self.score(), nil, ""),
+        let photos: [(score: Score, day: ShotDay?, folder: String, media: MediaKind)] = [
+            (Self.score(5), Self.d5, "A", .photo), (Self.score(5), Self.d6, "B", .photo), (Self.score(3), Self.d5, "B", .photo), (Self.score(), nil, "", .photo),
         ]
         var f = PhotoFilter(folders: ["B"])
         #expect(f.isActive && photos.map { f.matches($0.score, day: $0.day, folder: $0.folder) } == [false, true, true, false])
@@ -137,5 +137,21 @@ struct PhotoFilterTests {
         #expect(c.shown == 1 && c.folders == ["A": 1, "B": 1])
         f.toggle(folder: "B")
         #expect(f.folders.isEmpty)
+    }
+
+    /// Photos or videos only, with their counts under the other parts.
+    @Test func photosAndVideosAreAPart() {
+        let photos: [(score: Score, day: ShotDay?, folder: String, media: MediaKind)] = [
+            (Self.score(5), Self.d5, "", .photo), (Self.score(5), Self.d5, "", .video), (Self.score(), Self.d6, "", .video),
+        ]
+        var f = PhotoFilter(media: [.video])
+        #expect(f.isActive && !f.matches(Self.score(5), day: nil, media: .photo) && f.matches(Self.score(5), day: nil, media: .video))
+        var c = FilterCounts(photos, filter: f)
+        #expect(c.shown == 2 && c.days == [Self.d5: 1, Self.d6: 1] && c.media == [.photo: 1, .video: 2])
+        f.toggle(.stars(5))
+        c = FilterCounts(photos, filter: f)
+        #expect(c.shown == 1 && c.media == [.photo: 1, .video: 1])
+        f.toggle(MediaKind.video)
+        #expect(f.media.isEmpty)
     }
 }

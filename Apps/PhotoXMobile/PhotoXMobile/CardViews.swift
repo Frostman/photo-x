@@ -10,8 +10,7 @@ enum CardText {
     /// folder"; with `unreadable`, also "102MSDCF (couldn’t be read)".
     static func leftOut(_ card: CardContents, unreadable: Bool) -> String? {
         var parts: [String] = []
-        if card.videos > 0 { parts.append(card.videos == 1 ? "1 video" : "\(card.videos.formatted()) videos") }
-        if unreadable, let some = unread(card.unreadable.map(last)) { parts.append(some) }
+        if unreadable, let some = unread(card.unreadable.map { isVideos($0) ? "videos" : last($0) }) { parts.append(some) }
         if card.otherFolders > 0 { parts.append(card.otherFolders == 1 ? "1 other folder" : "\(card.otherFolders.formatted()) other folders") }
         if card.loosePhotos > 0 { parts.append(ExportNoun.photo.count(card.loosePhotos) + " outside the camera’s folders") }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
@@ -32,17 +31,24 @@ enum CardText {
     /// A folder of `index` in words: a card's by its own name, any other by
     /// its path; `name`: the shoot's own folder.
     static func folder(_ path: String, of index: ShootIndex, name: String) -> String {
-        path.isEmpty ? name : index.card != nil ? last(path) : path.split(separator: "/").joined(separator: " › ")
+        path.isEmpty ? name : index.card != nil ? (isVideos(path) ? "The videos’ folder" : last(path)) : path.split(separator: "/").joined(separator: " › ")
     }
 
     static func leftOut(_ index: ShootIndex, unreadable: Bool = true, name: String) -> String? {
-        if let card = index.card { return leftOut(card, unreadable: unreadable) }
-        guard let tree = index.tree else { return nil }
+        let hidden = index.hiddenVideos == 0 ? nil : index.hiddenVideos == 1 ? "1 video with a photo’s name" : "\(index.hiddenVideos.formatted()) videos with photos’ names"
+        guard let tree = index.tree else {
+            let parts = [index.card.flatMap { leftOut($0, unreadable: unreadable) }, hidden].compactMap(\.self)
+            return parts.isEmpty ? nil : parts.joined(separator: ", ")
+        }
         var parts = [unreadable ? unread(tree.unreadable.map { folder($0, of: index, name: name) }) : nil].compactMap(\.self)
         if !tree.notFollowed.isEmpty { parts.append(list(tree.notFollowed.map { folder($0, of: index, name: name) }) + " (a link back, or too deep to look into)") }
+        if let hidden { parts.append(hidden) }
         if tree.otherVolumes > 0 { parts.append(tree.otherVolumes == 1 ? "1 folder on another drive" : "\(tree.otherVolumes.formatted()) folders on other drives") }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
+
+    /// A card's folder of videos.
+    static func isVideos(_ path: String) -> Bool { last(path).lowercased() == "clip" }
 
     /// The last part of a path in the shoot's folder: `100MSDCF`.
     static func last(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? path }
@@ -56,7 +62,8 @@ enum CardText {
         var card = above.deletingLastPathComponent()
         if parent == "m4root", card.lastPathComponent.lowercased() == "private" { card.deleteLastPathComponent() }
         let title = card.lastPathComponent
-        return title.isEmpty || title == "/" ? name : "\(title) › \(name)"
+        let its = parent == "m4root" ? "Videos" : name
+        return title.isEmpty || title == "/" ? its : "\(title) › \(its)"
     }
 
     /// The folders the shoot shows no photos of; empty when there's nothing
@@ -66,10 +73,10 @@ enum CardText {
         let said = folders.filter { $0.unreadable || $0.waiting > 0 }
         guard said.count <= 3 else {
             let kept = said.reduce(0) { $0 + $1.waiting }
-            return ["\(list(said.map(\.name))) show no photos: they couldn’t be read or are empty." + (kept > 0 ? " " + waits(kept) : "")]
+            return ["\(list(said.map(\.name))) aren’t shown: they couldn’t be read or are empty." + (kept > 0 ? " " + waits(kept) : "")]
         }
         return said.map { folder in
-            let what = folder.unreadable ? "\(folder.name) couldn’t be read, so its photos aren’t shown." : "\(folder.name) has no photos now."
+            let what = folder.unreadable ? "\(folder.name) couldn’t be read, so what’s in it isn’t shown." : "\(folder.name) has nothing in it now."
             return folder.waiting > 0 ? what + " " + waits(folder.waiting) : what
         }
     }
@@ -125,19 +132,17 @@ struct CardSection: View {
                 Toggle("A divider for each folder", isOn: $model.byFolder)
                     .accessibilityIdentifier("folderInfo.byFolder")
             }
-            ForEach(Array(shoot.groups.enumerated()), id: \.element.id) { i, group in FolderRow(group: group, index: i, title: CardText.last(group.id), go: go) }
-            ForEach(card.unreadable, id: \.self) { LabeledContent(CardText.last($0)) { Text("Couldn’t be read") } }
-            ForEach(card.empty, id: \.self) { LabeledContent(CardText.last($0)) { Text("Empty") } }
-            if card.videos > 0 { LabeledContent("Videos") { Text("\(card.videos.formatted()), not shown") } }
+            ForEach(Array(shoot.groups.enumerated()), id: \.element.id) { i, group in FolderRow(group: group, index: i, title: group.title, go: go) }
+            ForEach(card.unreadable, id: \.self) { LabeledContent(CardText.isVideos($0) ? "Videos" : CardText.last($0)) { Text("Couldn’t be read") } }
+            // A card without videos has nothing to say about them.
+            ForEach(card.empty.filter { !CardText.isVideos($0) }, id: \.self) { LabeledContent(CardText.last($0)) { Text("Empty") } }
             if card.otherFolders > 0 { LabeledContent("Other folders") { Text("\(card.otherFolders.formatted()), not shown") } }
             if card.loosePhotos > 0 { LabeledContent("Photos outside them") { Text("\(card.loosePhotos.formatted()), not shown") } }
         } header: {
             Text("On this card")
         } footer: {
             if card.isDCIM {
-                Text("You opened DCIM. The card’s videos are outside it.")
-            } else if card.videos > 0 {
-                Text("To see the videos: Settings → Labs → Open Videos.")
+                Text("You opened DCIM. If the card has videos, they’re outside it: open the card itself to see them.")
             }
         }
     }
@@ -154,7 +159,7 @@ struct FolderRow: View {
 
     var body: some View {
         Button { go(group) } label: {
-            LabeledContent(title) { Text(verbatim: ExportNoun.photo.count(group.photos.count)).foregroundStyle(.secondary) }
+            LabeledContent(title) { Text(verbatim: ClipText.count(photos: group.count - group.clips, clips: group.clips)).foregroundStyle(.secondary) }
                 .contentShape(.rect)
         }
         .foregroundStyle(.primary)
@@ -217,8 +222,8 @@ struct FolderDivider: View {
     var fold: (Set<String>) -> Void
 
     var body: some View {
-        let title = model.title(group), all = group.photos.count
-        let count = shown == all ? ExportNoun.photo.count(all) : "\(shown.formatted()) of \(all.formatted())"
+        let title = model.title(group), all = group.count
+        let count = shown == all ? ClipText.count(photos: all - group.clips, clips: group.clips) : "\(shown.formatted()) of \(all.formatted())"
         Button { fold(model.folded.symmetricDifference([group.id])) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)

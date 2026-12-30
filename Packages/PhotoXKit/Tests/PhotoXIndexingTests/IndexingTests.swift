@@ -139,7 +139,7 @@ struct IndexerTests {
     @Test func fiveThousandPhotosWithTheFewestReads() async throws {
         let fs = Self.syntheticCard(5_000)
         fs.add(Self.folder.appending(path: "DSC00007.xmp").path, data: Data(SidecarTestXMP.rated3.utf8))
-        fs.add(Self.folder.appending(path: "C0001.MP4").path, data: Data())
+        fs.add(Self.folder.appending(path: "notes.txt").path, data: Data())
         let seen = Mutex<[IndexProgress]>([])
         let index = try await Indexer.index(Self.folder, using: fs, progress: { p in seen.withLock { $0.append(p) } })
         #expect(index.photos.count == 5_000)

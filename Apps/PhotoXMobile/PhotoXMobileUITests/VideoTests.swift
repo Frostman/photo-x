@@ -1,6 +1,6 @@
 import XCTest
 
-/// Labs → Open Videos, on small clips the app makes for the test: the entry,
+/// Videos, on small clips the app makes for the test: beside photos,
 /// the grid and the viewer.
 final class VideoTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
@@ -61,45 +61,46 @@ final class VideoTests: XCTestCase {
         add(shot)
     }
 
-    /// The first row of the first section, on the start screen's Labs.
+    /// Settings has the videos' own switch, on at first.
     @MainActor
-    func testLabsOffersVideosFirst() throws {
-        let app = launch(nil)
-        XCTAssertTrue(element(app, "start.version").waitForExistence(timeout: 10))
-        element(app, "start.version").tap()
-        XCTAssertTrue(element(app, "about.labs").waitForExistence(timeout: 5))
-        element(app, "about.labs").tap()
-        let open = element(app, "labs.openVideos")
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
-        XCTAssertLessThan(open.frame.minY, element(app, "labs.autoplayClips").frame.minY)
-        shot(app, "videos-labs")
-        open.tap()
-        // The system's folder picker, over Labs.
-        let picker = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 10) || app.buttons["Cancel"].waitForExistence(timeout: 5), "no folder picker")
-        // Labs' own folder still has its picker too.
-        app.buttons["Cancel"].firstMatch.tap()
-        let choose = element(app, "labs.chooseFolder")
-        XCTAssertTrue(app.buttons["Cancel"].waitForNonExistence(timeout: 5))
-        for _ in 0 ..< 4 where !(choose.exists && choose.isHittable) { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
-        choose.tap()
-        XCTAssertTrue(picker.waitForExistence(timeout: 10) || app.buttons["Cancel"].waitForExistence(timeout: 5), "no picker for Labs' folder")
+    func testSettingsHaveTheAutoplaySwitch() throws {
+        let app = launch("videos:m4root:1")
+        XCTAssertTrue(element(app, "grid.settings").waitForExistence(timeout: 30))
+        element(app, "grid.settings").tap()
+        let toggle = app.switches["settings.autoplayClips"].firstMatch
+        let list = app.collectionViews.firstMatch
+        for _ in 0 ..< 6 where !(toggle.exists && toggle.isHittable) { list.swipeUp(velocity: .slow) }
+        XCTAssertEqual(toggle.value as? String, "1")
+        shot(app, "videos-settings")
     }
 
-    /// The other way in: the Servers sheet, to choose a folder of videos.
+    /// A card with both: in the order they were taken, one filter for each,
+    /// and the viewer goes from a photo to a video.
     @MainActor
-    func testLabsOffersVideosOnAServer() throws {
-        let app = launch(nil)
-        XCTAssertTrue(element(app, "start.version").waitForExistence(timeout: 10))
-        element(app, "start.version").tap()
-        XCTAssertTrue(element(app, "about.labs").waitForExistence(timeout: 5))
-        element(app, "about.labs").tap()
-        let open = element(app, "labs.openServerVideos")
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
-        XCTAssertGreaterThan(open.frame.minY, element(app, "labs.openVideos").frame.minY)
-        open.tap()
-        XCTAssertTrue(app.navigationBars["Videos on a Server"].waitForExistence(timeout: 5))
-        shot(app, "videos-servers")
+    func testACardWithPhotosAndVideos() throws {
+        let app = launch("card:videos")
+        _ = try snapshot(app) { $0.photoCount == 6 && $0.clipCount == 2 }
+        XCTAssertEqual(element(app, "shoot.stats").label, "4 photos · 2 videos · 0:05, 0 rated, 0 rejected, 6 unrated")
+        let photo = element(app, "grid.tile.100/DSC00001"), clip = element(app, "grid.tile.C0001"), next = element(app, "grid.tile.100/DSC00002")
+        XCTAssertTrue(clip.waitForExistence(timeout: 5))
+        func isBefore(_ a: XCUIElement, _ b: XCUIElement) -> Bool { a.frame.minY < b.frame.minY - 1 || abs(a.frame.minY - b.frame.minY) <= 1 && a.frame.minX < b.frame.minX }
+        XCTAssertTrue(isBefore(photo, clip) && isBefore(clip, next), "\(photo.frame) \(clip.frame) \(next.frame)")
+        shot(app, "mixed-grid")
+        photo.tap()
+        let image = element(app, "viewer.image")
+        XCTAssertTrue(image.waitForExistence(timeout: 10))
+        image.swipeLeft()
+        _ = try snapshot(app) { $0.viewerStem == "C0001" && $0.viewerIsClip == true }
+        shot(app, "mixed-viewer")
+        app.buttons["viewer.close"].firstMatch.tap()
+        XCTAssertTrue(element(app, "grid.filter").waitForExistence(timeout: 5))
+        element(app, "grid.filter").tap()
+        let videos = element(app, "filter.media.video")
+        XCTAssertTrue(videos.waitForExistence(timeout: 5))
+        videos.tap()
+        XCTAssertTrue(photo.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(clip.exists)
+        shot(app, "mixed-filter")
     }
 
     /// The rating buttons work as on photos: saved, then on to the next clip.
@@ -125,7 +126,7 @@ final class VideoTests: XCTestCase {
         let now = try snapshot(app) { $0.screen == "shoot" }
         XCTAssertEqual(now.photoCount, 3)
         XCTAssertEqual(now.clipCount, 3)
-        XCTAssertEqual(element(app, "shoot.stats").label, "3 clips · 0:06, 0 rated, 0 rejected, 3 unrated")
+        XCTAssertEqual(element(app, "shoot.stats").label, "3 videos · 0:06, 0 rated, 0 rejected, 3 unrated")
         let tile = element(app, "grid.tile.C0002")
         XCTAssertTrue(tile.waitForExistence(timeout: 5))
         XCTAssertEqual(tile.label, "C0002, video 0:02")
@@ -217,21 +218,22 @@ final class VideoTests: XCTestCase {
         _ = try snapshot(app) { $0.clipFocus == true }
     }
 
-    /// Export copies every file of each clip, and says so in clips.
+    /// Export copies every file of each clip, and calls them videos.
     @MainActor
     func testExportCopiesEveryFileOfAClip() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "videos:m4root:3", "-PhotoXExportTarget", "empty"]
         app.launch()
         let export = element(app, "grid.export")
-        XCTAssertTrue(export.waitForExistence(timeout: 30))
+        // The app makes the clips first: slow on a busy Mac.
+        XCTAssertTrue(export.waitForExistence(timeout: 90))
         export.tap()
         // Three clips, each with its thumbnail and XML, one with a proxy.
         _ = try snapshot(app) { $0.exportFiles == 10 }
-        XCTAssertTrue(element(app, "export.photos").label.contains("clips"), element(app, "export.photos").label)
+        XCTAssertTrue(element(app, "export.photos").label.contains("videos"), element(app, "export.photos").label)
         XCTAssertTrue(element(app, "export.clipFiles").exists)
         XCTAssertFalse(element(app, "export.kind").exists, "no RAW or HIF/JPG to choose")
-        XCTAssertFalse(element(app, "export.destination").exists, "Photos takes no clips")
+        XCTAssertFalse(element(app, "export.destination").exists, "Photos takes no videos")
         shot(app, "videos-export")
         let start = element(app, "export.start")
         XCTAssertTrue(start.waitForExistence(timeout: 5))

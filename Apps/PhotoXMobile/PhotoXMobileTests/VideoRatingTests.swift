@@ -23,7 +23,7 @@ import Testing
 
         func open(_ url: URL? = nil) async throws -> (WindowModel, WindowModel.Shoot) {
             let window = WindowModel(app: app)
-            await window.openVideos(url ?? root)
+            await window.open(url ?? root)
             guard case .shoot(let shoot) = window.screen else {
                 Issue.record("not open: \(window.screen)")
                 throw CancellationError()
@@ -155,7 +155,7 @@ import Testing
         defer { s.end() }
         let (first, _) = try await s.open(cardFirst ? s.root : s.clip)
         let second = WindowModel(app: s.app)
-        await second.openVideos(cardFirst ? s.clip : s.root)
+        await second.open(cardFirst ? s.clip : s.root)
         guard case .start(let message?) = second.screen else {
             Issue.record("opened: \(second.screen)")
             return
@@ -164,7 +164,7 @@ import Testing
         #expect(s.app.holder(of: s.clip) === first)
         if !cardFirst { #expect(s.app.holder(of: s.root) == nil, "the refused window let go of its claim") }
         first.close()
-        await second.openVideos(cardFirst ? s.clip : s.root)
+        await second.open(cardFirst ? s.clip : s.root)
         guard case .shoot = second.screen else {
             Issue.record("still refused: \(second.screen)")
             return
@@ -206,7 +206,7 @@ import Testing
         defer { s.end(); try? FileManager.default.removeItem(at: link) }
         let (first, _) = try await s.open(cardFirst ? s.root : link)
         let second = WindowModel(app: s.app)
-        await second.openVideos(cardFirst ? link : s.root)
+        await second.open(cardFirst ? link : s.root)
         guard case .start(let message?) = second.screen else {
             Issue.record("opened: \(second.screen)")
             return
@@ -216,9 +216,9 @@ import Testing
         first.close()
     }
 
-    /// A folder with photos and clips: a clip's unsaved rating is left alone
-    /// when it's opened for its photos, and written when for its videos.
-    @Test func openingForPhotosLeavesAClipsUnsavedRatingAlone() async throws {
+    /// A folder with photos and clips: a clip's unsaved rating from an
+    /// earlier session is written when the folder is opened again.
+    @Test func aClipsUnsavedRatingBesidePhotos() async throws {
         let s = try await Setup(.merged)
         defer { s.end() }
         try FileManager.default.copyItem(at: s.root.appending(path: "C0001T01.JPG"), to: s.root.appending(path: "DSC00001.JPG"))
@@ -228,24 +228,15 @@ import Testing
         first.close()
         try PendingScoresJournal(url: s.journalURL).record(SidecarIntent(rating: .some("4")), at: location, photo: WindowModel.check(clip), baseline: .empty)
         s.app = s.newApp()
-        let photos = WindowModel(app: s.app)
-        await photos.open(s.root)
-        guard case .shoot(let now) = photos.screen else {
-            Issue.record("not open: \(photos.screen)")
-            return
-        }
-        #expect(now.index.photos.map(\.photo.stem) == ["DSC00001"])
-        #expect(now.strayChanges.isEmpty && now.unidentifiedChanges.isEmpty)
-        #expect(photos.unsavedElsewhere.map(\.earlier.count) == [1], "still listed for the user")
-        photos.close()
         let (window, _) = try await s.open()
         try await until("written") { self.rating(s.root.appending(path: "C0001.xmp")) == "4" }
         window.close()
     }
 
-    /// The same while the write still waits in this session: it's listed as
-    /// elsewhere, never as one of the photos'.
-    @Test func aClipsWaitingSaveIsntOneOfThePhotos() async throws {
+    /// A save waiting for a video the folder doesn't show (a proxy that was
+    /// rated when its clip wasn't there): listed as elsewhere, never as one
+    /// of the photos'.
+    @Test func aHiddenVideosWaitingSaveIsntOneOfThePhotos() async throws {
         let s = try await Setup(.merged)
         defer { s.end() }
         try FileManager.default.copyItem(at: s.root.appending(path: "C0001T01.JPG"), to: s.root.appending(path: "DSC00001.JPG"))
@@ -255,7 +246,7 @@ import Testing
             Issue.record("not open: \(photos.screen)")
             return
         }
-        let clip = SidecarLocation(folder: s.root, volume: volume, stem: "C0001")
+        let clip = SidecarLocation(folder: s.root, volume: volume, stem: "C0002S03")
         #expect(shoot.photoID(at: clip) == nil && shoot.photoID(at: SidecarLocation(folder: s.root, volume: volume, stem: "DSC00001")) != nil)
         photos.handle(SidecarWriteQueue.Event(location: clip, status: .failed(.wrongVolume, intended: SidecarFields(rating: "3")),
                                               pending: SidecarIntent(rating: .some("3")), baseline: .empty))

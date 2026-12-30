@@ -50,7 +50,7 @@ final class CardTests: XCTestCase {
     func testACardIsOneShoot() throws {
         let app = launch("card", "-PhotoXExportTarget", "empty")
         try waitFor(app, "both camera folders") { $0.photoCount == 5 && $0.rated == 1 }
-        XCTAssertEqual(element(app, "card.notShown").label, "Not shown: 2 videos, 1 other folder")
+        XCTAssertEqual(element(app, "card.notShown").label, "Not shown: 1 other folder")
         XCTAssertFalse(element(app, "card.note").exists, "nothing went wrong")
         shot(app, "card-grid")
         // The second folder's first photo, by its shown name.
@@ -77,7 +77,7 @@ final class CardTests: XCTestCase {
         try waitFor(app, "Export") { $0.exportPhotos == 5 }
         XCTAssertTrue(element(app, "export.folders").label.contains("2 folders"))
         XCTAssertTrue(element(app, "export.notIncluded").waitForExistence(timeout: 5))
-        XCTAssertTrue(element(app, "export.notIncluded").label.contains("2 videos, 1 other folder"))
+        XCTAssertTrue(element(app, "export.notIncluded").label.contains("1 other folder"))
         shot(app, "card-export")
     }
 
@@ -87,7 +87,7 @@ final class CardTests: XCTestCase {
         try waitFor(app, "the readable folders") { $0.photoCount == 5 }
         let note = element(app, "card.note")
         XCTAssertTrue(note.waitForExistence(timeout: 5))
-        XCTAssertEqual(note.label, "102MSDCF couldn’t be read, so its photos aren’t shown.")
+        XCTAssertEqual(note.label, "102MSDCF couldn’t be read, so what’s in it isn’t shown.")
         shot(app, "card-unreadable")
         element(app, "card.tryAgain").tap()
         // The app made the folder readable meanwhile (a test launch does).

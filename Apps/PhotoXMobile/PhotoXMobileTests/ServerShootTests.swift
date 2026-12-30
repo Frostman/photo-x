@@ -104,7 +104,7 @@ extension SMBServerTests {
         let made = try await TestClips.makeFolder(count: 4, layout: .m4root, folderName: "ServerClips-\(s.name)")
         try FileManager.default.moveItem(at: made, to: s.shoot.appending(path: "M4ROOT"))
         let window = WindowModel(app: s.app)
-        await window.openVideos(s.url("scratch/\(s.name)/M4ROOT"))
+        await window.open(s.url("scratch/\(s.name)/M4ROOT"))
         guard case .shoot(let shoot) = window.screen else {
             Issue.record("not open: \(window.screen)")
             return
@@ -215,7 +215,7 @@ extension SMBServerTests {
         let window = WindowModel(app: s.app)
         let shoot = try #require(await openShoot(window, s.url("scratch/\(s.name)/Card")))
         #expect(shoot.index.photos.count == 5 && shoot.index.card?.folders == ["DCIM/100MSDCF", "DCIM/101MSDCF"])
-        #expect(shoot.index.card?.videos == 2 && shoot.index.card?.otherFolders == 5)
+        #expect(shoot.index.card?.otherFolders == 5)
         #expect(await window.score(.setRating(Rating(4)!), photo: Photo.id(folder: "DCIM/101MSDCF", stem: "DSC00002")))
         await s.app.queue.idle()
         #expect(s.app.unsettled.isEmpty)
@@ -231,6 +231,23 @@ extension SMBServerTests {
             #expect(page.sameFolder, "\(path)")
             window.closeExport()
         }
+        window.close()
+    }
+
+    /// Photos and videos of a card on a server, in the order they were
+    /// taken; a video's rating lands beside it.
+    @Test @MainActor func aCardWithVideosOnTheServer() async throws {
+        let s = try serverApp(photos: 1)
+        defer { s.remove() }
+        let made = try await TestLaunch.makeMixedCard(folderName: "ServerMixed-\(s.name)")
+        try FileManager.default.moveItem(at: made, to: s.shoot.appending(path: "Card"))
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url("scratch/\(s.name)/Card")))
+        #expect(shoot.index.photos.map { window.shownName($0.photo) } == ["100/DSC00001", "C0001", "100/DSC00002", "101/DSC00001", "C0004", "101/DSC00002"])
+        #expect(await window.score(.setRating(Rating(4)!), photo: Photo.id(folder: "PRIVATE/M4ROOT/CLIP", stem: "C0004")))
+        await s.app.queue.idle()
+        #expect(s.app.unsettled.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: s.shoot.appending(path: "Card/PRIVATE/M4ROOT/CLIP/C0004.xmp").path))
         window.close()
     }
 

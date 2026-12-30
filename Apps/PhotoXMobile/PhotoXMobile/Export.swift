@@ -1084,7 +1084,7 @@ enum ExportNoun {
     var one: String {
         switch self {
         case .photo: "photo"
-        case .clip: "clip"
+        case .clip: "video"
         case .item: "item"
         }
     }

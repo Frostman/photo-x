@@ -8,8 +8,12 @@ public struct FolderTree: Sendable, Equatable {
     /// The folders with photos, as paths in the root ("": itself), in order:
     /// the root's own first, then by path, numbers in names as numbers.
     public var folders: [String] = []
-    /// How many photos each of them has.
+    /// How many photos and video clips each of them has.
     public var photos: [String: Int] = [:]
+    /// How many of those are clips.
+    public var clips: [String: Int] = [:]
+    /// The folders beside a camera's `CLIP`, by its path.
+    var sides: [String: [String]] = [:]
     /// Folders that couldn't be listed. Nothing is concluded about them.
     public var unreadable: [String] = []
     /// Why the first of them couldn't be.
@@ -28,19 +32,25 @@ public struct FolderTree: Sendable, Equatable {
     public var deeper: Int { total - (photos[""] ?? 0) }
 
     /// Folders that never hold a shoot's photos: hidden ones, what NAS and
-    /// computers keep for themselves, a camera's video folders (its clips'
-    /// thumbnails are JPGs), and apps' packages.
+    /// computers keep for themselves, and apps' packages.
     static func isSkipped(_ name: String) -> Bool {
         if !PhotoGrouping.isVisible(name) { return true }
         let name = name.lowercased()
-        if ["@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information", "lost+found", "m4root", "avf_info"].contains(name) { return true }
+        if ["@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information", "lost+found", "avf_info"].contains(name) { return true }
         guard let dot = name.lastIndex(of: ".") else { return false }
         return ["photoslibrary", "photolibrary", "aplibrary", "migratedphotolibrary", "lrdata", "lrlibrary", "lrcat-data", "cocatalog", "cosessiondb",
                 "app", "bundle", "fcpbundle"].contains(name[name.index(after: dot)...])
     }
 
-    static func photos(in names: [String], folder: String = "") -> [Photo] {
-        PhotoGrouping.photos(from: names.map { FileFingerprint(name: $0, size: 0, modificationTimeNanos: 0) }, folder: folder)
+    /// The camera's folders beside `CLIP`: proxies, thumbnails (JPGs that
+    /// aren't photos) and its own lists. Read with the clips.
+    static let besideClips: Set<String> = ["sub", "thmbnl", "general", "take"]
+
+    /// Whether the folder `name`, holding `folders`, is the camera's for
+    /// videos, whatever it was renamed to.
+    static func isForVideos(_ name: String, _ folders: some Sequence<String>) -> Bool {
+        let inside = Set(folders.map { $0.lowercased() })
+        return inside.contains("clip") && (name.lowercased() == "m4root" || inside.contains("thmbnl"))
     }
 
     /// The order of folders: part by part, numbers as numbers (`Day 2`
@@ -61,9 +71,17 @@ public struct FolderTree: Sendable, Equatable {
     static func find(in root: URL, top: FolderListing, using fs: some FileSystem, atOnce: Int = 4,
                      progress: @Sendable (Int, Int, Int) -> Void = { _, _, _ in }) async throws -> FolderTree {
         var tree = FolderTree()
-        let own = photos(in: top.names).count
-        if own > 0 { tree.photos[""] = own }
+        /// Counts what's right in the folder `path`.
+        func count(_ names: [String], _ path: String) -> Int {
+            let its = ClipLayout.contents(of: path, names: names.filter(PhotoGrouping.isVisible)).photos
+            if !its.isEmpty { tree.photos[path] = its.count }
+            let clips = its.count { $0.clip != nil }
+            if clips > 0 { tree.clips[path] = clips }
+            return its.count
+        }
+        let own = count(top.names, "")
         var waiting = subfolders(top, in: ""), listed = 0, total = own
+        if let place = ClipLayout.place("", names: Array(top.folders)) { tree.sides[place.clips] = place.sides }
         var names: [String: Set<String>] = ["": Set(top.names.filter(PhotoGrouping.isVisible))]
         try await withThrowingTaskGroup(of: (String, Result<FolderListing, FileSystemError>).self) { group in
             var running = 0
@@ -95,9 +113,8 @@ public struct FolderTree: Sendable, Equatable {
                         inside = []
                     }
                     if !inside.isEmpty { names[path] = its }
-                    let count = photos(in: listing.names).count
-                    if count > 0 { tree.photos[path] = count }
-                    total += count
+                    if let place = ClipLayout.place(path, names: Array(listing.folders)) { tree.sides[place.clips] = place.sides }
+                    total += count(listing.names, path)
                     waiting += inside
                 case .failure(let error):
                     tree.unreadable.append(path)
@@ -107,7 +124,7 @@ public struct FolderTree: Sendable, Equatable {
                 add()
             }
         }
-        tree.folders = tree.photos.keys.sorted(by: before)
+        tree.folders = tree.photos.keys.sorted(by: FolderGroup.before)
         tree.unreadable.sort(by: before)
         tree.notFollowed.sort(by: before)
         return tree
@@ -153,7 +170,9 @@ public struct FolderTree: Sendable, Equatable {
     }
 
     private static func subfolders(_ listing: FolderListing, in path: String) -> [String] {
-        listing.folders.filter { !isSkipped($0) }.map { path.isEmpty ? $0 : path + "/" + $0 }
+        let forVideos = isForVideos(path.split(separator: "/").last.map(String.init) ?? "", listing.folders)
+        return listing.folders.filter { !isSkipped($0) && !(forVideos && besideClips.contains($0.lowercased())) }
+            .map { path.isEmpty ? $0 : path + "/" + $0 }
     }
 
     /// An empty first answer is a known iOS quirk: asked once more.
@@ -171,9 +190,12 @@ public struct FolderTree: Sendable, Equatable {
 /// Asked before any photo is read, when what to open isn't clear from the
 /// folder that was picked.
 public struct FolderQuestion: Sendable, Equatable {
-    /// Photos right in the folder, and in its subfolders.
+    /// Photos and clips right in the folder, and in its subfolders.
     public var own: Int
     public var deeper: Int
+    /// How many of each are clips.
+    public var ownClips: Int
+    public var deeperClips: Int
     /// Subfolders with photos.
     public var folders: Int
     /// More than a shoot usually is: `manyPhotos`, `manyFolders`.
@@ -185,14 +207,17 @@ public struct FolderQuestion: Sendable, Equatable {
     init?(_ tree: FolderTree) {
         own = tree.photos[""] ?? 0
         deeper = tree.deeper
+        ownClips = tree.clips[""] ?? 0
+        deeperClips = tree.clips.values.reduce(0, +) - ownClips
         folders = tree.folders.count { !$0.isEmpty }
         isBig = own + deeper > Self.manyPhotos || folders > Self.manyFolders
         // Only subfolders, and not very many: nothing to ask.
         guard deeper > 0, own > 0 || isBig else { return nil }
     }
 
-    public init(own: Int, deeper: Int, folders: Int, isBig: Bool) {
+    public init(own: Int, deeper: Int, folders: Int, isBig: Bool, ownClips: Int = 0, deeperClips: Int = 0) {
         (self.own, self.deeper, self.folders, self.isBig) = (own, deeper, folders, isBig)
+        (self.ownClips, self.deeperClips) = (ownClips, deeperClips)
     }
 }
 

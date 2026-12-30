@@ -138,16 +138,16 @@ struct ServerFolderView: View {
                         Button("Try Again") { attempt += 1 }
                     }
                 case .loaded:
-                    if listing.here.photos > 0 {
-                        Label(SMBFolderSummary(photos: listing.here.photos).text, systemImage: "photo.on.rectangle")
+                    if listing.here.photos + listing.here.videos > 0 {
+                        Label(SMBFolderSummary(photos: listing.here.photos, videos: listing.here.videos).text, systemImage: "photo.on.rectangle")
                             .accessibilityIdentifier("servers.browse.photos")
                     } else if listing.isCard {
                         Label("Camera card", systemImage: "sdcard").accessibilityIdentifier("servers.browse.card")
                     } else if listing.folders.isEmpty {
                         ContentUnavailableView("Empty Folder", systemImage: "folder",
                                                description: Text(listing.here.otherFiles > 0
-                                                   ? "No photos and no folders here, only \(listing.here.text.lowercased())."
-                                                   : "No photos and no folders here."))
+                                                   ? "No photos, videos or folders here, only \(listing.here.text.lowercased())."
+                                                   : "No photos, videos or folders here."))
                     }
                 }
             } header: {
@@ -282,22 +282,13 @@ struct ServerFolderView: View {
         if listing.state == .loaded, usable {
             switch purpose {
             // A folder of folders too (never a whole share by one tap).
-            case .open where listing.here.photos > 0 || listing.isCard || !place.path.isEmpty && listing.folders.contains(where: \.openable):
+            case .open where listing.here.photos + listing.here.videos > 0 || listing.isCard || !place.path.isEmpty && listing.folders.contains(where: \.openable):
                 Button { choose(url, place.name) } label: {
                     Text("Open “\(place.name)”").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .accessibilityIdentifier("servers.open")
-                .padding()
-                .background(.bar)
-            case .openVideos where listing.entries > 0:
-                Button { choose(url, place.name) } label: {
-                    Text("Open Videos in “\(place.name)”").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .accessibilityIdentifier("servers.openVideos")
                 .padding()
                 .background(.bar)
             case .exportTarget:

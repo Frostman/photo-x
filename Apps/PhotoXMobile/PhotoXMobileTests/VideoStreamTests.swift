@@ -78,7 +78,7 @@ final class FarFileSystem: FileSystem {
     func clips(_ count: Int = 6) async throws -> (FarFileSystem, [IndexedPhoto]) {
         let root = try await TestClips.makeFolder(count: count, layout: .m4root, folderName: "VideoStreamTests-\(UUID().uuidString)")
         let fs = FarFileSystem(root)
-        return (fs, try await Indexer.index(FarFileSystem.folder, using: fs, clips: true).photos)
+        return (fs, try await Indexer.index(FarFileSystem.folder, using: fs).photos)
     }
 
     func player(_ photo: IndexedPhoto, _ fs: any FileSystem, _ tuning: VideoStream.Tuning? = nil) throws -> ClipPlayer {
@@ -270,7 +270,7 @@ final class FarFileSystem: FileSystem {
     /// A clip of 870 MB: only what's near the playhead is read, not all of it.
     @Test(.enabled(if: ClipFocusTests.hasSample, "needs the local sample/ clips")) func aBigClipIsntReadWhole() async throws {
         let fs = FarFileSystem(ClipFocusTests.sample)
-        let photo = try #require(try await Indexer.index(FarFileSystem.folder, using: fs, clips: true).photos.first { $0.photo.stem == "C0021" })
+        let photo = try #require(try await Indexer.index(FarFileSystem.folder, using: fs).photos.first { $0.photo.stem == "C0021" })
         #expect(photo.photo.clip?.proxy == nil)
         let before = fs.state.withLock { $0.bytes }
         let player = try player(photo, fs)
@@ -290,7 +290,7 @@ final class FarFileSystem: FileSystem {
     /// two to open it).
     @Test(.enabled(if: ClipFocusTests.hasSample, "needs the local sample/ clips")) func theFocusFrameOfAFullVideo() async throws {
         let fs = FarFileSystem(ClipFocusTests.sample)
-        let photo = try #require(try await Indexer.index(FarFileSystem.folder, using: fs, clips: true).photos.first { $0.photo.stem == "C0021" })
+        let photo = try #require(try await Indexer.index(FarFileSystem.folder, using: fs).photos.first { $0.photo.stem == "C0021" })
         let clip = try #require(photo.photo.clip)
         #expect(clip.proxy == nil)
         let direct = try #require(try ClipFocusReader(clip.main.url(in: ClipFocusTests.sample), using: LocalFileSystem()))

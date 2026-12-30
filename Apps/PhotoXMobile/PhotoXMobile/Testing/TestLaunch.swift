@@ -19,8 +19,7 @@ import UniformTypeIdentifiers
 ///   `-PhotoXDemoTour YES` with it starts the guided tour.
 /// - `-PhotoXStillHints YES`: the tour's hints hold still.
 /// - `-PhotoXFixture <absolute path>`: open that folder without the picker,
-///   read-only: scoring is off there (e.g. `sample/` from the host). One
-///   named `M4ROOT` opens as Labs → Open Videos does.
+///   read-only: scoring is off there (e.g. `sample/` from the host).
 /// - `-PhotoXFixture videos:<m4root|merged|bare>:<count>`: small playable
 ///   clips, as the camera's folders or side by side.
 /// - `-PhotoXLabsFolder synthetic:<count>` or `<absolute path>`: Labs on
@@ -95,11 +94,12 @@ enum TestLaunch {
         case synthetic(count: Int)
         /// A fresh run of the demo shoot.
         case demo
-        /// Small playable clips, opened as Labs → Open Videos does.
+        /// Small playable clips.
         case videos(count: Int, TestClips.Layout)
         /// A camera card (`makeCard`); `locked`: one camera folder can't be
-        /// read when it opens, and can right after.
-        case card(locked: Bool)
+        /// read when it opens, and can right after; `videos`: with clips
+        /// taken between the photos (`makeMixedCard`).
+        case card(locked: Bool, videos: Bool)
         /// A folder with subfolders (`makeTree`); `own`: and photos of its own.
         case tree(own: Bool)
         case path(String)
@@ -268,7 +268,7 @@ enum TestLaunch {
             return .synthetic(count: n)
         }
         if value == "demo" { return .demo }
-        if value == "card" || value == "card:locked" { return .card(locked: value != "card") }
+        if ["card", "card:locked", "card:videos"].contains(value) { return .card(locked: value == "card:locked", videos: value == "card:videos") }
         if value == "tree" || value == "tree:own" { return .tree(own: value != "tree") }
         // videos:<layout>:<count>
         let parts = value.split(separator: ":")
@@ -483,13 +483,13 @@ enum TestLaunch {
             await model.openDemo(tour: current.demoTour)
         case .videos(let count, let layout):
             do {
-                await model.openVideos(try await TestClips.makeFolder(count: count, layout: layout))
+                await model.open(try await TestClips.makeFolder(count: count, layout: layout))
             } catch {
                 assertionFailure("fixture: \(error)")
             }
-        case .card(let locked):
+        case .card(let locked, let videos):
             do {
-                let card = try makeCard(lockedFolder: locked)
+                let card = videos ? try await makeMixedCard() : try makeCard(lockedFolder: locked)
                 await model.open(card)
                 if locked {
                     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: card.appendingPathComponent("DCIM/102MSDCF").path)
@@ -507,7 +507,9 @@ enum TestLaunch {
             // A host folder (the local sample shoot): never written to.
             let url = URL(filePath: path, directoryHint: .isDirectory)
             model.readOnlyFolders.insert(url.folderKey)
-            await model.open(url, clips: url.lastPathComponent == "M4ROOT")
+            // The sample shoot has videos in a folder beside its photos: not
+            // asked about here.
+            await model.open(url, answer: .thisFolder)
         }
         guard case .shoot(let shoot) = model.screen else { return true }
         var filter = current.filter
@@ -637,8 +639,8 @@ enum TestLaunch {
 
     /// What a camera leaves on a card: `100MSDCF` with DSC00001–3 and
     /// `101MSDCF` with DSC00001 and DSC00002 (the names started over; the
-    /// second DSC00001 has 2★), a folder of the user's own next to them, and
-    /// two clips, which only have to be there. `lockedFolder`: also a
+    /// second DSC00001 has 2★), and a folder of the user's own next to
+    /// them. `lockedFolder`: also a
     /// `102MSDCF` that can't be read.
     static func makeCard(lockedFolder: Bool = false, folderName: String = "PhotoXFixture-card") throws -> URL {
         let fm = FileManager.default
@@ -661,11 +663,30 @@ enum TestLaunch {
         }
         try write(sidecarText(rating: "2", label: nil), "DCIM/101MSDCF/DSC00001.xmp")
         try write("PhotoX test", "DCIM/Keepers/DSC00009.ARW")
-        for clip in ["C0001", "C0002"] { try write("PhotoX test", "PRIVATE/M4ROOT/CLIP/\(clip).MP4") }
         if lockedFolder {
             try write("PhotoX test", "DCIM/102MSDCF/DSC00001.ARW")
             try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
         }
+        return card
+    }
+
+    /// A card with photos and playable clips taken in turns: 100/DSC00001,
+    /// C0001, 100/DSC00002, 101/DSC00001, C0004 (it has a proxy),
+    /// 101/DSC00002.
+    static func makeMixedCard(folderName: String = "PhotoXFixture-card-videos") async throws -> URL {
+        let fm = FileManager.default
+        let card = fm.temporaryDirectory.appendingPathComponent(folderName, isDirectory: true)
+        try? fm.removeItem(at: card)
+        for (folder, name, second) in [("100MSDCF", "DSC00001", 0), ("100MSDCF", "DSC00002", 2), ("101MSDCF", "DSC00001", 2), ("101MSDCF", "DSC00002", 5)] {
+            let dir = card.appendingPathComponent("DCIM/\(folder)", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try datedJPEG(String(format: "2026:12:05 10:00:%02d", second)).write(to: dir.appendingPathComponent("\(name).JPG"))
+        }
+        // Clip n is from second n; two are taken out again.
+        let clips = try await TestClips.makeFolder(count: 4, layout: .m4root, folderName: folderName + "-m4root")
+        for file in ["CLIP/C0002.MP4", "CLIP/C0002M01.XML", "SUB/C0002S03.MP4", "THMBNL/C0002T01.JPG", "CLIP/C0003.MP4", "CLIP/C0003M01.XML", "THMBNL/C0003T01.JPG"] { try fm.removeItem(at: clips.appending(path: file)) }
+        try fm.createDirectory(at: card.appendingPathComponent("PRIVATE"), withIntermediateDirectories: true)
+        try fm.moveItem(at: clips, to: card.appendingPathComponent("PRIVATE/M4ROOT"))
         return card
     }
 

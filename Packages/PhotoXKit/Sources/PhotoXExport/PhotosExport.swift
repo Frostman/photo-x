@@ -47,11 +47,17 @@ public struct PhotosPlan: Sendable, Equatable {
     public var items: [PhotosItem]
     /// Stems of photos without a HIF/JPG.
     public var withoutImage: [String]
+    /// Video clips among them: not added.
+    public var clips = 0
 
     /// `shown`: what the photos are called on screen.
     public init(_ photos: [(photo: Photo, captureTime: CaptureTime?, score: Score)], shown: ShootNames = .plain) {
         var items: [PhotosItem] = [], without: [String] = []
         for p in photos {
+            if p.photo.clip != nil {
+                clips += 1
+                continue
+            }
             guard let file = p.photo.compressed else {
                 without.append(shown.name(p.photo))
                 continue

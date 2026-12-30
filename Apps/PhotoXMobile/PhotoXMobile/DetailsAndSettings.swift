@@ -293,6 +293,13 @@ struct SettingsView: View {
                     Text("Thumbnails along the bottom of the viewer: tap one to go there, drag to scrub. Above the buttons gives it its own full-width row. Bursts shows the bar and count as in the grid; Marks shows stars, labels and rejects.")
                 }
                 Section {
+                    Toggle("Play automatically", isOn: $settings.autoplayClips).accessibilityIdentifier("settings.autoplayClips")
+                } header: {
+                    Text("Videos")
+                } footer: {
+                    Text("A video starts without sound and loops. iOS’s own Auto-Play setting (Accessibility → Motion) can turn that off too.")
+                }
+                Section {
                     Button("Start the guided tour", systemImage: "play.circle") { startDemo(tour: true) }
                         .accessibilityIdentifier("settings.demo.tour")
                     Button("Open the demo shoot", systemImage: "photo.on.rectangle") { startDemo(tour: false) }
@@ -317,11 +324,7 @@ struct SettingsView: View {
                 }
                 Section {
                     NavigationLink {
-                        LabsView(shootFolder: app.openPhotoFolder, openVideos: { url in
-                            dismiss()
-                            let app = app
-                            Task { await app.openVideos(url) }
-                        })
+                        LabsView(shootFolder: app.openPhotoFolder)
                     } label: {
                         Label("Labs", systemImage: "flask")
                     }
