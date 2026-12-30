@@ -301,7 +301,7 @@ struct ClipExportTests {
             var made = SyntheticClip(material: 1, frames: 60, created: created)
             made.id = ""
             try made.mp4.write(to: url)
-            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -ago)], ofItemAtPath: url.path)
+            try FileManager.default.setAttributes([.modificationDate: Self.now.addingTimeInterval(-ago)], ofItemAtPath: url.path)
         }
         let ours = s.source.appending(path: "C0001.MP4"), theirs = s.target.appending(path: "C0001.MP4")
         try write(ours, 5000)

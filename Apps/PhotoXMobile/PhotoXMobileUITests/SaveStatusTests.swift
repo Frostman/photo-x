@@ -132,12 +132,12 @@ final class SaveStatusTests: XCTestCase {
     @MainActor
     func testClosingWhileSavingAsksThenClosesWhenSaved() throws {
         let app = XCUIApplication()
-        // Each save takes 8 s (under the 10 s after which a save counts as
-        // not answering): three scores keep it saving for about 24 s, time
-        // enough on a busy simulator.
-        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:4", "-PhotoXSlowWrites", "8000"]
+        // Each save takes 9 s (under the 10 s after which a save counts as
+        // not answering): four scores keep it saving for about 36 s. The
+        // steps up to "when saved" take about 20 s, more on a busy Mac.
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:5", "-PhotoXSlowWrites", "9000"]
         app.launch()
-        for stem in ["DSC00001", "DSC00002", "DSC00003"] {
+        for stem in ["DSC00001", "DSC00002", "DSC00003", "DSC00004"] {
             let tile = element(app, "grid.tile.\(stem)")
             XCTAssertTrue(tile.waitForExistence(timeout: 20))
             tile.tap()
@@ -152,7 +152,7 @@ final class SaveStatusTests: XCTestCase {
 
         // Asks, with how many are left, over the grid (which doesn't move);
         // Cancel keeps the shoot open.
-        let gridIDs = ["shoot.stats", "grid.tile.DSC00001", "grid.tile.DSC00004"]
+        let gridIDs = ["shoot.stats", "grid.tile.DSC00001", "grid.tile.DSC00005"]
         let gridBefore = frames(app, gridIDs)
         close.tap()
         let card = element(app, "closePrompt.card")
