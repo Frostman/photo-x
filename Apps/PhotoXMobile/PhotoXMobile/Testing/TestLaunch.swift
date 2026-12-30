@@ -100,6 +100,8 @@ enum TestLaunch {
         /// A camera card (`makeCard`); `locked`: one camera folder can't be
         /// read when it opens, and can right after.
         case card(locked: Bool)
+        /// A folder with subfolders (`makeTree`); `own`: and photos of its own.
+        case tree(own: Bool)
         case path(String)
     }
 
@@ -267,6 +269,7 @@ enum TestLaunch {
         }
         if value == "demo" { return .demo }
         if value == "card" || value == "card:locked" { return .card(locked: value != "card") }
+        if value == "tree" || value == "tree:own" { return .tree(own: value != "tree") }
         // videos:<layout>:<count>
         let parts = value.split(separator: ":")
         if parts.count == 3, parts[0] == "videos", let layout = TestClips.Layout(rawValue: String(parts[1])), let n = Int(parts[2]), (1 ... 20).contains(n) {
@@ -282,7 +285,7 @@ enum TestLaunch {
         switch current.labsFolder {
         case .synthetic(let count)?: try? makeSyntheticFolder(count: count, folderName: "PhotoXFixture-labs")
         case .path(let path)?: URL(filePath: path, directoryHint: .isDirectory)
-        case .demo?, .videos?, .card?, nil: nil
+        case .demo?, .videos?, .card?, .tree?, nil: nil
         }
     }
 
@@ -494,6 +497,12 @@ enum TestLaunch {
             } catch {
                 assertionFailure("fixture: \(error)")
             }
+        case .tree(let own):
+            do {
+                await model.open(try makeTree(own: own))
+            } catch {
+                assertionFailure("fixture: \(error)")
+            }
         case .path(let path):
             // A host folder (the local sample shoot): never written to.
             let url = URL(filePath: path, directoryHint: .isDirectory)
@@ -658,6 +667,24 @@ enum TestLaunch {
             try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
         }
         return card
+    }
+
+    /// `Day 1` with DSC00001–30, `Day 2/Sunset` with DSC00001–8 (DSC00001
+    /// has 4★) and `Day 10` with DSC00001–12; `own`: two more right in the
+    /// folder.
+    static func makeTree(own: Bool = false, folderName: String = "PhotoXFixture-tree") throws -> URL {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(folderName, isDirectory: true)
+        try? fm.removeItem(at: root)
+        for (folder, count) in [("Day 1", 30), ("Day 2/Sunset", 8), ("Day 10", 12)] + (own ? [("", 2)] : []) {
+            let dir = root.appendingPathComponent(folder, isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for i in 1 ... count {
+                try datedJPEG(String(format: "2026:12:%02d 10:00:%02d", folder == "Day 1" ? 5 : 6, i)).write(to: dir.appendingPathComponent(String(format: "DSC%05d.JPG", i)))
+            }
+        }
+        try Data(sidecarText(rating: "4", label: nil).utf8).write(to: root.appendingPathComponent("Day 2/Sunset/DSC00001.xmp"))
+        return root
     }
 
     /// 5★, rejected, nothing, 3★ + Red, nothing, 1★ + Green, by i % 6.

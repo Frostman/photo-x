@@ -43,6 +43,11 @@ final class AppFileSystem: SidecarFileSystem, ExportFileSystem, @unchecked Senda
         return try onServer(location, .list) { try $0.fileSystem.entries(in: SMBFileSystem.url(location.path)) }
     }
 
+    func listing(in folder: URL) throws(FileSystemError) -> FolderListing {
+        guard let location = try Self.location(folder, .list) else { return try local.listing(in: folder) }
+        return try onServer(location, .list) { try $0.fileSystem.listing(in: SMBFileSystem.url(location.path)) }
+    }
+
     func read(_ file: URL, offset: Int64, length: Int) throws(FileSystemError) -> Data {
         guard let location = try Self.location(file, .read) else { return try local.read(file, offset: offset, length: length) }
         return try onServer(location, .read) {

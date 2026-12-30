@@ -195,7 +195,8 @@ struct FolderInfoView: View {
                         }
                     }
                 }
-                if let card = shoot.index.card { CardSection(shoot: shoot, card: card) }
+                if let card = shoot.index.card { CardSection(shoot: shoot, card: card, go: show) }
+                if let tree = shoot.index.tree { TreeSection(shoot: shoot, tree: tree, go: show) }
                 let stats = shoot.stats
                 Section("Scores") {
                     item("Rated", stats.rated.formatted())
@@ -228,6 +229,11 @@ struct FolderInfoView: View {
             contents = await counted
             details = await read
         }
+    }
+
+    private func show(_ group: FolderGroup) {
+        dismiss()
+        model.jump(to: group)
     }
 
     /// Whether ratings can be saved here: the write path's own check, then

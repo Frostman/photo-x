@@ -234,6 +234,25 @@ extension SMBServerTests {
         window.close()
     }
 
+    /// A folder of folders on a server opens with a divider for each; a
+    /// rating lands in its own.
+    @Test @MainActor func subfoldersOnTheServerAreOneShoot() async throws {
+        let s = try serverApp(photos: 1)
+        defer { s.remove() }
+        let made = try TestLaunch.makeTree(folderName: "ServerTree-\(s.name)")
+        try FileManager.default.moveItem(at: made, to: s.shoot.appending(path: "Trip"))
+        let window = WindowModel(app: s.app)
+        let shoot = try #require(await openShoot(window, s.url("scratch/\(s.name)/Trip")))
+        #expect(shoot.index.photos.count == 50 && window.dividers.map(\.id) == ["Day 1", "Day 2/Sunset", "Day 10"])
+        #expect(await window.score(.setRating(Rating(4)!), photo: "Day 10/dsc00001"))
+        await s.app.queue.idle()
+        #expect(s.app.unsettled.isEmpty)
+        let trip = s.shoot.appending(path: "Trip")
+        #expect(FileManager.default.fileExists(atPath: trip.appending(path: "Day 10/DSC00001.xmp").path))
+        #expect(!FileManager.default.fileExists(atPath: trip.appending(path: "Day 1/DSC00001.xmp").path))
+        window.close()
+    }
+
     /// Over a server, a save cut short (its temp file left) waits as a
     /// leftover, and Discard removes that temp file and saves the rating; a
     /// sidecar changed elsewhere (here: on the server's own disk) waits too,

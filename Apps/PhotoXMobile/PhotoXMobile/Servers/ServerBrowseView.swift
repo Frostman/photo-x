@@ -281,7 +281,8 @@ struct ServerFolderView: View {
         let place = listing.place
         if listing.state == .loaded, usable {
             switch purpose {
-            case .open where listing.here.photos > 0 || listing.isCard:
+            // A folder of folders too (never a whole share by one tap).
+            case .open where listing.here.photos > 0 || listing.isCard || !place.path.isEmpty && listing.folders.contains(where: \.openable):
                 Button { choose(url, place.name) } label: {
                     Text("Open “\(place.name)”").frame(maxWidth: .infinity)
                 }

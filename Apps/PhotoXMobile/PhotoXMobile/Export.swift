@@ -49,9 +49,13 @@ final class ExportModel {
     let filter: PhotoFilter
     /// What the shoot's photos are called on screen.
     let shown: ShootNames
-    /// A camera card's shoot: what of the card it doesn't show, so what
-    /// isn't exported either.
-    let card: CardContents?
+    /// What of the card or folder the shoot doesn't show, so what isn't
+    /// exported either, in words.
+    let notIncluded: String?
+    /// Folders whose photos the grid has folded away: exported all the same.
+    let collapsed: Int
+    /// How many folders the exported photos are in.
+    var folders: Int { Set(photos.lazy.map(\.photo.folder)).count }
     /// Each photo's score as shown, by photo ID (Photos gets the stars).
     private(set) var scores: [String: Score]
     /// IDs of exported photos whose score changes aren't on disk yet,
@@ -180,7 +184,7 @@ final class ExportModel {
     private var finished = DispatchSemaphore(value: 0)
 
     init(folder: URL, photos: [IndexedPhoto], filter: PhotoFilter, scores: [String: Score], unsaved: [String], saving: Bool,
-         shared: SharedNames = .none, shown: ShootNames = .plain, card: CardContents? = nil, settings: Settings = Settings(), read: any FileSystem, write: any ExportFileSystem,
+         shared: SharedNames = .none, shown: ShootNames = .plain, notIncluded: String? = nil, collapsed: Int = 0, settings: Settings = Settings(), read: any FileSystem, write: any ExportFileSystem,
          photosLibrary: any PhotosLibrary, photosAlbums: any PhotosAlbums, record: PhotosRecord) {
         self.folder = folder
         self.photos = photos
@@ -190,7 +194,8 @@ final class ExportModel {
         self.saving = saving
         self.shared = shared
         self.shown = shown
-        self.card = card
+        self.notIncluded = notIncluded
+        self.collapsed = collapsed
         self.settings = settings
         self.read = read
         self.write = write

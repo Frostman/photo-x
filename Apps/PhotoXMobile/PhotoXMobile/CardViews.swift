@@ -1,21 +1,48 @@
+import Foundation
 import PhotoXIndexing
 import PhotoXModel
 import SwiftUI
 
-/// The words for a camera card opened as one shoot (`CardContents`).
+/// The words for a shoot of several folders: a camera card's
+/// (`CardContents`), or a folder with its subfolders (`TreeContents`).
 enum CardText {
     /// What of the card the shoot doesn't show: "12 videos, 1 other
     /// folder"; with `unreadable`, also "102MSDCF (couldn’t be read)".
     static func leftOut(_ card: CardContents, unreadable: Bool) -> String? {
         var parts: [String] = []
         if card.videos > 0 { parts.append(card.videos == 1 ? "1 video" : "\(card.videos.formatted()) videos") }
-        if unreadable { parts += card.unreadable.map { "\(last($0)) (couldn’t be read)" } }
+        if unreadable, let some = unread(card.unreadable.map(last)) { parts.append(some) }
         if card.otherFolders > 0 { parts.append(card.otherFolders == 1 ? "1 other folder" : "\(card.otherFolders.formatted()) other folders") }
         if card.loosePhotos > 0 { parts.append(ExportNoun.photo.count(card.loosePhotos) + " outside the camera’s folders") }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     static func leftOut(_ card: CardContents) -> String? { leftOut(card, unreadable: true) }
+
+    /// "102MSDCF (couldn’t be read)"; many: the first ones and how many more.
+    static func unread(_ names: [String]) -> String? {
+        names.isEmpty ? nil : list(names) + " (couldn’t be read)"
+    }
+
+    /// The first three names, and how many more.
+    static func list(_ names: [String]) -> String {
+        names.count > 4 ? names.prefix(3).joined(separator: ", ") + " and \((names.count - 3).formatted()) more" : names.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+    }
+
+    /// A folder of `index` in words: a card's by its own name, any other by
+    /// its path; `name`: the shoot's own folder.
+    static func folder(_ path: String, of index: ShootIndex, name: String) -> String {
+        path.isEmpty ? name : index.card != nil ? last(path) : path.split(separator: "/").joined(separator: " › ")
+    }
+
+    static func leftOut(_ index: ShootIndex, unreadable: Bool = true, name: String) -> String? {
+        if let card = index.card { return leftOut(card, unreadable: unreadable) }
+        guard let tree = index.tree else { return nil }
+        var parts = [unreadable ? unread(tree.unreadable.map { folder($0, of: index, name: name) }) : nil].compactMap(\.self)
+        if !tree.notFollowed.isEmpty { parts.append(list(tree.notFollowed.map { folder($0, of: index, name: name) }) + " (a link back, or too deep to look into)") }
+        if tree.otherVolumes > 0 { parts.append(tree.otherVolumes == 1 ? "1 folder on another drive" : "\(tree.otherVolumes.formatted()) folders on other drives") }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
 
     /// The last part of a path in the shoot's folder: `100MSDCF`.
     static func last(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? path }
@@ -32,29 +59,37 @@ enum CardText {
         return title.isEmpty || title == "/" ? name : "\(title) › \(name)"
     }
 
-    /// A camera folder the shoot shows no photos of; nil when there's
-    /// nothing to say (an empty one nothing waits for). `waiting`: ratings
-    /// kept for it, not on disk.
-    static func note(_ folder: String, unreadable: Bool, waiting: Int) -> String? {
-        guard unreadable || waiting > 0 else { return nil }
-        let what = unreadable ? "\(last(folder)) couldn’t be read, so its photos aren’t shown." : "\(last(folder)) has no photos now."
-        guard waiting > 0 else { return what }
-        return what + " \(waiting.formatted()) unsaved \(waiting == 1 ? "rating waits" : "ratings wait") there."
+    /// The folders the shoot shows no photos of; empty when there's nothing
+    /// to say (one that's empty and nothing waits for). `waiting`: changes
+    /// kept for each, not on disk. More than three are said together.
+    static func notes(_ folders: [(name: String, unreadable: Bool, waiting: Int)]) -> [String] {
+        let said = folders.filter { $0.unreadable || $0.waiting > 0 }
+        guard said.count <= 3 else {
+            let kept = said.reduce(0) { $0 + $1.waiting }
+            return ["\(list(said.map(\.name))) show no photos: they couldn’t be read or are empty." + (kept > 0 ? " " + waits(kept) : "")]
+        }
+        return said.map { folder in
+            let what = folder.unreadable ? "\(folder.name) couldn’t be read, so its photos aren’t shown." : "\(folder.name) has no photos now."
+            return folder.waiting > 0 ? what + " " + waits(folder.waiting) : what
+        }
     }
+
+    private static func waits(_ n: Int) -> String { "\(n.formatted()) unsaved \(n == 1 ? "rating waits" : "ratings wait") there." }
 }
 
-/// Camera folders of the open card that show no photos: which, how many
-/// unsaved ratings wait there, and Try Again, which opens the card again.
+/// Folders of the open shoot that show no photos: which, how many unsaved
+/// ratings wait there, and Try Again, which opens the shoot again.
 /// Never a Discard: nothing is known about their photos.
 struct CardNotes: View {
     @Environment(WindowModel.self) private var model
     var shoot: WindowModel.Shoot
 
     var body: some View {
-        if let card = shoot.index.card {
-            let notes = card.withoutPhotos.compactMap { folder in
-                CardText.note(folder, unreadable: card.unreadable.contains(folder), waiting: model.waiting(in: folder, of: shoot))
-            }
+        let index = shoot.index
+        if !index.withoutPhotos.isEmpty {
+            let notes = CardText.notes(index.withoutPhotos.map { folder in
+                (CardText.folder(folder, of: index, name: shoot.folderName), index.unreadable.contains(folder), model.waiting(in: folder, of: shoot))
+            })
             if !notes.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
@@ -78,16 +113,19 @@ struct CardNotes: View {
 /// The folder info's part about a card: its camera folders with their
 /// photos, and what the shoot leaves out.
 struct CardSection: View {
+    @Environment(WindowModel.self) private var model
     var shoot: WindowModel.Shoot
     var card: CardContents
+    var go: (FolderGroup) -> Void
 
     var body: some View {
-        let counts = Dictionary(shoot.index.photos.map { ($0.photo.folder, 1) }, uniquingKeysWith: +)
+        @Bindable var model = model
         Section {
-            ForEach(card.folders, id: \.self) { folder in
-                LabeledContent(CardText.last(folder)) { Text(verbatim: ExportNoun.photo.count(counts[folder] ?? 0)) }
-                    .accessibilityIdentifier("folderInfo.camera.\(CardText.last(folder))")
+            if shoot.groups.count > 1 {
+                Toggle("A divider for each folder", isOn: $model.byFolder)
+                    .accessibilityIdentifier("folderInfo.byFolder")
             }
+            ForEach(Array(shoot.groups.enumerated()), id: \.element.id) { i, group in FolderRow(group: group, index: i, title: CardText.last(group.id), go: go) }
             ForEach(card.unreadable, id: \.self) { LabeledContent(CardText.last($0)) { Text("Couldn’t be read") } }
             ForEach(card.empty, id: \.self) { LabeledContent(CardText.last($0)) { Text("Empty") } }
             if card.videos > 0 { LabeledContent("Videos") { Text("\(card.videos.formatted()), not shown") } }
@@ -102,5 +140,106 @@ struct CardSection: View {
                 Text("To see the videos: Settings → Labs → Open Videos.")
             }
         }
+    }
+}
+
+/// A folder of the shoot on its page, with its photos; a tap shows it in
+/// the grid.
+struct FolderRow: View {
+    var group: FolderGroup
+    /// Its place among the shoot's folders.
+    var index: Int
+    var title: String
+    var go: (FolderGroup) -> Void
+
+    var body: some View {
+        Button { go(group) } label: {
+            LabeledContent(title) { Text(verbatim: ExportNoun.photo.count(group.photos.count)).foregroundStyle(.secondary) }
+                .contentShape(.rect)
+        }
+        .foregroundStyle(.primary)
+        .accessibilityHint("Shows it in the grid")
+        .accessibilityIdentifier("folderInfo.folder.\(index)")
+    }
+}
+
+/// The folder page's part about a folder opened with its subfolders.
+struct TreeSection: View {
+    @Environment(WindowModel.self) private var model
+    var shoot: WindowModel.Shoot
+    var tree: TreeContents
+    var go: (FolderGroup) -> Void
+
+    var body: some View {
+        Section("Folders") {
+            ForEach(Array(shoot.groups.enumerated()), id: \.element.id) { i, group in FolderRow(group: group, index: i, title: model.title(group), go: go) }
+            ForEach(tree.unreadable, id: \.self) { LabeledContent(CardText.folder($0, of: shoot.index, name: shoot.folderName)) { Text("Couldn’t be read") } }
+            ForEach(tree.notFollowed, id: \.self) { LabeledContent(CardText.folder($0, of: shoot.index, name: shoot.folderName)) { Text("Link back, or too deep") } }
+            if tree.otherVolumes > 0 { LabeledContent("On another drive") { Text("\(tree.otherVolumes.formatted()), not shown") } }
+        }
+    }
+}
+
+/// The line above the first divider: how many folders, and folding them
+/// all, or opening them all once every one is folded. It scrolls away with
+/// the photos.
+struct FoldAllLine: View {
+    @Environment(WindowModel.self) private var model
+    /// The folders the grid has dividers for now.
+    var groups: [FolderGroup]
+    var fold: (Set<String>) -> Void
+
+    var body: some View {
+        let all = groups.allSatisfy { model.folded.contains($0.id) }
+        HStack(spacing: 6) {
+            Text("\(groups.count.formatted()) folders").foregroundStyle(.secondary).accessibilityIdentifier("grid.folders.count")
+            Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
+            Button(all ? "Expand All" : "Collapse All") { fold(all ? [] : Set(groups.map(\.id))) }
+                .accessibilityIdentifier("grid.folders.all")
+            Spacer(minLength: 0)
+        }
+        .font(.footnote)
+        .frame(minHeight: 44)
+        .padding(.horizontal, 4)
+    }
+}
+
+/// A folder's divider in the grid: its name and photo count. A tap folds
+/// its photos away and back; touch and hold for all of them.
+struct FolderDivider: View {
+    @Environment(WindowModel.self) private var model
+    var group: FolderGroup
+    /// Its place among the shoot's folders.
+    var index: Int
+    /// Its photos the filter shows.
+    var shown: Int
+    var isFolded: Bool
+    var fold: (Set<String>) -> Void
+
+    var body: some View {
+        let title = model.title(group), all = group.photos.count
+        let count = shown == all ? ExportNoun.photo.count(all) : "\(shown.formatted()) of \(all.formatted())"
+        Button { fold(model.folded.symmetricDifference([group.id])) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isFolded ? 0 : 90))
+                Text(verbatim: title).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: count).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).layoutPriority(1)
+                Spacer(minLength: 0)
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Collapse All", systemImage: "rectangle.compress.vertical") { fold(Set(model.dividers.map(\.id))) }
+            Button("Expand All", systemImage: "rectangle.expand.vertical") { fold([]) }
+        }
+        .accessibilityLabel("\(title), \(count)")
+        .accessibilityValue(isFolded ? "collapsed" : "expanded")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("grid.folder.\(index)")
     }
 }

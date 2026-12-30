@@ -194,12 +194,12 @@ struct ExportView: View {
             } else {
                 FolderCard(name: model.folder.lastPathComponent, kind: source?.kind ?? openKind,
                            details: source, short: true, id: "export.source")
-                if let folders = model.card?.folders.count, folders > 1 {
-                    Text("From its \(folders) camera folders.").font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("export.cameraFolders")
+                if model.folders > 1 {
+                    Text("From \(model.folders) folders, into one." + (model.collapsed == 0 ? "" : model.collapsed == 1 ? " One is collapsed in the grid." : " \(model.collapsed) are collapsed in the grid.")).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("export.folders")
                 }
                 // So "everything is here" is never read as "the whole card is".
-                if let left = model.card.flatMap(CardText.leftOut) {
+                if let left = model.notIncluded {
                     Text("Not included: \(left)").font(.caption).foregroundStyle(.orange).accessibilityIdentifier("export.notIncluded")
                 }
             }
@@ -1214,6 +1214,7 @@ struct FilterChips: View {
     var filter: PhotoFilter
     /// What it says when nothing is filtered out.
     var all = "All photos"
+    @Environment(WindowModel.self) private var app
 
     var body: some View {
         FlowLayout(spacing: 6) {
@@ -1235,6 +1236,9 @@ struct FilterChips: View {
             if filter.labels.contains(nil) { chip { Text("No label") } }
             if !filter.days.isEmpty {
                 chip { Label(DaysList.sorted(filter.days).map(DaysList.title).joined(separator: ", "), systemImage: "calendar") }
+            }
+            if !filter.folders.isEmpty {
+                chip { Label(app.folderTitles(filter.folders), systemImage: "folder") }
             }
         }
         .accessibilityElement(children: .combine)

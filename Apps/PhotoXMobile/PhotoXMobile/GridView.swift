@@ -36,6 +36,7 @@ struct GridView: View {
     #endif
     /// The filter bar's date list (here, so it survives header relayouts).
     @State private var showingDays = false
+    @State private var showingFolders = false
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The side of the screen the iPhone Duo's column is on (nil: none, and
     /// the header keeps its own buttons).
@@ -50,29 +51,33 @@ struct GridView: View {
             let columns = pinch?.columns ?? saved
             // Collapsed: one tile per burst (view only; the shown photos are
             // still every frame).
-            let photos = model.burstsCollapsed
-                ? shoot.collapsedPositions(expanded: model.expandedBursts).map { shoot.index.photos[$0] }
-                : shoot.shownPhotos
+            let sections = model.gridSections(of: shoot)
+            let dividers = sections.compactMap(\.group)
+            let firstTile = sections.first { !$0.photos.isEmpty }?.photos.first?.id
             // The tile outlined: the last viewed photo's, or its collapsed burst's.
             let lastViewedTile = model.lastViewed.flatMap(model.gridTile(for:))
             let rowGap: CGFloat = 6
             VStack(spacing: 0) {
                 header
                 if model.filterBarOpen {
-                    FilterBar(shoot: shoot, showingDays: $showingDays)
+                    FilterBar(shoot: shoot, showingDays: $showingDays, showingFolders: $showingFolders)
                         .padding(.bottom, 8)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 // Every photo's unsaved changes, shown by the filter or not.
                 UnsavedBanner().padding(.bottom, 6)
                 CardNotes(shoot: shoot)
-                if photos.isEmpty && shoot.filter.isActive {
+                if shoot.shown.isEmpty && shoot.filter.isActive {
                     NothingMatches()
                 }
                 ScrollViewReader { proxy in
                 ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                    if dividers.count > 1 { FoldAllLine(groups: dividers) { fold($0, proxy) }.padding(.horizontal, 8) }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: rowGap) {
-                        ForEach(photos) { photo in
+                        ForEach(sections) { section in
+                        Section {
+                        ForEach(section.photos) { photo in
                             let position = shoot.positions[photo.id]
                             let burst = position.flatMap { shoot.bursts.burst(at: $0) }
                             let stacked = model.burstsCollapsed && burst.map { !model.expandedBursts.contains($0) } == true
@@ -87,7 +92,7 @@ struct GridView: View {
                                     model.openViewer(at: photo.id, screenPixels: longSide)
                                 }
                                 .accessibilityIdentifier("grid.tile.\(shoot.names.name(photo.photo))")
-                                .modifier(FirstTileTarget(isFirst: model.tour != nil && photo.id == photos.first?.id))
+                                .modifier(FirstTileTarget(isFirst: model.tour != nil && photo.id == firstTile))
                                 // After the ID: the bar is decoration, not part of the tile's element.
                                 .overlay(alignment: .top) {
                                     if let mark {
@@ -101,22 +106,30 @@ struct GridView: View {
                                     }
                                 }
                         }
+                        } header: {
+                            if let group = section.group {
+                                FolderDivider(group: group, index: shoot.group(at: group.photos.lowerBound).flatMap { g in shoot.groups.firstIndex { $0.id == g.id } } ?? 0, shown: section.shown, isFolded: section.isFolded) { fold($0, proxy) }
+                                    .id(section.id)
+                            }
+                        }
+                        }
                     }
                     .scrollTargetLayout()
                     .padding(.horizontal, 8)
                     .padding(.bottom, 16)
+                    }
                 }
                 .scrollPosition(id: $topID, anchor: .top)
                 // A TV's grid keeps to where this one is scrolled.
                 .onChange(of: topID, initial: true) { _, top in
-                    model.tv.gridTop = top ?? model.lastViewed.flatMap(model.gridTile(for:))
+                    model.tv.gridTop = top.flatMap(model.photo(atGridID:)) ?? model.lastViewed.flatMap(model.gridTile(for:))
                 }
                 .onAppear {
                     // Back from the viewer (the grid is built anew): the photo
                     // it showed last is in the middle, outlined.
                     // If a rating took it out of the filter: the nearest shown one.
                     guard topID == nil, let last = model.lastViewed, let near = shoot.nearestShown(to: last),
-                          let id = model.gridTile(for: near) else { return }
+                          let id = model.gridID(for: near) else { return }
                     proxy.scrollTo(id, anchor: .center)
                     // Again once the lazy grid has laid out the rows around it.
                     DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
@@ -126,8 +139,8 @@ struct GridView: View {
                     // shown, else the nearest shown one after it. Right after
                     // coming back from the viewer the grid has no top yet:
                     // then the photo shown last.
-                    guard let top = topID ?? model.lastViewed,
-                          let keep = model.gridTop(afterFilterChangeFrom: old, top: top, columns: columns) else { return }
+                    // A divider at the top stays there if its folder still shows.
+                    guard let id = topID ?? model.lastViewed, let keep = model.gridTop(afterFilterChangeFrom: old, gridID: id, columns: columns) else { return }
                     // Through the grid's own position (exact after a big
                     // change in the list, where scrollTo lands on estimates).
                     topID = keep
@@ -135,13 +148,19 @@ struct GridView: View {
                 }
                 .onChange(of: model.burstsCollapsed) {
                     // The same photos stay at the top as bursts fold or unfold.
-                    guard let top = topID ?? model.lastViewed, let keep = model.gridTile(for: top) else { return }
+                    guard let top = topID ?? model.lastViewed, let keep = WindowModel.isDivider(top) ? top : model.gridID(for: top) else { return }
                     topID = keep
                     DispatchQueue.main.async { proxy.scrollTo(keep, anchor: .top) }
                 }
                 .onChange(of: columns) {
                     // The same photos stay in view as the tiles resize.
                     if let anchor = pinch?.anchor ?? pinchAnchor ?? topID { proxy.scrollTo(anchor, anchor: .top) }
+                }
+                .onChange(of: model.gridJump) { _, id in
+                    guard let id else { return }
+                    model.gridJump = nil
+                    topID = id
+                    DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
                 }
                 .scrollIndicators(.visible)
                 .modifier(ScoringErrorAlert())
@@ -173,7 +192,7 @@ struct GridView: View {
                 .accessibilityIdentifier("grid.scroll")
                 .simultaneousGesture(MagnifyGesture()
                     .updating($pinch) { value, state, transaction in
-                        let start = state ?? Pinch(base: saved, columns: saved, anchor: rowStart(of: topID, columns: saved))
+                        let start = state ?? Pinch(base: saved, columns: saved, anchor: model.rowStart(of: topID, columns: saved))
                         let next = GridColumns.pinched(from: start.base, scale: value.magnification)
                         if next != start.columns { transaction.animation = .snappy(duration: 0.25) }
                         state = Pinch(base: start.base, columns: next, anchor: start.anchor)
@@ -181,7 +200,7 @@ struct GridView: View {
                     .onEnded { value in
                         let final = GridColumns.pinched(from: saved, scale: value.magnification)
                         if final != saved, let place { model.setGridColumns(final, for: place) }
-                        guard let anchor = rowStart(of: topID, columns: saved) else { return }
+                        guard let anchor = model.rowStart(of: topID, columns: saved) else { return }
                         pinchAnchor = anchor
                         // Again once the tiles have settled at their new size:
                         // mid-animation the grid's row positions are estimates.
@@ -250,15 +269,16 @@ struct GridView: View {
         }
     }
 
-    /// The first photo in the row of `id` (the grid's top can report any
-    /// photo of its top row; with fewer columns the row's start is what
-    /// keeps all of it in view).
-    private func rowStart(of id: String?, columns: Int) -> String? {
-        let photos = model.burstsCollapsed
-            ? shoot.collapsedPositions(expanded: model.expandedBursts).map { shoot.index.photos[$0] }
-            : shoot.shownPhotos
-        guard let id, columns > 0, let i = photos.firstIndex(where: { $0.id == id }) else { return id }
-        return photos[i - i % columns].id
+    /// Folds the folders `ids` away and opens the others. The divider at the
+    /// top, or the one over the photo there, stays in view.
+    private func fold(_ ids: Set<String>, _ proxy: ScrollViewProxy) {
+        let top = topID
+        withAnimation(.snappy(duration: 0.25)) { model.folded = ids }
+        // A photo whose folder folded away: its divider. A divider: itself,
+        // as what's above it may have folded.
+        guard let top, let keep = WindowModel.isDivider(top) ? top : model.gridID(for: top), WindowModel.isDivider(keep) else { return }
+        topID = keep
+        DispatchQueue.main.async { proxy.scrollTo(keep, anchor: .top) }
     }
 
     @ViewBuilder private var header: some View {
@@ -362,7 +382,7 @@ struct GridView: View {
                     }
                 }
             }
-            if let left = shoot.index.card.flatMap({ CardText.leftOut($0, unreadable: false) }) {
+            if let left = CardText.leftOut(shoot.index, unreadable: false, name: shoot.folderName) {
                 Text("Not shown: \(left)").font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("card.notShown")
             }

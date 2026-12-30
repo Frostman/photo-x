@@ -218,6 +218,15 @@ public final class MemoryFileSystem: SidecarFileSystem, @unchecked Sendable {
         return try result.get()
     }
 
+    public func listing(in folder: URL) throws(FileSystemError) -> FolderListing {
+        let names = try names(in: folder), dir = Self.normalized(folder.path)
+        return state.withLock { s in
+            let prefix = dir == "/" ? "/" : dir + "/"
+            return FolderListing(names: names, folders: Set(names.filter { s.files[prefix + $0] == nil }),
+                                 device: s.volumes[dir].map { Int32(truncatingIfNeeded: $0.value.hashValue) } ?? 0)
+        }
+    }
+
     public func fingerprint(of file: URL) throws(FileSystemError) -> FileFingerprint {
         let path = Self.normalized(file.path)
         let ci = caseInsensitive

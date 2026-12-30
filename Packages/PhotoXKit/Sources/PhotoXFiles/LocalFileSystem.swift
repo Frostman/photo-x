@@ -14,25 +14,52 @@ public struct LocalFileSystem: FileSystem {
     }
 
     public func names(in folder: URL) throws(FileSystemError) -> [String] {
+        var names: [String] = []
+        try list(folder) { name, _, _ in names.append(name) }
+        return names
+    }
+
+    public func listing(in folder: URL) throws(FileSystemError) -> FolderListing {
+        var out = FolderListing()
+        out.device = try list(folder) { name, type, dir in
+            out.names.append(name)
+            switch Int32(type) {
+            case DT_DIR: out.folders.insert(name)
+            case DT_UNKNOWN:
+                // A volume that doesn't say it in the listing: a look at
+                // each that isn't a photo's file by its name.
+                guard PhotoFile.Role(fileName: name) == nil else { return }
+                var info = stat()
+                if fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFDIR { out.folders.insert(name) }
+            default: break
+            }
+        }
+        return out
+    }
+
+    /// Reads the directory `folder`: each name with its kind (`d_type`) and
+    /// the open folder. Returns the volume it's on.
+    @discardableResult
+    private func list(_ folder: URL, _ each: (String, UInt8, Int32) -> Void) throws(FileSystemError) -> Int32? {
         // Names only, measured fastest on device for cards and shares; no
         // per-file attribute lookups.
         guard let dir = opendir(folder.path) else {
             throw FileSystemError(.list, name: folder.lastPathComponent, code: errno)
         }
         defer { closedir(dir) }
-        var names: [String] = []
         while true {
             errno = 0
             guard let entry = readdir(dir) else {
                 if errno != 0 { throw FileSystemError(.list, name: folder.lastPathComponent, code: errno) }
-                return names
+                var info = stat()
+                return fstat(dirfd(dir), &info) == 0 ? info.st_dev : nil
             }
             // Read the name in place: the record is only `d_reclen` bytes
             // long, so copying the whole 1024-byte `d_name` could read past it.
             let length = Int(entry.pointee.d_namlen)
             let base = UnsafeRawPointer(entry) + MemoryLayout<dirent>.offset(of: \.d_name)!
             let name = String(decoding: UnsafeRawBufferPointer(start: base, count: length), as: UTF8.self)
-            if name != ".", name != ".." { names.append(name) }
+            if name != ".", name != ".." { each(name, entry.pointee.d_type, dirfd(dir)) }
         }
     }
 

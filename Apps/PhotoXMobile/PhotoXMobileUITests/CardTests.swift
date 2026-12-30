@@ -64,7 +64,7 @@ final class CardTests: XCTestCase {
         try waitFor(app, "the grid") { $0.viewerStem == nil }
 
         element(app, "location.chip").tap()
-        let camera = element(app, "folderInfo.camera.100MSDCF")
+        let camera = element(app, "folderInfo.folder.0")
         let list = app.collectionViews.firstMatch
         for _ in 0 ..< 6 where !camera.exists { list.swipeUp() }
         XCTAssertTrue(camera.waitForExistence(timeout: 5))
@@ -75,7 +75,7 @@ final class CardTests: XCTestCase {
         XCTAssertTrue(element(app, "grid.export").waitForExistence(timeout: 5))
         element(app, "grid.export").tap()
         try waitFor(app, "Export") { $0.exportPhotos == 5 }
-        XCTAssertTrue(element(app, "export.cameraFolders").label.contains("2 camera folders"))
+        XCTAssertTrue(element(app, "export.folders").label.contains("2 folders"))
         XCTAssertTrue(element(app, "export.notIncluded").waitForExistence(timeout: 5))
         XCTAssertTrue(element(app, "export.notIncluded").label.contains("2 videos, 1 other folder"))
         shot(app, "card-export")

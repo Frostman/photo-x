@@ -217,8 +217,8 @@ import Testing
         try await until { window.waiting(in: "DCIM/102MSDCF", of: opened) == 1 }
         var now = try shoot(window)
         #expect(now.strayChanges.isEmpty && now.unidentifiedChanges.isEmpty && now.waitingForUnreadable.isEmpty)
-        #expect(CardText.note("DCIM/102MSDCF", unreadable: true, waiting: 1)
-            == "102MSDCF couldn’t be read, so its photos aren’t shown. 1 unsaved rating waits there.")
+        #expect(CardText.notes([("102MSDCF", true, 1)])
+            == ["102MSDCF couldn’t be read, so its photos aren’t shown. 1 unsaved rating waits there."])
 
         // Still locked: the same again, nothing lost.
         window.filter = PhotoFilter(kinds: [.stars(2)])
@@ -257,7 +257,7 @@ import Testing
         let target = FileManager.default.temporaryDirectory.appending(path: "CardShootTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: target) }
-        #expect(page.card.flatMap { CardText.leftOut($0) } == "2 videos, 1 other folder")
+        #expect(page.notIncluded == "2 videos, 1 other folder")
         page.choose(target)
         try await until { page.sidecars != nil && page.check != nil }
         // Only the photos without a capture time still clash.
@@ -431,8 +431,14 @@ import Testing
         let phone = card.url.appending(path: "Phone", directoryHint: .isDirectory), its = phone.appending(path: "DCIM/100APPLE", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: its, withIntermediateDirectories: true)
         try Data("x".utf8).write(to: its.appending(path: "IMG_0001.JPG"))
+        // A phone's isn't a card: its folders open with dividers.
         await one.open(phone)
-        #expect(one.screen == .start(message: "Phone holds a phone’s photos, not a camera’s. Open one of the folders in DCIM."))
+        #expect(try shoot(one).index.card == nil && shoot(one).index.tree?.folders == ["DCIM/100APPLE"])
+        one.close()
+        try FileManager.default.removeItem(at: its.appending(path: "IMG_0001.JPG"))
+        await one.open(phone)
+        #expect(one.screen == .start(message: "No photos on Phone yet."))
+        try Data("x".utf8).write(to: its.appending(path: "IMG_0001.JPG"))
         await two.open(its)
         #expect(two.openFolder != nil)
         two.close()
@@ -511,12 +517,15 @@ import Testing
     }
 
     @Test func whatIsLeftOutInWords() {
-        #expect(CardText.note("DCIM/100MSDCF", unreadable: false, waiting: 0) == nil)
-        #expect(CardText.note("DCIM/100MSDCF", unreadable: false, waiting: 3) == "100MSDCF has no photos now. 3 unsaved ratings wait there.")
+        #expect(CardText.notes([("100MSDCF", false, 0)]).isEmpty)
+        #expect(CardText.notes([("100MSDCF", false, 3)]) == ["100MSDCF has no photos now. 3 unsaved ratings wait there."])
         var card = CardContents()
         #expect(CardText.leftOut(card) == nil)
         (card.videos, card.loosePhotos, card.unreadable) = (1, 3, ["DCIM/102MSDCF"])
         #expect(CardText.leftOut(card) == "1 video, 102MSDCF (couldn’t be read), 3 photos outside the camera’s folders")
-        #expect(CardText.note("DCIM/100MSDCF", unreadable: true, waiting: 0) == "100MSDCF couldn’t be read, so its photos aren’t shown.")
+        // Many: said together, never a wall of text.
+        #expect(CardText.notes((1 ... 30).map { ("F\($0)", true, $0 == 7 ? 2 : 0) }) == ["F1, F2, F3 and 27 more show no photos: they couldn’t be read or are empty. 2 unsaved ratings wait there."])
+        #expect(CardText.unread((1 ... 30).map { "F\($0)" }) == "F1, F2, F3 and 27 more (couldn’t be read)")
+        #expect(CardText.notes([("100MSDCF", true, 0)]) == ["100MSDCF couldn’t be read, so its photos aren’t shown."])
     }
 }

@@ -69,6 +69,7 @@ struct FilterBar: View {
     @Environment(WindowModel.self) private var model
     var shoot: WindowModel.Shoot
     @Binding var showingDays: Bool
+    @Binding var showingFolders: Bool
     /// The grid's own (a popover's content always reads compact).
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -78,6 +79,7 @@ struct FilterBar: View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 DaysChip(shoot: shoot, isPresented: $showingDays)
+                if shoot.groups.count > 1 { FoldersChip(shoot: shoot, isPresented: $showingFolders) }
                 divider
                 kindChip(.rejected, counts) {
                     Image(systemName: "xmark").foregroundStyle(filter.kinds.contains(.rejected) ? .white : .red)
@@ -122,21 +124,31 @@ struct FilterBar: View {
         // The days list hangs off a stand-in over the date button, outside
         // the sideways scroll view (a popover anchored inside it doesn't
         // open on iPad); it follows the button as the bar scrolls.
+        // The folders list the same way.
         .overlayPreferenceValue(DaysAnchorKey.self) { anchor in
-            GeometryReader { geo in
-                let r = anchor.map { geo[$0] } ?? .zero
-                Color.clear
-                    .frame(width: max(r.width, 1), height: max(r.height, 1))
-                    .offset(x: r.minX, y: r.minY)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .popover(isPresented: $showingDays, arrowEdge: .top) {
-                        DaysList(inPopover: sizeClass == .regular)
-                            .presentationDetents([.medium, .large])
-                            .presentationDragIndicator(.visible)
-                            .appTextSize()
-                    }
-            }
+            stand(anchor, $showingDays) { DaysList(inPopover: sizeClass == .regular) }
+        }
+        .overlayPreferenceValue(FoldersAnchorKey.self) { anchor in
+            stand(anchor, $showingFolders) { FoldersList(inPopover: sizeClass == .regular) }
+        }
+    }
+
+    private func stand<List: View>(_ anchor: Anchor<CGRect>?, _ showing: Binding<Bool>, @ViewBuilder list: @escaping () -> List) -> some View {
+        GeometryReader { geo in
+            let r = anchor.map { geo[$0] } ?? .zero
+            Color.clear
+                .frame(width: max(r.width, 1), height: max(r.height, 1))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .popover(isPresented: showing, arrowEdge: .top) {
+                    list()
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                        .appTextSize()
+                }
+                // After the popover, or its arrow points where the stand-in
+                // would be without it.
+                .offset(x: r.minX, y: r.minY)
         }
     }
 
@@ -215,6 +227,67 @@ struct DaysAnchorKey: PreferenceKey {
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
+/// Next to the days: opens the list of the shoot's folders. Only on a shoot
+/// of several.
+struct FoldersChip: View {
+    var shoot: WindowModel.Shoot
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        let picked = shoot.filter.folders.count
+        Button { isPresented = true } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "folder")
+                if picked > 0 { Text("(\(picked))") }
+            }
+        }
+        .buttonStyle(FilterChipStyle(isOn: picked > 0, square: picked == 0))
+        .anchorPreference(key: FoldersAnchorKey.self, value: .bounds) { $0 }
+        .accessibilityLabel("Folders")
+        .accessibilityAddTraits(picked > 0 ? .isSelected : [])
+        .accessibilityValue(picked == 0 ? "all folders" : picked == 1 ? "1 folder" : "\(picked) folders")
+        .accessibilityIdentifier("filter.folders")
+    }
+}
+
+/// Where the folder button is, for the folders list's popover.
+struct FoldersAnchorKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+/// Every folder of the shoot with its photos that pass the other filters;
+/// pick any number. "All Folders" clears the picks.
+struct FoldersList: View {
+    @Environment(WindowModel.self) private var model
+    var inPopover: Bool
+
+    var body: some View {
+        if case .shoot(let shoot) = model.screen {
+            let counts = shoot.filterCounts, picked = shoot.filter.folders
+            let list = List {
+                Section {
+                    PickRow(title: "All Folders", count: counts.folders.values.reduce(0, +), on: picked.isEmpty) { model.filter.folders = [] }
+                        .accessibilityIdentifier("folders.all")
+                }
+                Section {
+                    ForEach(Array(shoot.groups.enumerated()), id: \.element.id) { i, group in
+                        PickRow(title: model.title(group), count: counts.folders[group.id] ?? 0, on: picked.contains(group.id)) {
+                            model.filter.toggle(folder: group.id)
+                        }
+                        .accessibilityIdentifier("folders.\(i)")
+                    }
+                }
+            }
+            if inPopover {
+                list.frame(minWidth: 300, idealWidth: 320, minHeight: 360)
+            } else {
+                list
+            }
+        }
+    }
+}
+
 /// Every day of the shoot with its photos that pass the other filters;
 /// pick any number. "All Days" clears the picks.
 struct DaysList: View {
@@ -228,14 +301,14 @@ struct DaysList: View {
             let picked = shoot.filter.days
             let list = List {
                 Section {
-                    row(title: "All Days", count: counts.days.values.reduce(0, +), on: picked.isEmpty) {
+                    PickRow(title: "All Days", count: counts.days.values.reduce(0, +), on: picked.isEmpty) {
                         model.filter.days = []
                     }
                     .accessibilityIdentifier("days.all")
                 }
                 Section {
                     ForEach(Self.sorted(shoot.shootDays), id: \.self) { day in
-                        row(title: Self.title(day), count: counts.days[day] ?? 0, on: picked.contains(day)) {
+                        PickRow(title: Self.title(day), count: counts.days[day] ?? 0, on: picked.contains(day)) {
                             model.filter.toggle(day: day)
                         }
                         .accessibilityIdentifier("days.\(day?.description ?? "none")")
@@ -248,22 +321,6 @@ struct DaysList: View {
                 list
             }
         }
-    }
-
-    private func row(title: String, count: Int, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
-                    .opacity(on ? 1 : 0)
-                    .accessibilityHidden(true)
-                Text(title)
-                Spacer()
-                Text(count.formatted()).monospacedDigit().foregroundStyle(.secondary)
-            }
-            .contentShape(.rect)
-        }
-        .foregroundStyle(.primary)
-        .accessibilityValue("\(on ? "picked" : "not picked"), \(count)")
     }
 
     /// Oldest first, "No date" last.
@@ -299,5 +356,29 @@ struct ShownCount: View {
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier("shoot.shown")
+    }
+}
+
+/// A row of the days or folders list: picked or not, its name and count.
+struct PickRow: View {
+    var title: String
+    var count: Int
+    var on: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
+                    .opacity(on ? 1 : 0)
+                    .accessibilityHidden(true)
+                Text(title)
+                Spacer()
+                Text(count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .contentShape(.rect)
+        }
+        .foregroundStyle(.primary)
+        .accessibilityValue("\(on ? "picked" : "not picked"), \(count)")
     }
 }

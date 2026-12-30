@@ -34,6 +34,28 @@ public protocol FileSystem: Sendable {
     /// that comes with the listing itself (a server's does: one request
     /// instead of one per file); nil when only names do.
     func entries(in folder: URL) throws(FileSystemError) -> [FolderEntry]?
+
+    /// `names(in:)` and which of them are folders, from the same one
+    /// directory read where the volume says it there.
+    func listing(in folder: URL) throws(FileSystemError) -> FolderListing
+}
+
+/// What's directly inside a folder: every name, and which are folders.
+public struct FolderListing: Sendable, Equatable {
+    /// As `names(in:)`: unsorted, unfiltered, folders included.
+    public var names: [String]
+    /// The folders among them. A link to one isn't: following it could lead
+    /// anywhere, also back here.
+    public var folders: Set<String>
+    /// The mounted volume the folder is on, to notice another one mounted
+    /// inside it; nil when that can't happen (a server's share) or isn't known.
+    public var device: Int32?
+
+    public init(names: [String] = [], folders: Set<String> = [], device: Int32? = nil) {
+        self.names = names
+        self.folders = folders
+        self.device = device
+    }
 }
 
 /// One name in a folder.
@@ -55,6 +77,15 @@ extension FileSystem {
     }
 
     public func entries(in folder: URL) throws(FileSystemError) -> [FolderEntry]? { nil }
+
+    /// Without a listing that says it: a look at each name.
+    public func listing(in folder: URL) throws(FileSystemError) -> FolderListing {
+        if let entries = try entries(in: folder) {
+            return FolderListing(names: entries.map(\.fingerprint.name), folders: Set(entries.filter(\.isFolder).map(\.fingerprint.name)))
+        }
+        let names = try names(in: folder)
+        return FolderListing(names: names, folders: Set(names.filter { isFolder(folder.appending(path: $0)) }))
+    }
 
     /// A local file's kind, read from the volume.
     public func isFolder(_ url: URL) -> Bool {

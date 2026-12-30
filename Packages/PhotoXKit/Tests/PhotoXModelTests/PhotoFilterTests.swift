@@ -87,9 +87,9 @@ struct PhotoFilterTests {
     }
 
     @Test func countsAreFacets() {
-        let photos: [(score: Score, day: ShotDay?)] = [
-            (Self.score(5), Self.d5), (Self.score(5, label: .red), Self.d6), (Self.score(3), Self.d5),
-            (Self.score(), Self.d5), (Self.score(label: .red), Self.d6), (Self.score(rejected: true), nil),
+        let photos: [(score: Score, day: ShotDay?, folder: String)] = [
+            (Self.score(5), Self.d5, "A"), (Self.score(5, label: .red), Self.d6, "B"), (Self.score(3), Self.d5, "A"),
+            (Self.score(), Self.d5, "A"), (Self.score(label: .red), Self.d6, "B"), (Self.score(rejected: true), nil, "B"),
         ]
         var f = PhotoFilter()
         var c = FilterCounts(photos, filter: f)
@@ -120,5 +120,22 @@ struct PhotoFilterTests {
         #expect(c.shown == 0)
         #expect(c.labels == [.red: 1])
         #expect(c.kinds.isEmpty)
+    }
+
+    /// Folders narrow the others down, and are counted within them.
+    @Test func foldersAreAFourthPart() {
+        let photos: [(score: Score, day: ShotDay?, folder: String)] = [
+            (Self.score(5), Self.d5, "A"), (Self.score(5), Self.d6, "B"), (Self.score(3), Self.d5, "B"), (Self.score(), nil, ""),
+        ]
+        var f = PhotoFilter(folders: ["B"])
+        #expect(f.isActive && photos.map { f.matches($0.score, day: $0.day, folder: $0.folder) } == [false, true, true, false])
+        var c = FilterCounts(photos, filter: f)
+        #expect(c.shown == 2 && c.kinds == [.stars(5): 1, .stars(3): 1] && c.days == [Self.d5: 1, Self.d6: 1])
+        #expect(c.folders == ["A": 1, "B": 2, "": 1], "what picking it would show")
+        f.toggle(.stars(5))
+        c = FilterCounts(photos, filter: f)
+        #expect(c.shown == 1 && c.folders == ["A": 1, "B": 1])
+        f.toggle(folder: "B")
+        #expect(f.folders.isEmpty)
     }
 }

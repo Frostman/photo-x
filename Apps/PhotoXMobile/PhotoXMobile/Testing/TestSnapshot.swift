@@ -22,6 +22,10 @@ struct TestSnapshot: Codable, Equatable {
     var shown: Int?
     var filter: String?
     var filterDays: String?
+    var filterFolders: String?
+    /// The grid's parts as `<folder>:<tiles>`, and folded folders.
+    var sections: String?
+    var folded: String?
     var filterBarOpen: Bool?
     /// The viewer's place among shown photos (1-based; 0 before the first
     /// when the photo isn't shown) and whether the photo is shown.
@@ -287,6 +291,9 @@ struct TestSnapshot: Codable, Equatable {
                 + shoot.filter.labels.map { "label:\($0?.rawValue ?? "none")" }).sorted().joined(separator: ",")
             filterDays = shoot.filter.days.map { $0?.description ?? "none" }.sorted().joined(separator: ",")
             filterBarOpen = model.filterBarOpen
+            filterFolders = shoot.filter.folders.sorted().joined(separator: ",")
+            sections = model.gridSections(of: shoot).map { "\($0.group?.id ?? "-"):\($0.photos.count)" }.joined(separator: ",")
+            folded = model.folded.sorted().joined(separator: ",")
             lastViewed = model.lastViewed
             barColumn = model.barColumn.map { $0 == .leading ? "leading" : "trailing" }
             if let place = model.gridPlace {

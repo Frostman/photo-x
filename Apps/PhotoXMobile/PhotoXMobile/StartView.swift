@@ -431,11 +431,78 @@ struct LocationChip: View {
 }
 
 /// S2: full screen until indexing is done, with Cancel.
+/// Asked before any photo is read: this folder only, or with its
+/// subfolders; or whether to open this many.
+struct FolderQuestionView: View {
+    @Environment(WindowModel.self) private var model
+    var state: WindowModel.Indexing
+    var question: FolderQuestion
+
+    var body: some View {
+        // Large text on a small screen: it scrolls.
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
+        }
+    }
+
+    private var content: some View {
+        let folders = question.folders == 1 ? "1 subfolder" : "\(question.folders.formatted()) subfolders"
+        return VStack(spacing: 18) {
+            Spacer()
+            LocationChip(folderName: state.folderName, location: state.location)
+            Text(question.own > 0 ? "This folder has subfolders with photos"
+                : question.own + question.deeper > FolderQuestion.manyPhotos ? "That’s a lot of photos" : "That’s a lot of folders")
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("ask.title")
+            VStack(spacing: 10) {
+                if question.own > 0 {
+                    choice("This Folder Only", ExportNoun.photo.count(question.own), "ask.thisFolder", .thisFolder)
+                }
+                choice(question.own > 0 ? "With Subfolders" : "Open All",
+                       "\(ExportNoun.photo.count(question.own + question.deeper)), \(folders)", "ask.withSubfolders", .withSubfolders)
+            }
+            .frame(maxWidth: 360)
+            if question.isBig {
+                Text("Opening them all can take a while.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Button("Cancel", role: .cancel) { model.answer(.cancel) }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("indexing.cancel")
+            Spacer()
+        }
+        .padding()
+    }
+
+    private func choice(_ title: String, _ detail: String, _ id: String, _ choice: FolderChoice) -> some View {
+        Button { model.answer(choice) } label: {
+            VStack(spacing: 2) {
+                Text(title).fontWeight(.semibold)
+                Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.glass)
+        .controlSize(.large)
+        .accessibilityIdentifier(id)
+    }
+}
+
 struct IndexingView: View {
     @Environment(WindowModel.self) private var model
     var state: WindowModel.Indexing
 
     var body: some View {
+        if let question = state.question {
+            FolderQuestionView(state: state, question: question)
+        } else {
+            progress
+        }
+    }
+
+    private var progress: some View {
         VStack(spacing: 18) {
             Spacer()
             LocationChip(folderName: state.folderName, location: state.location)
@@ -464,6 +531,12 @@ struct IndexingView: View {
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
+            // Its own photos needn't wait for a long look through the rest.
+            if state.listing, state.looked.own > 0 {
+                Button("This Folder Only") { Task { await model.openThisFolderOnly() } }
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("indexing.thisFolder")
+            }
             Button("Cancel", role: .cancel) { model.cancel() }
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("indexing.cancel")
@@ -475,7 +548,11 @@ struct IndexingView: View {
 
     private var timeLine: String {
         if state.preparing { return state.total > 0 ? "Drawing photos…" : "Getting ready…" }
-        guard let left = state.secondsLeft else { return state.listing ? "Listing…" : "Estimating…" }
+        guard let left = state.secondsLeft else {
+            guard state.listing else { return "Estimating…" }
+            guard state.looked.folders > 0 else { return "Listing…" }
+            return "\(state.looked.folders.formatted()) \(state.looked.folders == 1 ? "folder" : "folders") · \(ExportNoun.photo.count(state.looked.photos)) so far"
+        }
         var text = left < 1 ? "Almost done" : "About \(Int(left.rounded(.up))) s left"
         if let rate = state.photosPerSecond { text += " · \(Int(rate.rounded())) photos/s" }
         return text
