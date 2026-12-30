@@ -159,10 +159,11 @@ struct FolderRow: View {
 
     var body: some View {
         Button { go(group) } label: {
-            LabeledContent(title) { Text(verbatim: ClipText.count(photos: group.count - group.clips, clips: group.clips)).foregroundStyle(.secondary) }
+            LabeledContent(title) { FolderCounts(group: group).foregroundStyle(.secondary) }
                 .contentShape(.rect)
         }
         .foregroundStyle(.primary)
+        .accessibilityLabel("\(title), \(ClipText.count(photos: group.count - group.clips, clips: group.clips))")
         .accessibilityHint("Shows it in the grid")
         .accessibilityIdentifier("folderInfo.folder.\(index)")
     }
@@ -209,27 +210,61 @@ struct FoldAllLine: View {
     }
 }
 
-/// A folder's divider in the grid: its name and photo count. A tap folds
+/// How many photos and videos a folder has, with the header's icons:
+/// `▣ 300  ▷ 7`; while a filter hides some, `▣ 5 of 300  ▷ 1 of 7`. Only the
+/// kinds it has.
+struct FolderCounts: View {
+    var group: FolderGroup
+    /// What the filter shows of each; nil: no filter here.
+    var shown: (photos: Int, clips: Int)? = nil
+
+    var body: some View {
+        let photos = group.count - group.clips
+        let filtered = shown.map { $0.photos + $0.clips != group.count } ?? false
+        HStack(spacing: 10) {
+            if photos > 0 { part("photo", shown?.photos, of: photos, filtered) }
+            if group.clips > 0 { part("video", shown?.clips, of: group.clips, filtered) }
+        }
+        .lineLimit(1)
+    }
+
+    private func part(_ icon: String, _ shown: Int?, of all: Int, _ filtered: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon).imageScale(.small)
+            Text(verbatim: filtered ? "\((shown ?? all).formatted()) of \(all.formatted())" : all.formatted())
+        }
+    }
+}
+
+/// A folder's divider in the grid: its name and counts. A tap folds
 /// its photos away and back; touch and hold for all of them.
 struct FolderDivider: View {
     @Environment(WindowModel.self) private var model
     var group: FolderGroup
     /// Its place among the shoot's folders.
     var index: Int
-    /// Its photos the filter shows.
+    /// Its photos and clips the filter shows, and how many are clips.
     var shown: Int
+    var shownClips: Int
     var isFolded: Bool
     var fold: (Set<String>) -> Void
 
     var body: some View {
-        let title = model.title(group), all = group.count
-        let count = shown == all ? ClipText.count(photos: all - group.clips, clips: group.clips) : "\(shown.formatted()) of \(all.formatted())"
+        let title = model.title(group)
+        let count = ClipText.count(photos: shown - shownClips, clips: shownClips, ofPhotos: group.count - group.clips, clips: group.clips)
         Button { fold(model.folded.symmetricDifference([group.id])) } label: {
+            let name = Text(verbatim: title).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+            let counts = FolderCounts(group: group, shown: (shown - shownClips, shownClips))
+                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                     .rotationEffect(.degrees(isFolded ? 0 : 90))
-                Text(verbatim: title).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                Text(verbatim: count).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).layoutPriority(1)
+                // One line, or the counts under the name: they never squeeze
+                // it out (a long name, a narrow screen, large text).
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { name; counts }
+                    VStack(alignment: .leading, spacing: 2) { name; counts }
+                }
                 Spacer(minLength: 0)
             }
             .font(.subheadline)

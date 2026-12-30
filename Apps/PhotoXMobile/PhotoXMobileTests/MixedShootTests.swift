@@ -79,6 +79,7 @@ import Testing
         window.filter = PhotoFilter(kinds: [.stars(5), .stars(2)])
         window.byFolder = true
         #expect(try card.names == ["101/DSC00001", "C0001"] && window.gridSections(of: card.shoot).map(\.group?.title) == ["101MSDCF", "Videos"])
+        #expect(try window.gridSections(of: card.shoot).map { [$0.shown, $0.shownClips] } == [[1, 0], [1, 1]])
         #expect(window.currentScore(Self.clip).rating.stars == 5 && window.currentScore(photo).rating.stars == 2)
         window.filter = .none
         #expect(try card.names == Self.byFolder)
@@ -94,6 +95,26 @@ import Testing
         window.byFolder = true
         await window.reopen()
         #expect(try card.names == Self.byFolder && window.currentScore(Self.clip).rating.stars == 5)
+    }
+
+    /// A folder with both, some of each hidden by the filter.
+    @Test func whatAFolderShowsOfEach() async throws {
+        let card = try await Card()
+        card.window.close()
+        let above = FileManager.default.temporaryDirectory.appending(path: "MixedShootTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: above, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: above) }
+        try FileManager.default.moveItem(at: card.url, to: above.appending(path: "Card"))
+        let window = card.window
+        await window.open(above)
+        defer { window.close() }
+        for id in ["Card/DCIM/100MSDCF/dsc00001", "Card/DCIM/101MSDCF/dsc00001", "Card/PRIVATE/M4ROOT/CLIP/c0001"] {
+            #expect(await window.score(.setRating(Rating(4)!), photo: id))
+        }
+        await card.app.queue.idle()
+        window.filter = PhotoFilter(kinds: [.stars(4)])
+        let section = try #require(window.gridSections(of: card.shoot).first)
+        #expect(section.shown == 3 && section.shownClips == 1 && section.group?.count == 6 && section.group?.clips == 2)
     }
 
     /// A change that couldn't be saved stays the same photo's in both orders.

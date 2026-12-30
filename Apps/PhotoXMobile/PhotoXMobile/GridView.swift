@@ -108,7 +108,7 @@ struct GridView: View {
                         }
                         } header: {
                             if let group = section.group {
-                                FolderDivider(group: group, index: shoot.group(at: group.photos.lowerBound).flatMap { g in shoot.groups.firstIndex { $0.id == g.id } } ?? 0, shown: section.shown, isFolded: section.isFolded) { fold($0, proxy) }
+                                FolderDivider(group: group, index: section.groupIndex, shown: section.shown, shownClips: section.shownClips, isFolded: section.isFolded) { fold($0, proxy) }
                                     .id(section.id)
                             }
                         }
@@ -334,19 +334,19 @@ struct GridView: View {
         // squeezed), whatever the status says.
         let stats = ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, clipSeconds: shoot.clipSeconds, stats: counts).fixedSize()
+                ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, stats: counts).fixedSize()
                 if shoot.filter.isActive { ShownCount(shoot: shoot).fixedSize() }
                 GridSaveStatus().fixedSize()
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .lastTextBaseline, spacing: 10) {
-                    ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, clipSeconds: shoot.clipSeconds, stats: counts).fixedSize()
+                    ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, stats: counts).fixedSize()
                     GridSaveStatus().fixedSize()
                 }
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
             VStack(alignment: .leading, spacing: 4) {
-                ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, clipSeconds: shoot.clipSeconds, stats: counts)
+                ShootStats(photos: shoot.index.photos.count, clips: shoot.clips, stats: counts)
                 GridSaveStatus()
                 if shoot.filter.isActive { ShownCount(shoot: shoot) }
             }
@@ -411,19 +411,24 @@ struct NothingMatches: View {
     }
 }
 
-/// The same counts as the Mac's status bar, with icons: ★ rated,
-/// ✕ rejected, ○ unrated (as on the filter bar).
+/// The same counts as the Mac's status bar, with icons (as on the filter
+/// bar): photos, videos, then ★ rated, ✕ rejected, ○ unrated.
 struct ShootStats: View {
+    /// Photos and video clips together.
     var photos: Int
-    /// Video clips among `photos`, and their length in seconds.
+    /// Video clips among them.
     var clips = 0
-    var clipSeconds = 0.0
     var stats: WindowModel.Shoot.Stats
 
     var body: some View {
         let c = stats
-        let count = ClipText.count(photos: photos - clips, clips: clips, seconds: clipSeconds)
-        let total = Text(count).fontWeight(.semibold)
+        // Only the kinds there are.
+        let total = HStack(spacing: 14) {
+            if clips < photos || clips == 0 {
+                Label((photos - clips).formatted(), systemImage: "photo").labelStyle(StatLabel(tint: .secondary))
+            }
+            if clips > 0 { Label(clips.formatted(), systemImage: "video").labelStyle(StatLabel(tint: .secondary)) }
+        }
         let icons = HStack(spacing: 14) {
             Label(c.rated.formatted(), systemImage: "star.fill").labelStyle(StatLabel(tint: .yellow))
             Label(c.rejected.formatted(), systemImage: "xmark").labelStyle(StatLabel(tint: .red))
@@ -437,7 +442,7 @@ struct ShootStats: View {
         .lineLimit(1)
         .font(.footnote.monospacedDigit())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(clips > 0 ? count : photos == 1 ? "1 photo" : "\(photos) photos"), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated")
+        .accessibilityLabel("\(ClipText.count(photos: photos - clips, clips: clips)), \(c.rated) rated, \(c.rejected) rejected, \(c.unrated) unrated")
         .accessibilityIdentifier("shoot.stats")
     }
 

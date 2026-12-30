@@ -66,9 +66,8 @@ final class WindowModel {
         let subfolders: [String]
         /// What its photos are called on screen.
         let names: ShootNames
-        /// Video clips among its photos, and their length in seconds.
+        /// Video clips among its photos.
         let clips: Int
-        let clipSeconds: Double
         /// Runs of frames from one press of the shutter, by position.
         let bursts: Bursts
         /// Positions in `index.photos` of the photos the filter shows, in
@@ -127,7 +126,6 @@ final class WindowModel {
             }
             groupsByID = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             clips = index.photos.count { $0.photo.clip != nil }
-            clipSeconds = index.photos.reduce(0) { $0 + ($1.clip?.duration ?? 0) }
             bursts = Bursts(index.photos)
             shown = Array(index.photos.indices)
             burstMarks = Self.marks(shown: shown, bursts: bursts)
@@ -957,9 +955,13 @@ final class WindowModel {
     /// A part of the grid: a folder's divider with its tiles, or everything.
     struct GridSection: Identifiable {
         var group: FolderGroup?
+        /// Its place among the shoot's folders.
+        var groupIndex = 0
         var photos: [IndexedPhoto]
-        /// The folder's photos the filter shows.
+        /// The folder's photos and clips the filter shows, and how many of
+        /// those are clips.
         var shown: Int
+        var shownClips = 0
         var isFolded: Bool
         var id: String { group.map { WindowModel.dividerID($0.id) } ?? "" }
     }
@@ -980,13 +982,15 @@ final class WindowModel {
             return [GridSection(photos: tiles().map { shoot.index.photos[$0] }, shown: shoot.shown.count, isFolded: false)]
         }
         let tiles = tiles()
-        return groups.compactMap { group in
+        return groups.enumerated().compactMap { index, group in
             func part(_ list: [Int]) -> ArraySlice<Int> {
                 list[Shoot.insertionPoint(of: group.photos.lowerBound, in: list) ..< Shoot.insertionPoint(of: group.photos.upperBound, in: list)]
             }
-            let shown = part(shoot.shown).count, isFolded = folded.contains(group.id)
+            let visible = part(shoot.shown), shown = visible.count, isFolded = folded.contains(group.id)
             guard shown > 0 else { return nil }
-            return GridSection(group: group, photos: isFolded ? [] : part(tiles).map { shoot.index.photos[$0] }, shown: shown, isFolded: isFolded)
+            let shownClips = group.clips == 0 ? 0 : visible.count { shoot.medium(at: $0) == .video }
+            return GridSection(group: group, groupIndex: index, photos: isFolded ? [] : part(tiles).map { shoot.index.photos[$0] }, shown: shown, shownClips: shownClips,
+                               isFolded: isFolded)
         }
     }
 

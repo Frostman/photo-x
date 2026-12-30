@@ -62,7 +62,8 @@ extension LabelStyle where Self == IconButtonLabelStyle {
     static var iconButton: IconButtonLabelStyle { IconButtonLabelStyle() }
 }
 
-/// The row under the stats: date picker, ✕ rejected, ○ no rating, 1★–5★,
+/// The row under the stats: photos and videos (where there are both), date
+/// picker, folders (where there are several), ✕ rejected, ○ no rating, 1★–5★,
 /// the five labels, Reset. A lit button means "show these"; lit buttons in
 /// one group add up, groups narrow each other down.
 struct FilterBar: View {
@@ -78,7 +79,6 @@ struct FilterBar: View {
         let counts = shoot.filterCounts
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                DaysChip(shoot: shoot, isPresented: $showingDays)
                 if shoot.clips > 0, shoot.clips < shoot.index.photos.count {
                     ForEach(MediaKind.allCases, id: \.self) { kind in
                         let on = filter.media.contains(kind)
@@ -90,6 +90,7 @@ struct FilterBar: View {
                             .accessibilityIdentifier("filter.media.\(kind)")
                     }
                 }
+                DaysChip(shoot: shoot, isPresented: $showingDays)
                 if shoot.groups.count > 1 { FoldersChip(shoot: shoot, isPresented: $showingFolders) }
                 divider
                 kindChip(.rejected, counts) {

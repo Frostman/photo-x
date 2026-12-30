@@ -72,22 +72,19 @@ enum ClipText {
         return "\(metres.formatted(.number.precision(.fractionLength(metres < 10 ? 2 : 1)))) m"
     }
 
-    /// `12 photos`, `7 videos`, `12 photos · 7 videos`: a folder's count.
+    /// `12 photos`, `7 videos`, `12 photos · 7 videos`.
     static func count(photos: Int, clips: Int) -> String {
         let videos = clips == 1 ? "1 video" : "\(clips.formatted()) videos"
-        return clips == 0 ? count(photos: photos, clips: 0, seconds: 0) : photos == 0 ? videos : count(photos: photos, clips: 0, seconds: 0) + " · " + videos
+        let stills = photos == 1 ? "1 photo" : "\(photos.formatted()) photos"
+        return clips == 0 ? stills : photos == 0 ? videos : stills + " · " + videos
     }
 
-    /// The header's count: `7 videos · 2:30`, `12 photos · 7 videos · 2:30`.
-    static func count(photos: Int, clips: Int, seconds: Double) -> String {
-        guard clips > 0 else { return photos == 1 ? "1 photo" : "\(photos.formatted()) photos" }
-        return (photos > 0 ? [photos == 1 ? "1 photo" : "\(photos.formatted()) photos"] : [])
-            .appending(clips == 1 ? "1 video" : "\(clips.formatted()) videos").appending(length(seconds)).joined(separator: " · ")
+    /// The same while a filter hides some: `5 of 300 photos, 1 of 7 videos`.
+    static func count(photos: Int, clips: Int, ofPhotos allPhotos: Int, clips allClips: Int) -> String {
+        guard photos != allPhotos || clips != allClips else { return count(photos: allPhotos, clips: allClips) }
+        func part(_ n: Int, _ all: Int, _ one: String) -> String? { all == 0 ? nil : "\(n.formatted()) of \(all.formatted()) \(one)\(all == 1 ? "" : "s")" }
+        return [part(photos, allPhotos, "photo"), part(clips, allClips, "video")].compactMap(\.self).joined(separator: ", ")
     }
-}
-
-private extension Array {
-    func appending(_ element: Element) -> [Element] { self + [element] }
 }
 
 /// A picture for a clip without the camera's thumbnail (its folder was

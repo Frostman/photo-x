@@ -43,7 +43,9 @@ final class VideoTests: XCTestCase {
         let element = element(app, "test.snapshot")
         XCTAssertTrue(element.waitForExistence(timeout: 10))
         var last: Snapshot?
-        for _ in 0 ..< 60 {
+        // Long enough for the app to make its clips first on a busy Mac.
+        let start = Date()
+        while Date().timeIntervalSince(start) < 90 {
             let now = try JSONDecoder().decode(Snapshot.self, from: Data(try XCTUnwrap(element.value as? String).utf8))
             if done(now) { return now }
             last = now
@@ -80,7 +82,7 @@ final class VideoTests: XCTestCase {
     func testACardWithPhotosAndVideos() throws {
         let app = launch("card:videos")
         _ = try snapshot(app) { $0.photoCount == 6 && $0.clipCount == 2 }
-        XCTAssertEqual(element(app, "shoot.stats").label, "4 photos · 2 videos · 0:05, 0 rated, 0 rejected, 6 unrated")
+        XCTAssertEqual(element(app, "shoot.stats").label, "4 photos · 2 videos, 0 rated, 0 rejected, 6 unrated")
         let photo = element(app, "grid.tile.100/DSC00001"), clip = element(app, "grid.tile.C0001"), next = element(app, "grid.tile.100/DSC00002")
         XCTAssertTrue(clip.waitForExistence(timeout: 5))
         func isBefore(_ a: XCUIElement, _ b: XCUIElement) -> Bool { a.frame.minY < b.frame.minY - 1 || abs(a.frame.minY - b.frame.minY) <= 1 && a.frame.minX < b.frame.minX }
@@ -97,10 +99,31 @@ final class VideoTests: XCTestCase {
         element(app, "grid.filter").tap()
         let videos = element(app, "filter.media.video")
         XCTAssertTrue(videos.waitForExistence(timeout: 5))
+        // Photos and Videos come first, then the days and the folders.
+        let order = ["filter.media.photo", "filter.media.video", "filter.days", "filter.folders"].map { element(app, $0).frame.minX }
+        XCTAssertEqual(order, order.sorted(), "\(order)")
         videos.tap()
         XCTAssertTrue(photo.waitForNonExistence(timeout: 5))
         XCTAssertTrue(clip.exists)
         shot(app, "mixed-filter")
+    }
+
+    /// A folder with both: its divider counts each, also what a filter shows.
+    @MainActor
+    func testADividerCountsPhotosAndVideos() throws {
+        let app = launch("tree:videos")
+        _ = try snapshot(app) { $0.photoCount == 6 }
+        let divider = element(app, "grid.folder.0")
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        XCTAssertEqual(divider.label, "Card, 4 photos · 2 videos")
+        shot(app, "divider-both")
+        element(app, "grid.filter").tap()
+        let photos = element(app, "filter.media.photo")
+        XCTAssertTrue(photos.waitForExistence(timeout: 5))
+        photos.tap()
+        let filtered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Card, 4 of 4 photos, 0 of 2 videos'"), object: divider)
+        XCTAssertEqual(XCTWaiter.wait(for: [filtered], timeout: 5), .completed, divider.label)
+        shot(app, "divider-filtered")
     }
 
     /// The rating buttons work as on photos: saved, then on to the next clip.
@@ -126,7 +149,7 @@ final class VideoTests: XCTestCase {
         let now = try snapshot(app) { $0.screen == "shoot" }
         XCTAssertEqual(now.photoCount, 3)
         XCTAssertEqual(now.clipCount, 3)
-        XCTAssertEqual(element(app, "shoot.stats").label, "3 videos · 0:06, 0 rated, 0 rejected, 3 unrated")
+        XCTAssertEqual(element(app, "shoot.stats").label, "3 videos, 0 rated, 0 rejected, 3 unrated")
         let tile = element(app, "grid.tile.C0002")
         XCTAssertTrue(tile.waitForExistence(timeout: 5))
         XCTAssertEqual(tile.label, "C0002, video 0:02")

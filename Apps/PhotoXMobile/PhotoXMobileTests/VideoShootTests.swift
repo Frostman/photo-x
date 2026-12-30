@@ -36,7 +36,6 @@ import Testing
         let (window, shoot, url) = try await open(layout)
         defer { window.close(); try? FileManager.default.removeItem(at: url) }
         #expect(shoot.index.photos.map(\.photo.stem) == ["C0001", "C0002"] && shoot.clips == 2)
-        #expect(abs(shoot.clipSeconds - 3) < 0.1)
         #expect(shoot.subfolders == [layout == .m4root ? "CLIP" : ""])
         #expect(shoot.index.photos.map { $0.photo.clip?.proxy != nil } == [false, true])
         for photo in shoot.index.photos {
@@ -143,10 +142,10 @@ import Testing
 
     @Test func words() {
         #expect([0.4, 7.2, 65, 3723].map(ClipText.length) == ["0:01", "0:07", "1:05", "1:02:03"])
-        #expect(ClipText.count(photos: 0, clips: 7, seconds: 150) == "7 videos · 2:30")
-        #expect(ClipText.count(photos: 1, clips: 1, seconds: 5) == "1 photo · 1 video · 0:05")
-        #expect(ClipText.count(photos: 12, clips: 0, seconds: 0) == "12 photos")
         #expect([(12, 0), (0, 1), (1, 7)].map { ClipText.count(photos: $0.0, clips: $0.1) } == ["12 photos", "1 video", "1 photo · 7 videos"])
+        #expect(ClipText.count(photos: 5, clips: 1, ofPhotos: 300, clips: 7) == "5 of 300 photos, 1 of 7 videos")
+        #expect(ClipText.count(photos: 0, clips: 1, ofPhotos: 1, clips: 1) == "0 of 1 photo, 1 of 1 video")
+        #expect(ClipText.count(photos: 5, clips: 0, ofPhotos: 9, clips: 0) == "5 of 9 photos" && ClipText.count(photos: 9, clips: 0, ofPhotos: 9, clips: 0) == "9 photos")
         let clip = ClipInfo(duration: 1, frameRate: 24_000 / 1001, captureFrameRate: 120_000 / 1001, pixelSize: PixelSize(width: 3840, height: 2160),
                             codec: "hvc1", bitDepth: 10, chroma: 422, sound: "twos", gamma: "s-log3-cine")
         #expect(ClipText.format(clip) == "4K · 23.98p" && ClipText.slow(clip) == "5× slow" && ClipText.codec(clip) == "HEVC 4:2:2 10-bit")

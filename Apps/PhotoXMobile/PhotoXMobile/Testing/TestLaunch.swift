@@ -102,6 +102,8 @@ enum TestLaunch {
         case card(locked: Bool, videos: Bool)
         /// A folder with subfolders (`makeTree`); `own`: and photos of its own.
         case tree(own: Bool)
+        /// A folder with a mixed card (`makeMixedCard`) in it, `Card`.
+        case cardInside
         case path(String)
     }
 
@@ -269,6 +271,7 @@ enum TestLaunch {
         }
         if value == "demo" { return .demo }
         if ["card", "card:locked", "card:videos"].contains(value) { return .card(locked: value == "card:locked", videos: value == "card:videos") }
+        if value == "tree:videos" { return .cardInside }
         if value == "tree" || value == "tree:own" { return .tree(own: value != "tree") }
         // videos:<layout>:<count>
         let parts = value.split(separator: ":")
@@ -285,7 +288,7 @@ enum TestLaunch {
         switch current.labsFolder {
         case .synthetic(let count)?: try? makeSyntheticFolder(count: count, folderName: "PhotoXFixture-labs")
         case .path(let path)?: URL(filePath: path, directoryHint: .isDirectory)
-        case .demo?, .videos?, .card?, .tree?, nil: nil
+        case .demo?, .videos?, .card?, .tree?, .cardInside?, nil: nil
         }
     }
 
@@ -494,6 +497,17 @@ enum TestLaunch {
                 if locked {
                     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: card.appendingPathComponent("DCIM/102MSDCF").path)
                 }
+            } catch {
+                assertionFailure("fixture: \(error)")
+            }
+        case .cardInside:
+            do {
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PhotoXFixture-tree-videos", isDirectory: true)
+                try? FileManager.default.removeItem(at: folder)
+                let card = try await makeMixedCard()
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: card, to: folder.appendingPathComponent("Card"))
+                await model.open(folder)
             } catch {
                 assertionFailure("fixture: \(error)")
             }
