@@ -552,6 +552,55 @@ final class LayoutTests: XCTestCase {
         screenshot(app, "unsaved-list-\(rotate(app, nil))")
     }
 
+    /// A folder with subfolders: the question, then the header with its
+    /// folders and the dividers, at the usual and the largest text size.
+    @MainActor
+    func testFoldersBothWays() throws {
+        for size in [nil, "accessibility3"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "tree:own", "-PhotoXResetGrid", "YES"]
+                + (size.map { ["-textSize", $0] } ?? [])
+            app.launch()
+            let with = element(app, "ask.withSubfolders"), text = size == nil ? "" : "large text "
+            XCTAssertTrue(with.waitForExistence(timeout: 20))
+            checkDuoIsOpen(app)
+            for o in orientations {
+                let name = rotate(app, o)
+                screenshot(app, "\(text.isEmpty ? "" : "large-")folders-question-\(name)")
+                let cancel = element(app, "indexing.cancel"), this = element(app, "ask.thisFolder")
+                if size == nil {
+                    checkControls(app, ["ask.thisFolder", "ask.withSubfolders", "indexing.cancel"], "question \(name)")
+                } else {
+                    // It scrolls where it doesn't fit; the longer counts wrap.
+                    checkControls(app, ["ask.thisFolder"], "large text question \(name)")
+                    XCTAssertGreaterThan(with.frame.height, this.frame.height + 10, "the counts are cut off (\(name))")
+                    let scrolls = cancel.frame.maxY > settledWindow(app).maxY
+                    if scrolls { app.swipeUp() }
+                    checkControls(app, ["ask.withSubfolders", "indexing.cancel"], "large text question \(name)")
+                    if scrolls { app.swipeDown() }   // back up for the next way round
+                }
+            }
+            if !isDuo { rotate(app, .portrait) }
+            if !settledWindow(app).contains(with.frame) { app.swipeUp() }
+            with.tap()
+            XCTAssertTrue(element(app, "grid.folders.all").waitForExistence(timeout: 20))
+            for o in orientations {
+                let name = rotate(app, o)
+                checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "shoot.stats", "grid.folders.count",
+                                    "grid.folders.all", "grid.folder.0"], "\(text)folders \(name)")
+                screenshot(app, "\(text.isEmpty ? "" : "large-")folders-\(name)")
+            }
+            // Folded: a list of every folder.
+            element(app, "grid.folders.all").tap()
+            for o in orientations {
+                let name = rotate(app, o)
+                checkControls(app, ["grid.folders.all"] + (0 ..< (size == nil ? 4 : 2)).map { "grid.folder.\($0)" }, "\(text)folded \(name)")
+                screenshot(app, "\(text.isEmpty ? "" : "large-")folders-folded-\(name)")
+            }
+            app.terminate()
+        }
+    }
+
     /// The largest text size the app is checked at: every screen's controls
     /// stay on screen, tappable and apart (the text size setting, set for
     /// this launch only).

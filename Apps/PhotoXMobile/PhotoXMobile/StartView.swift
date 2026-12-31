@@ -474,8 +474,11 @@ struct FolderQuestionView: View {
         Button { model.answer(choice) } label: {
             VStack(spacing: 2) {
                 Text(title).fontWeight(.semibold)
+                // Wraps at large text sizes: the counts are what decides.
                 Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             }
+            .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
         }
