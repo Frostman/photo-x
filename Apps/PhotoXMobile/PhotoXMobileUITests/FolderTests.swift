@@ -13,6 +13,12 @@ final class FolderTests: XCTestCase {
         var sections: String?
         var folded: String?
         var filterFolders: String?
+        var gridColumns: Int?
+    }
+
+    @MainActor
+    private func read(_ app: XCUIApplication) throws -> Snapshot {
+        try JSONDecoder().decode(Snapshot.self, from: Data(try XCTUnwrap(element(app, "test.snapshot").value as? String).utf8))
     }
 
     @MainActor
@@ -204,5 +210,111 @@ final class FolderTests: XCTestCase {
         element(app, "grid.empty.reset").tap()
         try waitFor(app, "all again") { $0.shown == 50 }
         XCTAssertEqual(ids.map { element(app, $0).frame }, before, "all again")
+    }
+
+    /// Touch and hold on a divider: the same as the header's button, from
+    /// anywhere in the grid.
+    @MainActor
+    func testTouchAndHoldOnADivider() throws {
+        let app = launch("tree")
+        try waitFor(app, "three folders") { $0.sections == "Day 1:30,Day 2/Sunset:8,Day 10:12" }
+        let first = element(app, "grid.folder.0")
+        /// The menu's item (the header has a button of the same name).
+        func item(_ name: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'grid.folders.all'", name)).firstMatch
+        }
+        first.press(forDuration: 1)
+        XCTAssertTrue(item("Collapse All").waitForExistence(timeout: 5))
+        shot(app, "folders-menu")
+        item("Collapse All").tap()
+        try waitFor(app, "all folded") { $0.sections == "Day 1:0,Day 2/Sunset:0,Day 10:0" }
+        XCTAssertEqual(element(app, "grid.folders.all").label, "Expand All")
+        first.press(forDuration: 1)
+        XCTAssertTrue(item("Expand All").waitForExistence(timeout: 5))
+        item("Expand All").tap()
+        try waitFor(app, "all open again") { $0.folded == "" && $0.sections == "Day 1:30,Day 2/Sunset:8,Day 10:12" }
+    }
+
+    /// The tiles in view, from the top.
+    @MainActor
+    private func visibleTiles(_ app: XCUIApplication) -> [String] {
+        let grid = element(app, "grid.scroll").frame
+        return app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'grid.tile.'")).allElementsBoundByIndex
+            .map { ($0.identifier, $0.frame) }
+            .filter { $0.1.midY > grid.minY && $0.1.midY < grid.maxY }
+            .sorted { ($0.1.minY, $0.1.minX) < ($1.1.minY, $1.1.minX) }
+            .map(\.0)
+    }
+
+    /// Partway down a grid with dividers, a pinch and a change of filter
+    /// keep the photos that were at the top in view, and so does a divider.
+    @MainActor
+    func testPinchAndFilterKeepThePlace() throws {
+        let app = launch("tree:long")
+        try waitFor(app, "three folders") { $0.sections == "Day 1:150,Day 2/Sunset:80,Day 10:60" }
+        element(app, "grid.filter").tap()
+        XCTAssertTrue(element(app, "filter.kind.unrated").waitForExistence(timeout: 5))
+        // To the second folder, through the page.
+        element(app, "location.chip").tap()
+        let row = element(app, "folderInfo.folder.1"), list = app.collectionViews.firstMatch
+        for _ in 0 ..< 6 where !(row.exists && row.isHittable) { list.swipeUp() }
+        row.tap()
+        let divider = element(app, "grid.folder.1"), grid = element(app, "grid.scroll")
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        let top = divider.frame.minY
+        XCTAssertLessThan(top, grid.frame.minY + 60, "at the top")
+
+        let columns = try XCTUnwrap(try read(app).gridColumns)
+        grid.pinch(withScale: 2, velocity: 1)
+        try waitFor(app, "bigger tiles") { ($0.gridColumns ?? 99) < columns }
+        let fewer = try XCTUnwrap(try read(app).gridColumns)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(divider.frame.minY, top, accuracy: 8, "the divider stays at the top")
+        shot(app, "folders-pinched")
+
+        // On into its photos.
+        grid.swipeUp(velocity: .slow)
+        Thread.sleep(forTimeInterval: 1)
+        let anchor = try XCTUnwrap(visibleTiles(app).first)
+        XCTAssertTrue(anchor.hasPrefix("grid.tile.Sunset/"), anchor)
+        XCTAssertNotEqual(anchor, "grid.tile.Sunset/DSC00001", "past the one the filter hides")
+        // Only the unrated ones: all but its first photo.
+        element(app, "filter.kind.unrated").tap()
+        try waitFor(app, "all but one") { $0.shown == 289 }
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(visibleTiles(app).contains(anchor), "\(anchor) in view with the filter: \(visibleTiles(app))")
+        element(app, "filter.kind.unrated").tap()
+        try waitFor(app, "all of them") { $0.shown == 290 }
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(visibleTiles(app).contains(anchor), "\(anchor) in view without it: \(visibleTiles(app))")
+        // Back to smaller tiles. On a tile: over the whole grid the fingers
+        // start at the window's edges, on the Duo's column.
+        let tiles = visibleTiles(app)
+        element(app, tiles[tiles.count / 2]).pinch(withScale: 0.5, velocity: -1)
+        try waitFor(app, "smaller tiles") { $0.gridColumns ?? 0 > fewer }
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(visibleTiles(app).contains(anchor), "\(anchor) in view after the pinch: \(visibleTiles(app))")
+        shot(app, "folders-pinched-back")
+    }
+
+    /// The viewer's filmstrip leaves a gap where the next folder begins.
+    @MainActor
+    func testTheFilmstripsGap() throws {
+        let app = launch("tree")
+        try waitFor(app, "three folders") { $0.photoCount == 50 }
+        element(app, "grid.folder.0").tap()
+        try waitFor(app, "Day 1 folded") { $0.folded == "Day 1" }
+        element(app, "grid.tile.Sunset/DSC00001").tap()
+        let strip = element(app, "viewer.filmstrip")
+        XCTAssertTrue(strip.waitForExistence(timeout: 10))
+        try waitFor(app, "the viewer") { $0.viewerStem == "Sunset/DSC00001" }
+        Thread.sleep(forTimeInterval: 0.6)
+        shot(app, "folders-filmstrip")
+        // From the middle: half the photo (28.5 pt), then 4 + 2 + 10 pt, then
+        // the last one of Day 1, 44.5 to 70.5 pt away. Without the gap it
+        // would end at 60.5, and the tap would be on the one before it.
+        strip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: -66, dy: 0)).tap()
+        try waitFor(app, "over the gap") { $0.viewerStem == "Day 1/DSC00030" }
     }
 }

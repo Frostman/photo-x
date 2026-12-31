@@ -100,8 +100,9 @@ enum TestLaunch {
         /// read when it opens, and can right after; `videos`: with clips
         /// taken between the photos (`makeMixedCard`).
         case card(locked: Bool, videos: Bool)
-        /// A folder with subfolders (`makeTree`); `own`: and photos of its own.
-        case tree(own: Bool)
+        /// A folder with subfolders (`makeTree`); `own`: and photos of its
+        /// own; `long`: more of them than fit on any screen.
+        case tree(own: Bool, long: Bool)
         /// A folder with a mixed card (`makeMixedCard`) in it, `Card`.
         case cardInside
         case path(String)
@@ -272,7 +273,7 @@ enum TestLaunch {
         if value == "demo" { return .demo }
         if ["card", "card:locked", "card:videos"].contains(value) { return .card(locked: value == "card:locked", videos: value == "card:videos") }
         if value == "tree:videos" { return .cardInside }
-        if value == "tree" || value == "tree:own" { return .tree(own: value != "tree") }
+        if ["tree", "tree:own", "tree:long"].contains(value) { return .tree(own: value == "tree:own", long: value == "tree:long") }
         // videos:<layout>:<count>
         let parts = value.split(separator: ":")
         if parts.count == 3, parts[0] == "videos", let layout = TestClips.Layout(rawValue: String(parts[1])), let n = Int(parts[2]), (1 ... 20).contains(n) {
@@ -511,9 +512,9 @@ enum TestLaunch {
             } catch {
                 assertionFailure("fixture: \(error)")
             }
-        case .tree(let own):
+        case .tree(let own, let long):
             do {
-                await model.open(try makeTree(own: own))
+                await model.open(try makeTree(own: own, long: long))
             } catch {
                 assertionFailure("fixture: \(error)")
             }
@@ -706,16 +707,16 @@ enum TestLaunch {
 
     /// `Day 1` with DSC00001–30, `Day 2/Sunset` with DSC00001–8 (DSC00001
     /// has 4★) and `Day 10` with DSC00001–12; `own`: two more right in the
-    /// folder.
-    static func makeTree(own: Bool = false, folderName: String = "PhotoXFixture-tree") throws -> URL {
+    /// folder; `long`: 150, 80 and 60 instead.
+    static func makeTree(own: Bool = false, long: Bool = false, folderName: String = "PhotoXFixture-tree") throws -> URL {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(folderName, isDirectory: true)
         try? fm.removeItem(at: root)
-        for (folder, count) in [("Day 1", 30), ("Day 2/Sunset", 8), ("Day 10", 12)] + (own ? [("", 2)] : []) {
+        for (folder, count) in [("Day 1", long ? 150 : 30), ("Day 2/Sunset", long ? 80 : 8), ("Day 10", long ? 60 : 12)] + (own ? [("", 2)] : []) {
             let dir = root.appendingPathComponent(folder, isDirectory: true)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             for i in 1 ... count {
-                try datedJPEG(String(format: "2026:12:%02d 10:00:%02d", folder == "Day 1" ? 5 : 6, i)).write(to: dir.appendingPathComponent(String(format: "DSC%05d.JPG", i)))
+                try datedJPEG(String(format: "2026:12:%02d 10:%02d:%02d", folder == "Day 1" ? 5 : 6, i / 60, i % 60)).write(to: dir.appendingPathComponent(String(format: "DSC%05d.JPG", i)))
             }
         }
         try Data(sidecarText(rating: "4", label: nil).utf8).write(to: root.appendingPathComponent("Day 2/Sunset/DSC00001.xmp"))

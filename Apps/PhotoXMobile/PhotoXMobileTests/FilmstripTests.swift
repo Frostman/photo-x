@@ -72,6 +72,35 @@ struct FilmstripTests {
         }
     }
 
+    @Test func whereFoldersBegin() {
+        // Folders at 0, 30 and 38 of 50 photos.
+        let folders = [0, 30, 38]
+        #expect(Filmstrip.folderStarts(in: Array(0 ..< 50), folders: folders) == [30, 38])
+        #expect(Filmstrip.folderStarts(in: [3, 4, 40, 41], folders: folders) == [2], "the middle one shows nothing: one gap")
+        #expect(Filmstrip.folderStarts(in: [31, 32, 45], folders: folders) == [2], "none before the first")
+        #expect(Filmstrip.folderStarts(in: [31, 32], folders: folders).isEmpty)
+        #expect(Filmstrip.folderStarts(in: Array(0 ..< 50), folders: []).isEmpty, "no dividers, no gaps")
+    }
+
+    @Test func aGapBetweenFolders() {
+        let starts = [3, 5, 6]
+        var previous: [CGFloat]?
+        // Wherever the strip is, also halfway across a gap.
+        for step in 0 ... 180 {
+            let place = Double(step) / 20, last = min(Int(place), 9), part = CGFloat(place - Double(last))
+            let layout = Layout(list: Array(0 ..< 10), place: place, folderStarts: starts) { $0 == 4 ? Filmstrip.height * 2 / 3 : Layout.wide(nil) }
+            for k in 0 ..< 9 {
+                let l = layout.frame(k), r = layout.frame(k + 1)
+                func near(_ j: Int) -> CGFloat { j == last ? 1 - part : j == last + 1 ? part : 0 }
+                let space = Filmstrip.gap + Filmstrip.currentGap * (near(k) + near(k + 1)) + (starts.contains(k + 1) ? Filmstrip.folderGap : 0)
+                #expect(abs((r.mid - r.width / 2) - (l.mid + l.width / 2) - space) < 0.001, "place \(place): \(k) and \(k + 1)")
+            }
+            let mids = (0 ..< 10).map { layout.frame($0).mid }
+            if let previous { for (a, b) in zip(previous, mids) { #expect(abs(a - b) < 6, "place \(place): a tile jumped \(abs(a - b)) pt") } }
+            previous = mids
+        }
+    }
+
     @Test func scrubbingMovesOneTilePerSlotAndStaysOnTheStrip() {
         #expect(Filmstrip.scrubPlace(start: 4, translation: -Filmstrip.slot * 2, count: 10) == 6, "dragging left goes forward")
         #expect(Filmstrip.scrubPlace(start: 4, translation: Filmstrip.slot, count: 10) == 3)

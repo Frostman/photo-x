@@ -24,6 +24,9 @@ struct Filmstrip: View {
     /// Extra space either side of the photo on screen.
     nonisolated static let currentGap: CGFloat = 4
     nonisolated static let slot = tileWidth + gap
+    /// Extra space where the next folder begins, in a shoot with a divider
+    /// for each in the grid: more than around the photo on screen.
+    nonisolated static let folderGap: CGFloat = 10
 
     /// A drag under way: the list as it began (kept for the whole drag, so
     /// a photo leaving the filter can't shift the places under the finger),
@@ -45,7 +48,8 @@ struct Filmstrip: View {
         let here = WindowModel.Shoot.insertionPoint(of: model.index, in: list)
         let place = drag?.place ?? Double(here)
         let photos = model.photos
-        let layout = Layout(list: list, place: place) { Layout.wide(photos[$0].metadata) }
+        let starts = Self.folderStarts(in: list, folders: app.dividers.map(\.first))
+        let layout = Layout(list: list, place: place, folderStarts: starts) { Layout.wide(photos[$0].metadata) }
         let range = layout.visible(width: width)
         let shoot: WindowModel.Shoot? = if case .shoot(let s) = app.screen { s } else { nil }
         ZStack(alignment: .topLeading) {
@@ -180,12 +184,26 @@ struct Filmstrip: View {
         return list
     }
 
+    /// The places in the list where another folder's photos begin, given the
+    /// position each folder begins at in the shoot. A folder with nothing on
+    /// the strip has none, and neither has the first one there.
+    nonisolated static func folderStarts(in list: [Int], folders: [Int]) -> [Int] {
+        var starts: [Int] = []
+        for first in folders {
+            let k = WindowModel.Shoot.insertionPoint(of: first, in: list)
+            if k > 0, k < list.count, k != starts.last { starts.append(k) }
+        }
+        return starts
+    }
+
     /// Where each tile goes for a place in the list (fractional while
     /// dragging). A tile widens to its photo's shape as it nears the middle,
     /// so passing from one photo to the next is smooth.
     struct Layout {
         var list: [Int]
         var place: Double
+        /// `Filmstrip.folderStarts`, in order.
+        var folderStarts: [Int] = []
         /// A photo's whole width on the strip, by its position in the shoot.
         var wide: (Int) -> CGFloat
 
@@ -194,7 +212,8 @@ struct Filmstrip: View {
         /// Only the two photos the place is between are widened (each by
         /// how near it is) and get the extra gap; tiles are laid out edge to
         /// edge from them, so whatever their shapes nothing overlaps, and
-        /// the middle glides from one photo's centre to the next.
+        /// the middle glides from one photo's centre to the next. Each
+        /// folder that begins on the way adds its gap.
         func frame(_ k: Int) -> (mid: CGFloat, width: CGFloat) {
             let last = list.count - 1
             let b = min(max(Int(place.rounded(.down)), 0), last)
@@ -202,12 +221,18 @@ struct Filmstrip: View {
             let tw = Filmstrip.tileWidth, cg = Filmstrip.currentGap, gap = Filmstrip.gap
             func grow(_ j: Int) -> CGFloat { j == b ? CGFloat(1 - f) : j == b + 1 ? CGFloat(f) : 0 }
             func width(_ j: Int) -> CGFloat { tw + (wide(list[j]) - tw) * grow(j) }
+            /// The folders' gaps between tiles i and j (i ≤ j).
+            func folders(_ i: Int, _ j: Int) -> CGFloat {
+                guard !folderStarts.isEmpty else { return 0 }
+                func begun(_ k: Int) -> Int { WindowModel.Shoot.insertionPoint(of: k + 1, in: folderStarts) }
+                return CGFloat(begun(j) - begun(i)) * Filmstrip.folderGap
+            }
             let wb = width(b), mb = cg * grow(b)
             // Centres with photo b's at 0.
             var next: CGFloat = 0
             if b < last {
                 let w1 = width(b + 1)
-                next = wb / 2 + mb + gap + cg * grow(b + 1) + w1 / 2
+                next = wb / 2 + mb + gap + folders(b, b + 1) + cg * grow(b + 1) + w1 / 2
             }
             let centre: CGFloat
             if k == b {
@@ -216,9 +241,9 @@ struct Filmstrip: View {
                 centre = next
             } else if k > b + 1 {
                 let w1 = width(b + 1)
-                centre = next + w1 / 2 + cg * grow(b + 1) + gap + tw / 2 + CGFloat(k - b - 2) * Filmstrip.slot
+                centre = next + w1 / 2 + cg * grow(b + 1) + gap + tw / 2 + CGFloat(k - b - 2) * Filmstrip.slot + folders(b + 1, k)
             } else {
-                centre = -(wb / 2 + mb + gap + tw / 2) - CGFloat(b - 1 - k) * Filmstrip.slot
+                centre = -(wb / 2 + mb + gap + tw / 2) - CGFloat(b - 1 - k) * Filmstrip.slot - folders(k, b)
             }
             return (centre - CGFloat(f) * next, width(k))
         }
