@@ -289,7 +289,8 @@ enum TestLaunch {
         switch current.labsFolder {
         case .synthetic(let count)?: try? makeSyntheticFolder(count: count, folderName: "PhotoXFixture-labs")
         case .path(let path)?: URL(filePath: path, directoryHint: .isDirectory)
-        case .demo?, .videos?, .card?, .tree?, .cardInside?, nil: nil
+        case .card?: try? makeCard(folderName: "PhotoXFixture-labs-card")
+        case .demo?, .videos?, .tree?, .cardInside?, nil: nil
         }
     }
 

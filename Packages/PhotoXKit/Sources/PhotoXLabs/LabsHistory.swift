@@ -47,6 +47,8 @@ public final class LabsHistory: @unchecked Sendable {
         public var opens: [OpenRecord] = []
         /// Last volume seen per folder name, for the folder check.
         public var volumes: [String: VolumeIdentity] = [:]
+        /// The card check's readings (nil: none, or an earlier build's file).
+        public var cards: [CardReading]?
     }
 
     public static let cap = 100
@@ -86,7 +88,14 @@ public final class LabsHistory: @unchecked Sendable {
         return check
     }
 
-    public func clear() { change { $0 = Contents() } }
+    public func add(_ card: CardReading) {
+        change { $0.cards = Array(([card] + ($0.cards ?? [])).prefix(Self.cap)) }
+    }
+
+    /// Everything but the card readings: those compare cards over days.
+    public func clear() { change { $0 = Contents(cards: $0.cards) } }
+
+    public func clearCards() { change { $0.cards = nil } }
 
     private func change(_ body: (inout Contents) -> Void) {
         let data: Data? = lock.withLock {

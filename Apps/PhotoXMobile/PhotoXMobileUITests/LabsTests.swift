@@ -56,7 +56,7 @@ final class LabsTests: XCTestCase {
             return !f.isEmpty && f.minY >= app.navigationBars.firstMatch.frame.maxY && f.maxY <= visible.maxY
         }
         for direction in [0, 1] {
-            for _ in 0 ..< 6 {
+            for _ in 0 ..< 10 {
                 if clear() { return e }
                 if direction == 0 { form.swipeUp() } else { form.swipeDown() }
             }
@@ -170,6 +170,30 @@ final class LabsTests: XCTestCase {
         XCTAssertTrue(newest.label.contains("Folder open"), newest.label)
         XCTAssertTrue(newest.label.contains("40 photos"), newest.label)
         screenshot(app, "settings")
+    }
+
+    /// The card check: a card read twice under one name, then under another.
+    @MainActor
+    func testReadingACard() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXLabsFolder", "card"]
+        app.launch()
+        openLabs(app)
+        XCTAssertTrue(reveal(app, "labs.folder").label.contains("PhotoXFixture-labs-card"))
+        let label = reveal(app, "labs.card.label")
+        label.tap()
+        label.typeText("A\n")
+        reveal(app, "labs.card.read").tap()
+        XCTAssertTrue(reveal(app, "labs.card.0").label.contains("A"))
+        XCTAssertEqual(element(app, "labs.card.summary").label, "First card read.")
+        reveal(app, "labs.card.read").tap()
+        XCTAssertTrue(reveal(app, "labs.card.1").exists)
+        let summary = reveal(app, "labs.card.summary").label
+        XCTAssertTrue(summary.contains("Against “A” of ") && summary.contains("Same: ") && !summary.contains("Changed: "), summary)
+        screenshot(app, "card-check")
+        reveal(app, "labs.card.0").tap()
+        XCTAssertTrue(element(app, "labs.card.compared").waitForExistence(timeout: 5))
+        screenshot(app, "card-reading")
     }
 
     /// Dangerous: the card test changes the ratings of photos that have a

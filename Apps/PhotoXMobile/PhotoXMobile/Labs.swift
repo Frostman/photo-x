@@ -41,6 +41,7 @@ final class LabsModel {
     private(set) var lastListing: String?
     private(set) var listingSuspicious = false
     private(set) var checkingListing = false
+    private(set) var readingCard = false
     /// Folders read since launch (opened as a shoot or benchmarked): a later
     /// run there counts as a repeat, since some reads may come from memory.
     private var readThisLaunch: Set<String> = []
@@ -113,7 +114,7 @@ final class LabsModel {
                 defer { if access { folder.stopAccessingSecurityScopedResource() } }
                 return try? LocalFileSystem().volumeIdentity(of: folder)
             }
-            lastCheck = (folder.lastPathComponent, history.checkVolume(folderName: folder.lastPathComponent, identity: identity))
+            lastCheck = (FolderName.of(folder), history.checkVolume(folderName: folder.lastPathComponent, identity: identity))
         }
     }
 
@@ -129,14 +130,36 @@ final class LabsModel {
             if access { folder.stopAccessingSecurityScopedResource() }
             switch result {
             case .success(let report):
-                lastListing = "“\(folder.lastPathComponent)”\n" + report.text
+                lastListing = "“\(FolderName.of(folder))”\n" + report.text
                 listingSuspicious = report.suspicious
             case .failure(let error):
-                lastListing = "Couldn’t list “\(folder.lastPathComponent)”: \(String(cString: strerror(error.code)))."
+                lastListing = "Couldn’t list “\(FolderName.of(folder))”: \(String(cString: strerror(error.code)))."
                 listingSuspicious = true
             }
             checkingListing = false
         }
+    }
+
+    /// The card check: what the card `folder` is on says about itself, kept
+    /// to compare with later readings (`CardReading`).
+    func readCard(_ folder: URL, label: String, scoped: Bool) {
+        guard !readingCard else { return }
+        readingCard = true
+        Task {
+            let reading = await BlockingIO.run { () -> CardReading in
+                let access = scoped && folder.startAccessingSecurityScopedResource()
+                defer { if access { folder.stopAccessingSecurityScopedResource() } }
+                return CardReading.read(folder, label: label)
+            }
+            history.add(reading)
+            contents = history.current
+            readingCard = false
+        }
+    }
+
+    func clearCards() {
+        history.clearCards()
+        contents = history.current
     }
 
     func clear() {
@@ -153,7 +176,7 @@ final class LabsModel {
 
     static func context(_ folder: URL, _ location: FolderLocation) -> LabsContext {
         LabsContext(device: DeviceModel.identifier, system: UIDevice.current.systemVersion,
-                    location: location.kind.rawValue, folderName: folder.lastPathComponent,
+                    location: location.kind.rawValue, folderName: FolderName.of(folder),
                     volumeName: location.volumeName, windows: windowCount)
     }
 }
@@ -184,6 +207,8 @@ struct LabsView: View {
     @State private var confirmClear = false
     @State private var confirmCardTest = false
     @State private var confirmForget = false
+    @State private var cardLabel = ""
+    @State private var confirmClearCards = false
 
     private var labs: LabsModel { app.labs }
     private var cardTest: CardTestModel { app.cardTest }
@@ -193,6 +218,7 @@ struct LabsView: View {
         Form {
             folderSection
             readOnlySection
+            cardSection
             // A saved test stays restorable even where Start is hidden.
             if cardTest.allowed || cardTest.unrestored != nil || cardTest.unreadable { dangerousSection }
             resultsSection
@@ -216,7 +242,7 @@ struct LabsView: View {
                 HStack {
                     Image(systemName: LocationChip.symbol(location.kind))
                     VStack(alignment: .leading) {
-                        Text(folder.lastPathComponent).fontWeight(.semibold)
+                        Text(FolderName.of(folder)).fontWeight(.semibold)
                         Text(LocationChip.label(location.kind)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -393,7 +419,7 @@ struct LabsView: View {
     @ViewBuilder private var unrestoredNotice: some View {
         Group {
             if let record = cardTest.unrestored {
-                Text("A card test on “\(record.folderName)” changed \(record.entries.count) ratings that aren’t back yet. Open that folder, then Settings → Labs → Restore ratings.")
+                Text("A card test on “\(FolderName.of(name: record.folderName))” changed \(record.entries.count) ratings that aren’t back yet. Open that folder, then Settings → Labs → Restore ratings.")
             } else {
                 Text("The last card test’s saved ratings can’t be read right now.")
             }
@@ -414,6 +440,52 @@ struct LabsView: View {
             } message: {
                 Text("Its photos keep the ratings the test left, and can be rated again; PhotoX won’t put the old ratings back.")
             }
+    }
+
+    /// What a card says about itself, before and after a format.
+    private var cardSection: some View {
+        let cards = labs.contents.cards ?? []
+        return Section {
+            TextField("What you call this card, such as A", text: $cardLabel)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .accessibilityIdentifier("labs.card.label")
+            Button("Read this card", systemImage: "sdcard") {
+                if let folder { labs.readCard(folder, label: cardLabel, scoped: shootFolder == nil) }
+            }
+            .disabled(folder == nil || labs.readingCard || labs.running)
+            .accessibilityIdentifier("labs.card.read")
+            if let newest = cards.first {
+                Text(newest.summary(Array(cards.dropFirst())))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("labs.card.summary")
+            }
+            ForEach(Array(cards.prefix(20).enumerated()), id: \.element.id) { i, card in
+                NavigationLink {
+                    CardReadingView(card: card, earlier: Array(cards.dropFirst(i + 1)))
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(card.title).fontWeight(.medium)
+                        Text(card.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .accessibilityIdentifier("labs.card.\(i)")
+            }
+            if !cards.isEmpty {
+                ShareLink(item: cards.map(\.text).joined(separator: "\n\n")) { Label("Share card readings", systemImage: "square.and.arrow.up") }
+                    .accessibilityIdentifier("labs.card.share")
+                Button("Clear card readings", systemImage: "trash", role: .destructive) { confirmClearCards = true }
+                    .accessibilityIdentifier("labs.card.clear")
+                    .confirmationDialog("Clear all card readings on this device?", isPresented: $confirmClearCards, titleVisibility: .visible) {
+                        Button("Clear card readings", role: .destructive) { labs.clearCards() }
+                    }
+            }
+        } header: {
+            Text("Card check")
+        } footer: {
+            Text("To see what stays when the camera formats a card: choose the card itself as the folder, read it, format it in the camera, record a photo and a short video, then read it again under the same name. Only reads; nothing is written on the card. Readings stay on this device. Shared text includes the card’s IDs, and the camera’s ID for it.")
+        }
     }
 
     private var resultsSection: some View {
@@ -446,6 +518,8 @@ struct LabsView: View {
                     .confirmationDialog("Clear all Labs results on this device?", isPresented: $confirmClear,
                                         titleVisibility: .visible) {
                         Button("Clear results", role: .destructive) { labs.clear() }
+                    } message: {
+                        Text("Card readings stay.")
                     }
             }
         } header: {
@@ -501,6 +575,27 @@ struct LabsView: View {
             return "\(date) · \(o.photos.formatted()) photos in \(String(format: "%.1f", o.seconds)) s"
                 + (o.firstThisLaunch ? "" : " · repeat")
         }
+    }
+}
+
+/// One card reading, and how it compares with earlier ones.
+struct CardReadingView: View {
+    var card: CardReading
+    var earlier: [CardReading]
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(card.fields) { field in
+                    LabeledContent(field.name) { Text(field.value ?? "–").textSelection(.enabled) }
+                }
+            }
+            Section("Compared with earlier readings") {
+                Text(card.summary(earlier)).textSelection(.enabled).accessibilityIdentifier("labs.card.compared")
+            }
+            Section { ShareLink(item: card.text) { Label("Share", systemImage: "square.and.arrow.up") } }
+        }
+        .navigationTitle(card.title)
     }
 }
 
