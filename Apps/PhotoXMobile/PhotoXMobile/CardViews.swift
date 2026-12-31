@@ -1,4 +1,5 @@
 import Foundation
+import PhotoXFiles
 import PhotoXIndexing
 import PhotoXModel
 import SwiftUI
@@ -58,10 +59,10 @@ enum CardText {
     static func title(_ folder: URL) -> String {
         let name = folder.lastPathComponent
         let above = folder.deletingLastPathComponent(), parent = above.lastPathComponent.lowercased()
-        guard CardLayout.isCameraFolder(name) && parent == "dcim" || name.lowercased() == "clip" && parent == "m4root" else { return name }
+        guard CardLayout.isCameraFolder(name) && parent == "dcim" || name.lowercased() == "clip" && parent == "m4root" else { return FolderName.of(folder) }
         var card = above.deletingLastPathComponent()
         if parent == "m4root", card.lastPathComponent.lowercased() == "private" { card.deleteLastPathComponent() }
-        let title = card.lastPathComponent
+        let title = FolderName.of(card)
         let its = parent == "m4root" ? "Videos" : name
         return title.isEmpty || title == "/" ? its : "\(title) › \(its)"
     }

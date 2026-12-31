@@ -508,6 +508,29 @@ import Testing
         #expect(try card.files() == before)
     }
 
+    /// iOS mounts a card in a folder named by its ID: never shown.
+    @Test func aCardIsCalledByItsNameNotItsID() async throws {
+        let card = try Card(), id = UUID().uuidString
+        let mount = FileManager.default.temporaryDirectory.appending(path: id, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: mount) }
+        try FileManager.default.copyItem(at: card.url, to: mount)
+        FolderName.remember([id, "Untitled"], root: mount.path)
+        let window = app(card).window(for: "one")
+        await window.open(mount)
+        defer { window.close() }
+        let shoot = try self.shoot(window)
+        #expect(shoot.folderName == "Untitled" && shoot.index.card != nil)
+        #expect(CardText.title(mount.appending(path: "DCIM/100MSDCF", directoryHint: .isDirectory)) == "Untitled › 100MSDCF")
+        // Opened again it's named anew; a name it was given stays.
+        FolderName.remember(["WEDDING"], root: mount.path)
+        await window.reopen()
+        #expect(try self.shoot(window).folderName == "WEDDING")
+        await window.open(mount, displayName: "Card A")
+        FolderName.remember(["Untitled"], root: mount.path)
+        await window.reopen()
+        #expect(try self.shoot(window).folderName == "Card A")
+    }
+
     @Test func aFolderNotOpenIsNamedWithItsCard() {
         func title(_ path: String) -> String { CardText.title(URL(filePath: path, directoryHint: .isDirectory)) }
         #expect(title("/a/Untitled/DCIM/100MSDCF") == "Untitled › 100MSDCF")

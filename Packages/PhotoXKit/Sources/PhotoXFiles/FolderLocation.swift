@@ -25,11 +25,28 @@ public struct FolderLocation: Sendable, Equatable {
     /// on device with cards, SSDs and Files-app SMB shares.
     public static func of(_ folder: URL) -> FolderLocation {
         let values = try? URL(fileURLWithPath: folder.path, isDirectory: true).resourceValues(forKeys: keys)
-        return FolderLocation(kind: kind(values), volumeName: values?.volumeName)
+        let kind = kind(values)
+        return FolderLocation(kind: kind, volumeName: name(folder, kind, values))
     }
 
     /// What `kind` reads.
-    static let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeIsRemovableKey, .volumeIsInternalKey, .volumeNameKey]
+    static let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeIsRemovableKey, .volumeIsInternalKey, .volumeNameKey,
+                                            .volumeLocalizedNameKey, .volumeURLKey]
+
+    /// The volume's name for the screen; a card's or drive's is kept for
+    /// `FolderName`.
+    static func name(_ folder: URL, _ kind: Kind, _ values: URLResourceValues?) -> String? {
+        guard kind == .card, let values else { return values?.volumeName }
+        return cardName(folder, names: [values.volumeLocalizedName, values.volumeName], root: values.volume?.path)
+    }
+
+    /// `root`: where the volume says it's mounted (nil: it doesn't).
+    static func cardName(_ folder: URL, names: [String?], root: String?) -> String {
+        if let root { FolderName.remember(names, root: root) }
+        // The card itself, should the volume give its place another way.
+        if FolderName.of(folder) == FolderName.unknown { FolderName.remember(names, root: folder.path) }
+        return FolderName.shown(names)
+    }
 
     static func kind(_ values: URLResourceValues?) -> Kind {
         if values?.volumeIsLocal == false { return .networkShare }

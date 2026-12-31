@@ -55,6 +55,7 @@ public struct FolderDetails: Sendable, Equatable {
                                               .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeIsReadOnlyKey])
         let values = try? url.resourceValues(forKeys: keys)
         let kind = values == nil ? Self.kind(path: url.path) : FolderLocation.kind(values)
+        let volumeName = FolderLocation.name(url, kind, values)
         var source: String?
         var s = statfs()
         if statfs(url.path, &s) == 0, s.f_flags & UInt32(MNT_LOCAL) == 0 {
@@ -65,10 +66,10 @@ public struct FolderDetails: Sendable, Equatable {
             }
         }
         let where_ = Self.place(path: url.path, kind: kind, volumeRoot: values?.volume?.path,
-                                volumeName: values?.volumeName, deviceName: deviceName, appHome: appHome)
+                                volumeName: volumeName, deviceName: deviceName, appHome: appHome)
         let mount = source.flatMap(Self.mountSource)
         return FolderDetails(kind: kind, place: where_.place, folders: where_.folders, fullPath: url.path,
-                             volumeName: values?.volumeName, fileSystem: values?.volumeLocalizedFormatDescription,
+                             volumeName: volumeName, fileSystem: values?.volumeLocalizedFormatDescription,
                              capacity: values?.volumeTotalCapacity.map(Int64.init),
                              free: values?.volumeAvailableCapacity.map(Int64.init),
                              readOnly: values?.volumeIsReadOnly ?? false,
@@ -127,14 +128,17 @@ public struct FolderDetails: Sendable, Equatable {
         if kind != .onDevice, let root = volumeRoot.map({ Self.unprivate(Self.trimmed($0)) }), root != "/",
            path == root || path.hasPrefix(root + "/") {
             let rest = path.dropFirst(root.count)
-            return (volumeName ?? (root as NSString).lastPathComponent, parts(rest))
+            return (volumeName ?? FolderName.of(URL(filePath: root, directoryHint: .isDirectory)), parts(rest))
         }
         if let rest = after("/Library/LiveFiles") {
             // A card or share whose volume couldn't be read: the provider,
             // for a share a mount ID, then the share or card itself.
             let all = parts(rest)
             let start = all.first?.hasSuffix("smbclientd") == true ? 2 : 1
-            if all.count > start { return (all[start], Array(all.dropFirst(start + 1))) }
+            if all.count > start {
+                let mount = path.dropLast(all.dropFirst(start + 1).reduce(0) { $0 + $1.count + 1 })
+                return (FolderName.of(URL(filePath: String(mount), directoryHint: .isDirectory)), Array(all.dropFirst(start + 1)))
+            }
             return (nil, [])
         }
         if let shared = inContainer("/Containers/Shared/AppGroup", "File Provider Storage") {
@@ -194,11 +198,11 @@ public struct FolderDetails: Sendable, Equatable {
         return (server, user, share)
     }
 
-    private static func unprivate(_ path: String) -> String {
+    static func unprivate(_ path: String) -> String {
         path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
     }
 
-    private static func trimmed(_ path: String) -> String {
+    static func trimmed(_ path: String) -> String {
         path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
     }
 }

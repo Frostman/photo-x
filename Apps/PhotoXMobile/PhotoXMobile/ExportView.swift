@@ -192,7 +192,7 @@ struct ExportView: View {
                 FolderCard(name: WindowModel.demoName, kind: openKind, details: nil, short: true,
                            status: "Made up on this device, not saved", id: "export.source")
             } else {
-                FolderCard(name: model.folder.lastPathComponent, kind: source?.kind ?? openKind,
+                FolderCard(name: FolderName.of(model.folder), kind: source?.kind ?? openKind,
                            details: source, short: true, id: "export.source")
                 if model.folders > 1 {
                     Text("From \(model.folders) folders, into one." + (model.collapsed == 0 ? "" : model.collapsed == 1 ? " One is collapsed in the grid." : " \(model.collapsed) are collapsed in the grid.")).font(.caption).foregroundStyle(.secondary)
@@ -533,7 +533,7 @@ struct ExportView: View {
     /// The target's folder card: path, server, space and format, each on
     /// its own row; Change on the right.
     private func targetRow(_ target: URL) -> some View {
-        FolderCard(name: target.lastPathComponent, kind: model.targetDetails?.kind ?? model.targetLocation?.kind ?? .onDevice,
+        FolderCard(name: FolderName.of(target), kind: model.targetDetails?.kind ?? model.targetLocation?.kind ?? .onDevice,
                    details: model.targetDetails, status: model.scanning ? "Reading the folder…" : nil, id: "export.target") {
             if model.scanning {
                 ProgressView()
@@ -886,7 +886,7 @@ struct ExportView: View {
     private func copiedResult(_ o: Exporter.Outcome) -> Summary {
         let ended = o.failure == nil && !o.stopped
         let files = "\(o.copied.formatted()) \(o.copied == 1 ? "file" : "files")"
-        var extra: [String] = model.target.map { ["to \($0.lastPathComponent)"] } ?? []
+        var extra: [String] = model.target.map { ["to \(FolderName.of($0))"] } ?? []
         if o.identical > 0 { extra.append("\(o.identical) identical skipped") }
         let updated = RatingsText.count(o.updatedSidecars, model.confirmingChanges), onlyUpdated = o.copied > 0 && o.copied == o.updatedSidecars
         if o.updatedSidecars > 0, !onlyUpdated { extra.append("\(updated) updated") }
@@ -969,7 +969,7 @@ struct ExportView: View {
             if !Task.isCancelled { self.second = nil }
             return
         }
-        secondQuestion = ConflictQuestion(check, choice: second, target: target.lastPathComponent, changes: model.confirmingChanges, noun: noun)
+        secondQuestion = ConflictQuestion(check, choice: second, target: FolderName.of(target), changes: model.confirmingChanges, noun: noun)
         confirmingSecond = true
         // Until it's answered: the same choice made again asks again.
         while confirmingSecond { do { try await Task.sleep(for: .milliseconds(100)) } catch { return } }
@@ -1077,10 +1077,10 @@ struct ExportView: View {
 
     private var confirmTitle: String {
         if !toPhotos, let ratings = RatingsText(model.confirming, model.confirmingChanges), let target = model.target {
-            return ratings.question(target.lastPathComponent)
+            return ratings.question(FolderName.of(target))
         }
         if !toPhotos, let check = model.confirming, !check.isEmpty, let target = model.target {
-            return "Export into “\(target.lastPathComponent)”?"
+            return "Export into “\(FolderName.of(target))”?"
         }
         return "Export now?"
     }

@@ -382,7 +382,7 @@ final class WindowModel {
               before.folder != demoSession else { return }
         let last = lastViewed, collapsed = burstsCollapsed, bar = filterBarOpen, dividers = byFolder, away = folded
         // What it was opened as, without asking again.
-        await open(before.folder, displayName: before.folderName == before.folder.lastPathComponent ? nil : before.folderName,
+        await open(before.folder, displayName: givenName,
                    answer: before.index.tree == nil ? .thisFolder : .withSubfolders)
         guard case .shoot(var now) = screen, now.folder == before.folder else { return }
         now.filter = before.filter
@@ -482,6 +482,9 @@ final class WindowModel {
     func setGridColumns(_ count: Int, for place: GridColumns.Place) { app.setGridColumns(count, for: place) }
     func resetAllGridColumns() { app.resetAllGridColumns() }
 
+    /// The open folder's `displayName`, for opening it again.
+    private var givenName: String?
+
     /// Indexes `url` (from the folder picker, or a test fixture) and opens
     /// its shoot. Returns when indexing ends, is cancelled or is replaced.
     /// `dngIsRAW`: `.dng` files are RAWs (the demo shoot only).
@@ -508,7 +511,6 @@ final class WindowModel {
         gridJump = nil
         generation += 1
         let mine = generation
-        let name = displayName ?? url.lastPathComponent
         openElsewhere = nil
         // The last shoot's messages aren't this one's.
         lastError = nil
@@ -518,11 +520,14 @@ final class WindowModel {
         // One window per folder: taken at once, so two windows picking the
         // same folder can't both win.
         if let clash = app.claim(url, .shoot, for: self) {
-            refuseOpenElsewhere(name, clash)
+            refuseOpenElsewhere(displayName ?? FolderName.of(url), clash)
             return
         }
+        givenName = displayName
         if url.isFileURL, url.startAccessingSecurityScopedResource() { accessed = url }
         let location = app.location(of: url)
+        // After its volume was read: a card's own name comes from there.
+        let name = displayName ?? FolderName.of(url)
         opening = url
         screen = .indexing(Indexing(folderName: name, location: location))
         // What this session saved here before is about to be read fresh from
@@ -668,7 +673,7 @@ final class WindowModel {
     /// right in the folder.
     func openThisFolderOnly() async {
         guard case .indexing(let state) = screen, state.listing, let opening else { return }
-        await open(opening, displayName: state.folderName == opening.lastPathComponent ? nil : state.folderName, answer: .thisFolder)
+        await open(opening, displayName: givenName, answer: .thisFolder)
     }
 
     private func looked(folders: Int, photos: Int, own: Int, generation mine: Int) {
@@ -2076,11 +2081,11 @@ final class ProgressThrottle: Sendable {
 
 extension WindowModel: ExportClaims {
     func claimExportTarget(_ target: URL) -> String? {
-        app.claim(target, .exportTarget, for: self).map { Self.inUse(target.lastPathComponent, $0) }
+        app.claim(target, .exportTarget, for: self).map { Self.inUse(FolderName.of(target), $0) }
     }
 
     func exportTargetInUse(_ target: URL) async -> String? {
-        await sameFolderClaimedEarlier(target, .exportTarget).map { Self.inUse(target.lastPathComponent, $0) }
+        await sameFolderClaimedEarlier(target, .exportTarget).map { Self.inUse(FolderName.of(target), $0) }
     }
 
     func releaseExportTarget() { app.release(.exportTarget, for: self) }

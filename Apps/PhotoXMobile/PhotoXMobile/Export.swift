@@ -498,7 +498,7 @@ final class ExportModel {
                     nameThem()
                 }
             case .failure(let error):
-                targetProblem = "Couldn’t read \(target.lastPathComponent): \(String(cString: strerror(error.code)))."
+                targetProblem = "Couldn’t read \(FolderName.of(target)): \(String(cString: strerror(error.code)))."
             }
             rebuild()
         }
