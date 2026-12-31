@@ -137,13 +137,15 @@ final class LayoutTests: XCTestCase {
             let f = app.windows.firstMatch.frame
             return f.width > f.height ? "landscape" : "portrait"
         }
-        XCUIDevice.shared.orientation = orientation
         let window = app.windows.firstMatch
         let wantWide = orientation.isLandscape
-        for _ in 0 ..< 40 {
-            let f = window.frame
-            if (f.width > f.height) == wantWide { break }
-            Thread.sleep(forTimeInterval: 0.1)
+        // A turn asked for while the last one still settles can be lost on
+        // a busy Mac: back to how it was and once more.
+        for again in [false, true] {
+            if again { XCUIDevice.shared.orientation = orientation.isLandscape ? .portrait : .landscapeLeft }
+            XCUIDevice.shared.orientation = orientation
+            for _ in 0 ..< 40 where (window.frame.width > window.frame.height) != wantWide { Thread.sleep(forTimeInterval: 0.1) }
+            if (window.frame.width > window.frame.height) == wantWide { break }
         }
         let f = window.frame
         XCTAssertEqual(f.width > f.height, wantWide, "window didn't turn \(orientation.isLandscape ? "landscape" : "portrait"): \(f)")
