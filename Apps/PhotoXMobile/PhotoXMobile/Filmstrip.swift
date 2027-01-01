@@ -127,7 +127,7 @@ struct Filmstrip: View {
                       mark: (WindowModel.Shoot.BurstMark, (leading: CGFloat, trailing: CGFloat))?) -> some View {
         let photo = model.photos[position]
         let score = app.score(of: photo)
-        let marks = app.settings.filmstripMarks
+        let marks = app.settings.filmstripMarks && !app.zen
         return Color(white: 0.15)
             .overlay {
                 if let image = app.thumbnails.image(for: photo) {

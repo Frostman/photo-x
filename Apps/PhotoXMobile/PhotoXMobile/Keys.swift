@@ -20,6 +20,7 @@ enum ViewerCommand: Equatable {
     case toggleDetails
     case toggleAFOverlay
     case toggleFilmstrip
+    case toggleZen
     /// Space: Fit ↔ 100% on a photo, play or pause on a video clip.
     case toggleZoom
     /// Z: Fit ↔ 100% on both.
@@ -53,7 +54,7 @@ enum ViewerCommand: Equatable {
     static let all: [ViewerCommand] = ratingCommands + labelCommands
         + [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .burst(1), .burst(-1),
            .nextUnrated, .previousUnrated, .jump, .grid]
-        + [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .zoom] + clipCommands + [.help]
+        + [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZen, .toggleZoom, .zoom] + clipCommands + [.help]
 
     /// Stable name, carried by the menu-bar item.
     var id: String {
@@ -75,6 +76,7 @@ enum ViewerCommand: Equatable {
         case .toggleDetails: "details"
         case .toggleAFOverlay: "afOverlay"
         case .toggleFilmstrip: "filmstrip"
+        case .toggleZen: "zen"
         case .toggleZoom: "zoom"
         case .zoom: "zoomOnly"
         case .frame(let n): "frame\(n)"
@@ -110,6 +112,7 @@ enum ViewerCommand: Equatable {
         case .toggleDetails: "Details"
         case .toggleAFOverlay: "AF Overlay"
         case .toggleFilmstrip: "Filmstrip"
+        case .toggleZen: "Zen"
         case .toggleZoom: "Fit / 100%, or Play Video"
         case .zoom: "Fit / 100%"
         case .frame(let n): n > 0 ? "Next Frame" : "Previous Frame"
@@ -141,6 +144,7 @@ enum ViewerCommand: Equatable {
         case .toggleDetails: "I"
         case .toggleAFOverlay: "A"
         case .toggleFilmstrip: "T"
+        case .toggleZen: "H"
         case .toggleZoom: "Space"
         case .zoom: "Z"
         case .frame(let n): n > 0 ? "." : ","
@@ -196,7 +200,7 @@ struct KeyPress: Equatable {
 /// Latin letter (a Russian layout's R key types "к").
 enum KeyMap {
     enum HID {
-        static let a = 0x04, g = 0x0A, i = 0x0C, j = 0x0D, m = 0x10, r = 0x15, t = 0x17, z = 0x1D
+        static let a = 0x04, g = 0x0A, h = 0x0B, i = 0x0C, j = 0x0D, m = 0x10, r = 0x15, t = 0x17, z = 0x1D
         static let comma = 0x36, period = 0x37
         /// 1…9 are 0x1E…0x26; 0 is 0x27.
         static let one = 0x1E, zero = 0x27
@@ -239,6 +243,7 @@ enum KeyMap {
         case "i": return .toggleDetails
         case "a": return .toggleAFOverlay
         case "t": return .toggleFilmstrip
+        case "h": return .toggleZen
         case "j": return .jump
         case "z": return .zoom
         case "m": return .toggleSound
@@ -268,7 +273,7 @@ enum KeyMap {
     private static func character(_ key: KeyPress) -> String? {
         let typed = key.base.lowercased()
         if typed.count == 1, typed.unicodeScalars.allSatisfy(\.isASCII) { return typed }
-        return [HID.r: "r", HID.g: "g", HID.i: "i", HID.a: "a", HID.t: "t", HID.j: "j", HID.z: "z", HID.m: "m",
+        return [HID.r: "r", HID.g: "g", HID.h: "h", HID.i: "i", HID.a: "a", HID.t: "t", HID.j: "j", HID.z: "z", HID.m: "m",
                 HID.openBracket: "[", HID.closeBracket: "]", HID.comma: ",", HID.period: "."][key.code]
     }
 }
@@ -331,6 +336,7 @@ enum ViewerKeyCommands {
         case .toggleDetails: ("i", [])
         case .toggleAFOverlay: ("a", [])
         case .toggleFilmstrip: ("t", [])
+        case .toggleZen: ("h", [])
         case .toggleZoom: (" ", [])
         case .zoom: ("z", [])
         case .frame(let n): (n > 0 ? "." : ",", [])

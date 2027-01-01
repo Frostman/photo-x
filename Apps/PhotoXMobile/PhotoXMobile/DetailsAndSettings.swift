@@ -611,7 +611,9 @@ struct DetailsPanel: View {
             if let raw { rawButton(raw) }
             quickToggle("AF overlay", "viewfinder", isOn: $settings.showAFOverlay, id: "details.afToggle")
                 .tourTarget(.afToggle)
+                .disabled(app.zen)   // Zen hides both whatever they say
             quickToggle("Exposure pill", "camera.aperture", isOn: $settings.showExposurePill, id: "details.exposureToggle")
+                .disabled(app.zen)
             quickToggle("Filmstrip", "rectangle.split.3x1", isOn: $settings.showFilmstrip, id: "details.filmstripToggle")
             Button("Settings", systemImage: "gearshape") { openSettings() }
                 .labelStyle(.iconButton)

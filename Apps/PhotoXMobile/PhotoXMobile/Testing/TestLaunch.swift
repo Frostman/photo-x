@@ -87,6 +87,8 @@ import UniformTypeIdentifiers
 ///   go in a file on simulators only; a device keeps them in memory.)
 /// - `-PhotoXIconDelay <seconds>`: the start screen waits this long (not
 ///   1 s) before it changes the app icon (time to open a sheet first).
+/// - `-PhotoXWidth <points>`: the app in a strip this wide in the middle of
+///   the screen, for iPhones narrower than the test simulators' (375, 402).
 /// - `-PhotoXSmallSpeedTest YES`: a server's speed test writes small files
 ///   (the test server is slow), every setting and round as usual.
 enum TestLaunch {
@@ -148,6 +150,8 @@ enum TestLaunch {
         /// `-PhotoXIconDelay`, in seconds (0 ... 60).
         var iconDelay: Int?
         var smallSpeedTest = false
+        /// `-PhotoXWidth`, in points.
+        var width: CGFloat?
     }
 
     static func parse(_ arguments: [String]) -> Options {
@@ -218,6 +222,8 @@ enum TestLaunch {
                 options.smallSpeedTest = value == "YES" || value == "1" || value == "true"
             case "-PhotoXIconDelay":
                 options.iconDelay = value.flatMap { Int($0) }.flatMap { (0 ... 60).contains($0) ? $0 : nil }
+            case "-PhotoXWidth":
+                options.width = value.flatMap { Double($0) }.flatMap { (300 ... 2000).contains($0) ? CGFloat($0) : nil }
             default:
                 break
             }

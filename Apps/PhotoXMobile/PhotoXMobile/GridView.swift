@@ -38,6 +38,9 @@ struct GridView: View {
     @State private var showingDays = false
     @State private var showingFolders = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The closed Duo: its column holds six items, which a shoot with
+    /// bursts already needs.
+    @State private var smallDuo = false
     /// The side of the screen the iPhone Duo's column is on (nil: none, and
     /// the header keeps its own buttons).
     @Environment(\.barColumn) private var column
@@ -82,7 +85,7 @@ struct GridView: View {
                             let mark = stacked ? full.map { WindowModel.Shoot.BurstMark(joinsPrevious: false, joinsNext: false, frame: 1, count: $0.count) } : full
                             Tile(photo: photo, score: shoot.scores[photo.id] ?? photo.score, image: model.thumbnails.image(for: photo),
                                  isLastViewed: photo.id == lastViewedTile, burst: mark.map { ($0.frame, $0.count) }, stacked: stacked,
-                                 saveState: model.tileSaveState(photo.id, stacked: stacked), name: shoot.names.name(photo.photo))
+                                 saveState: model.tileSaveState(photo.id, stacked: stacked), name: shoot.names.name(photo.photo), zen: model.zen)
                                 .onTapGesture {
                                     let longSide = Int(max(geo.size.width, geo.size.height) * displayScale)
                                     model.openViewer(at: photo.id, screenPixels: longSide)
@@ -211,6 +214,7 @@ struct GridView: View {
         }
         // Close shoot while scores are still saving: over everything, the grid dimmed.
         .overlay { if model.closePrompt != nil { ClosePromptCard() } }
+        .onGeometryChange(for: Bool.self) { max($0.size.width, $0.size.height) < 700 } action: { smallDuo = $0 }
         .occlusionInsets(column) { occlusion = $0 }
         .toolbar { columnItems }
         .columnBarVisibility(column)
@@ -262,8 +266,16 @@ struct GridView: View {
             }
             ToolbarItem(placement: .bottomBar) { FilterButton(shoot: shoot, inColumn: true).disabled(asking) }
                 .visibilityPriority(.high)
+            if !zenInHeader {
+                ToolbarItem(placement: .bottomBar) { ZenButton(inColumn: true) }
+                    .visibilityPriority(.high)
+            }
         }
     }
+
+    /// With a column: Zen in the header where the column has no room for it
+    /// (large text, the closed Duo), so nothing goes into "…" for it.
+    private var zenInHeader: Bool { column != nil && (typeSize.isAccessibilitySize || smallDuo) }
 
     /// Folds the folders `ids` away and opens the others. The divider at the
     /// top, or the one over the photo there, stays in view.
@@ -299,6 +311,7 @@ struct GridView: View {
         let viewButtons = HStack(spacing: 8) {
             burstButton
             FilterButton(shoot: shoot)
+            ZenButton()
             Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
@@ -319,14 +332,17 @@ struct GridView: View {
         }
         // In the Duo's column instead, where it shows one.
         let buttons = column == nil
-        let close = HStack(spacing: 8) { if buttons { viewButtons; shootButtons } }
+        let close = HStack(spacing: 8) {
+            if buttons { viewButtons; shootButtons } else if zenInHeader { ZenButton() }
+        }
         // Counted once per render; the layouts below may try several.
         let counts = shoot.stats
         // After the counts the save status, in a slot of fixed width (it
         // never moves or wraps anything when it changes), then the folders.
         // On a row too narrow for all of it at full size (nothing squeezed)
         // those two go under the counts, whatever the status says.
-        let line = ShootStats(shoot: shoot, stats: counts, filtering: model.filterBarOpen || shoot.filter.isActive)
+        let line = ShootStats(shoot: shoot, stats: counts, filtering: model.filterBarOpen || shoot.filter.isActive,
+                              zen: model.zen)
         let folders = model.dividers
         let allFolded = folders.count > 1 && model.allFolded(folders, of: shoot)
         let foldAll = Group { if folders.count > 1 { FoldAll(groups: folders, allFolded: allFolded, fold: fold).fixedSize() } }
@@ -352,8 +368,8 @@ struct GridView: View {
         VStack(alignment: .leading, spacing: 8) {
             if typeSize.isAccessibilitySize {
                 // Large text: the buttons get their own row.
-                chip
-                // Two rows when six buttons don't fit across.
+                if buttons { chip } else { HStack(spacing: 8) { chip; Spacer(minLength: 0); ZenButton() } }
+                // Two rows when all the buttons don't fit across.
                 if buttons {
                     ViewThatFits(in: .horizontal) {
                         HStack { Spacer(); close }
@@ -366,7 +382,9 @@ struct GridView: View {
                 stats
             } else {
                 // One row when it fits, else the stats under the chip, else
-                // (a narrow phone) the buttons on a row of their own.
+                // (a narrow phone) the buttons on a row of their own, else
+                // (narrower still) half of them beside the chip. Only the
+                // buttons decide between the last two: a long name is cut.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { chip; stats; Spacer(minLength: 0); close }
                     VStack(alignment: .leading, spacing: 8) {
@@ -374,8 +392,13 @@ struct GridView: View {
                         stats
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        chip
-                        HStack { Spacer(); close }
+                        chip.frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        HStack { Spacer(minLength: 0); close }
+                        stats.frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) { chip; Spacer(minLength: 0); if buttons { shootButtons.fixedSize() } else { close } }
+                        if buttons { HStack { Spacer(minLength: 0); viewButtons } }
                         stats
                     }
                 }
@@ -418,6 +441,8 @@ struct ShootStats: View {
     /// that "5 of 300" can take, so that no filter picked there wraps or
     /// moves anything.
     var filtering: Bool
+    /// Zen: the scores' counts are hidden, in their room.
+    var zen = false
 
     var body: some View {
         // One line, or two when even that doesn't fit (large text).
@@ -444,7 +469,11 @@ struct ShootStats: View {
             ShownCount(shoot: shoot)
         } else {
             MediaCounts(photos: photos, clips: shoot.clips, spacing: 14, quietIcons: true, keepsRoom: filtering)
-                .accessibilityHidden(true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(ClipText.count(photos: photos, clips: shoot.clips))
+                .accessibilityIdentifier("shoot.total")
+                // Said with the scores, unless Zen hides those.
+                .accessibilityHidden(!zen)
         }
     }
 
@@ -458,6 +487,7 @@ struct ShootStats: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityIdentifier("shoot.stats")
+        .hiddenInPlace(zen)
     }
 
     struct StatLabel: LabelStyle {
@@ -551,8 +581,11 @@ struct Tile: View {
     var saveState: SaveState? = nil
     /// What it's called on screen (`ShootNames`).
     var name: String
+    /// Zen: just the photo, no score or RAW mark (its save state still shows).
+    var zen = false
 
     var body: some View {
+        let score = zen ? Score.none : score
         Color(white: 0.12)
             .aspectRatio(3 / 2, contentMode: .fit)
             .overlay {
@@ -604,7 +637,7 @@ struct Tile: View {
             }
             .animation(.easeInOut(duration: 0.3), value: saveState)
             .overlay(alignment: .topLeading) {
-                if photo.photo.compressed == nil, photo.photo.clip == nil {
+                if !zen, photo.photo.compressed == nil, photo.photo.clip == nil {
                     // Below a burst's count, which hangs over this corner.
                     Text("RAW").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
                         .background(.black.opacity(0.6), in: .rect(cornerRadius: 3)).foregroundStyle(.white).padding(4)

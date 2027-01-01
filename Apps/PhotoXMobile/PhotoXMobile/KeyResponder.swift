@@ -238,7 +238,7 @@ struct KeyboardHelp: View {
         ("Rating", ViewerCommand.ratingCommands),
         ("Label", ViewerCommand.labelCommands),
         ("Go", [.step(1), .step(-1), .step(10), .step(-10), .first, .last, .nextUnrated, .previousUnrated, .jump, .grid]),
-        ("View", [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .zoom, .help]),
+        ("View", [.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZen, .toggleZoom, .zoom, .help]),
         ("Video", ViewerCommand.clipCommands),
     ]
 
@@ -268,9 +268,9 @@ struct KeyboardHelp: View {
 
 /// The viewer's commands in the iPad menu bar (Photo, Go, View, Help).
 /// The items carry no shortcuts: each key has one owner, the viewer's key
-/// responder, which the items call. Outside the viewer they do nothing
-/// (not dimmed: whether a menu's enabled state follows the model is
-/// unverified, and a stuck-disabled menu would be worse).
+/// responder, which the items call. Outside the viewer only Zen
+/// works (the others aren't dimmed: whether a menu's enabled state follows
+/// the model is unverified, and a stuck-disabled menu would be worse).
 struct ViewerMenuCommands: Commands {
     /// The front window's model (nil: no PhotoX window in front).
     @FocusedValue(\.windowModel) private var model
@@ -289,7 +289,7 @@ struct ViewerMenuCommands: Commands {
             items([.grid])
         }
         CommandGroup(before: .toolbar) {
-            items([.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZoom, .zoom])
+            items([.toggleDetails, .toggleAFOverlay, .toggleFilmstrip, .toggleZen, .toggleZoom, .zoom])
             Divider()
             items(ViewerCommand.clipCommands)
         }
@@ -301,10 +301,19 @@ struct ViewerMenuCommands: Commands {
     private func items(_ commands: [ViewerCommand]) -> some View {
         ForEach(commands, id: \.id) { command in
             if let on = isOn(command) {
-                Toggle(title(command), isOn: Binding(get: { on }, set: { _ in model?.viewerKeys?.runFromMenu(command) }))
+                Toggle(title(command), isOn: Binding(get: { on }, set: { _ in run(command) }))
             } else {
-                Button(title(command)) { model?.viewerKeys?.runFromMenu(command) }
+                Button(title(command)) { run(command) }
             }
+        }
+    }
+
+    /// Zen works from the grid too.
+    private func run(_ command: ViewerCommand) {
+        if command == .toggleZen, let model, model.viewer == nil {
+            model.toggleZen()
+        } else {
+            model?.viewerKeys?.runFromMenu(command)
         }
     }
 
@@ -319,6 +328,7 @@ struct ViewerMenuCommands: Commands {
         case .toggleDetails: model?.detailsOpen ?? false
         case .toggleAFOverlay: model?.settings.showAFOverlay ?? false
         case .toggleFilmstrip: model?.settings.showFilmstrip ?? false
+        case .toggleZen: model?.zen ?? false
         default: nil
         }
     }

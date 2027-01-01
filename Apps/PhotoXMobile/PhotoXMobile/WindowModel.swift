@@ -380,7 +380,7 @@ final class WindowModel {
         _ = await scoringTail?.value
         guard mine == generation, case .shoot(let before) = screen, viewer == nil, export == nil, closePrompt == nil,
               before.folder != demoSession else { return }
-        let last = lastViewed, collapsed = burstsCollapsed, bar = filterBarOpen, dividers = byFolder, away = folded
+        let last = lastViewed, collapsed = burstsCollapsed, bar = filterBarOpen, dividers = byFolder, away = folded, wasZen = zen
         // What it was opened as, without asking again.
         await open(before.folder, displayName: givenName,
                    answer: before.index.tree == nil ? .thisFolder : .withSubfolders)
@@ -396,6 +396,7 @@ final class WindowModel {
         lastViewed = last
         burstsCollapsed = collapsed
         filterBarOpen = bar
+        zen = wasZen
     }
 
     /// The open shoot's folder, if any.
@@ -437,7 +438,8 @@ final class WindowModel {
         set { settings.defaultLabel = newValue }
     }
     var nextPhotoAfterRating: Bool { settings.nextPhotoAfterRating }
-    var showAFOverlay: Bool { settings.showAFOverlay }
+    /// Not in Zen, whatever the setting says.
+    var showAFOverlay: Bool { settings.showAFOverlay && !zen }
     /// The details panel stays open across photos until closed.
     var detailsOpen = false
     /// The side of the iPhone Duo's column of toolbar items, as the grid
@@ -506,6 +508,7 @@ final class WindowModel {
         tv.clear()
         filterBarOpen = false
         burstsCollapsed = false
+        zen = false
         byFolder = false
         folded = []
         gridJump = nil
@@ -842,6 +845,7 @@ final class WindowModel {
         // Not while Close asks (it's about the grid's shoot, and may close it).
         guard case .shoot(let shoot) = screen, closePrompt == nil else { return }
         lastViewed = id
+        zenPhotoOnly = false
         tv.willShow(id)
         // A TV picture bigger than this screen: photos decoded for it.
         viewer = ViewerModel(folder: shoot.folder, photos: shoot.index.photos, bursts: shoot.bursts, startAt: id, names: shoot.names, fs: fileSystem,
@@ -918,6 +922,27 @@ final class WindowModel {
     var burstsCollapsed = false {
         didSet { if burstsCollapsed != oldValue { expandedBursts = [] } }
     }
+    /// Zen: the grid and viewer show only the photos, without their scores,
+    /// and nothing rates them. What isn't saved yet, and errors, still show.
+    /// View only: scores, the filter, saving and Export don't change. Off
+    /// again with each new shoot, so scores never seem to be gone from one.
+    var zen = false {
+        didSet { if zen != oldValue { zenPhotoOnly = false } }
+    }
+    /// In Zen a tap on the viewer's photo hides its controls too.
+    var zenPhotoOnly = false
+
+    /// Not during the tour (its steps need the scores and buttons), nor
+    /// while Close asks or Export is open.
+    var canToggleZen: Bool {
+        guard case .shoot = screen else { return false }
+        return tour == nil && closePrompt == nil && export == nil
+    }
+
+    func toggleZen() {
+        if canToggleZen { zen.toggle() }
+    }
+
     /// Bursts opened in place while collapsed (by index into the bursts).
     var expandedBursts: Set<Int> = []
 

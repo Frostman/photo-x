@@ -103,6 +103,7 @@ private struct WindowContent: View {
     var body: some View {
         RootView()
             #if DEBUG
+            .frame(width: TestLaunch.current.width)
             .overlay(alignment: .topLeading) { TestSnapshotView() }
             .task {
                 if await TestLaunch.apply(to: model) {

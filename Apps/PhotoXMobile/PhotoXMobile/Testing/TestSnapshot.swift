@@ -53,6 +53,9 @@ struct TestSnapshot: Codable, Equatable {
     var showAFOverlay: Bool?
     var showExposurePill: Bool?
     var showFilmstrip: Bool?
+    /// Zen, and its photo alone after a tap in the viewer.
+    var zen: Bool?
+    var zenPhotoOnly: Bool?
     var detailsOpen: Bool?
     /// The iPhone Duo's column of toolbar items: "leading", "trailing", or nil (none).
     var barColumn: String?
@@ -291,6 +294,8 @@ struct TestSnapshot: Codable, Equatable {
                 + shoot.filter.labels.map { "label:\($0?.rawValue ?? "none")" }).sorted().joined(separator: ",")
             filterDays = shoot.filter.days.map { $0?.description ?? "none" }.sorted().joined(separator: ",")
             filterBarOpen = model.filterBarOpen
+            zen = model.zen
+            zenPhotoOnly = model.zenPhotoOnly
             filterFolders = shoot.filter.folders.sorted().joined(separator: ",")
             sections = model.gridSections(of: shoot).map { "\($0.group?.id ?? "-"):\($0.photos.count)" }.joined(separator: ",")
             folded = model.folded.sorted().joined(separator: ",")

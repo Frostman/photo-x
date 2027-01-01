@@ -208,6 +208,10 @@ final class LayoutTests: XCTestCase {
     /// turned), tabletop (half open, portrait) or closed.
     private var duoPose: String { ProcessInfo.processInfo.environment["PHOTOX_DUO_POSE"] ?? "open" }
 
+    /// The grid's Zen button: in the column, but the header on the closed
+    /// Duo, whose column has no room for it.
+    private var zenInColumn: [String] { duoPose == "closed" ? [] : ["zen.button"] }
+
     /// The Duo is in the pose this run is for: fail rather than quietly
     /// test another (open and tabletop windows are the same size, so the
     /// app's hinge says which).
@@ -328,7 +332,7 @@ final class LayoutTests: XCTestCase {
         for o in orientations {
             let name = rotate(app, o)
             // The bar scrolls sideways on narrow screens: its first buttons.
-            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "shoot.stats",
+            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "zen.button", "shoot.stats",
                                 "shoot.shown", "filter.days", "filter.kind.rejected", "filter.kind.unrated"], "grid \(name)")
             XCTAssertTrue(element(app, "grid.tile.DSC00001").isHittable, "first tile (grid \(name))")
             let side = try barColumn(app)
@@ -336,7 +340,7 @@ final class LayoutTests: XCTestCase {
             if let side {
                 // The Duo: the header's buttons are the column's items, and
                 // the thumbnails stop at it.
-                checkInColumn(app, ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.filter"], side, "grid \(name)")
+                checkInColumn(app, ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.filter"] + zenInColumn, side, "grid \(name)")
                 let strip = columnStrip(app, side)
                 let tiles = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'grid.tile.'"))
                 // Every tile clear of the column, so all of each can be tapped.
@@ -353,6 +357,25 @@ final class LayoutTests: XCTestCase {
                 XCTAssertTrue(element(app, "export.close").waitForNonExistence(timeout: 5))
             }
             screenshot(app, "grid-\(name)")
+        }
+    }
+
+    /// A shoot with bursts has one button more: all of them on screen, in
+    /// the Duo's column too.
+    @MainActor
+    func testGridWithBurstsBothWays() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:24", "-PhotoXFixtureBursts", "YES"]
+        app.launch()
+        XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 20))
+        checkDuoIsOpen(app)
+        for o in orientations {
+            let name = rotate(app, o)
+            let side = try barColumn(app)
+            screenshot(app, "grid-bursts-\(name)")
+            let buttons = ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.bursts", "grid.filter"]
+            checkControls(app, buttons + ["zen.button", "location.chip", "shoot.stats"], "bursts grid \(name)")
+            if let side { checkInColumn(app, buttons + zenInColumn, side, "bursts grid \(name)") }
         }
     }
 
@@ -375,10 +398,11 @@ final class LayoutTests: XCTestCase {
             XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
             let hand = leftHanded ? "left" : "right"
             // sample/ is read-only, so the reason shows above the buttons.
-            let controls = ["viewer.close", "viewer.details", "viewer.share", "viewer.info", "viewer.exposure",
-                            "score.pill", "rating.star", "rating.label", "rating.reject",
+            let controls = ["viewer.close", "viewer.details", "viewer.share", "zen.button", "viewer.info", "viewer.exposure",
+                            "viewer.position", "score.pill", "rating.star", "rating.label", "rating.reject",
                             "rating.blockedReason"]
-            for o in orientations {
+            // And back, after the wide row.
+            for o in orientations + (isDuo ? [] : [.portrait]) {
                 let name = rotate(app, o)
                 let window = settledWindow(app)
                 checkControls(app, controls, "viewer \(name) \(hand)")
@@ -395,10 +419,16 @@ final class LayoutTests: XCTestCase {
                 if let side {
                     // The Duo: Grid, Details and Share are the column's
                     // items, the rating buttons just inside it.
-                    checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share"], side, "viewer \(name) \(hand)")
+                    checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share", "zen.button"], side, "viewer \(name) \(hand)")
                     if !leftHanded {
                         checkBesideColumn(app, ["rating.label", "rating.star", "rating.reject"], side, "viewer \(name) \(hand)")
                     }
+                }
+                if side == nil, window.width >= 700, window.width < 1000, window.height > 700 {
+                    // An iPad upright: the strip between the buttons and the
+                    // score, however wide the row was before the turn.
+                    let strip = element(app, "viewer.filmstrip").frame, close = element(app, "viewer.close").frame
+                    XCTAssertEqual(strip.maxY, close.maxY, accuracy: 1, "the strip beside the buttons (\(name))")
                 }
                 XCTAssertTrue(element(app, "viewer.info").label.hasPrefix("DSC04176"), "same photo after turning (\(name))")
                 // Fitted: the image fills one side of the window and stays inside it.
@@ -486,7 +516,7 @@ final class LayoutTests: XCTestCase {
         checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share", "rating.label", "rating.star", "rating.reject"], side,
                       "viewer \(name) in column")
         checkControls(app, ["viewer.close", "viewer.details", "viewer.share", "rating.label", "rating.star", "rating.reject",
-                            "score.pill", "viewer.position"], "viewer \(name) in column")
+                            "score.pill", "viewer.position", "zen.button"], "viewer \(name) in column")
         XCTAssertTrue(element(app, "rating.star").label.contains("3"), element(app, "rating.star").label)
         screenshot(app, "viewer-\(name)-in-column")
 
@@ -617,7 +647,7 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 30))
         for o in orientations {
             let name = rotate(app, o)
-            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "shoot.stats", "shoot.shown",
+            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "zen.button", "shoot.stats", "shoot.shown",
                                 "filter.days"],
                           "large text grid \(name)")
             screenshot(app, "large-grid-\(name)")
@@ -629,7 +659,7 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
         for o in orientations {
             let name = rotate(app, o)
-            let viewerControls = ["viewer.close", "viewer.details", "viewer.share", "viewer.info", "viewer.exposure", "viewer.position",
+            let viewerControls = ["viewer.close", "viewer.details", "viewer.share", "zen.button", "viewer.info", "viewer.exposure", "viewer.position",
                                   "score.pill", "rating.star", "rating.label", "rating.reject", "rating.blockedReason"]
             if isDuo && duoPose == "closed" {
                 // Known: closed and turned, with the column on the left, the
