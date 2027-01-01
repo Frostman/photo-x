@@ -484,7 +484,7 @@ struct LabsView: View {
         } header: {
             Text("Card check")
         } footer: {
-            Text("To see what stays when the camera formats a card: choose the card itself as the folder, read it, format it in the camera, record a photo and a short video, then read it again under the same name. Only reads; nothing is written on the card. Readings stay on this device. Shared text includes the card’s IDs, and the camera’s ID for it.")
+            Text("To see what stays when the camera formats a card: choose the card itself as the folder, read it, format it in the camera, record a photo and a short video, then read it again under the same name. Formatting erases everything on a card: use a spare one, or copy it first. Only reads; nothing is written on the card. Readings stay on this device. Shared text includes the card’s IDs, and the camera’s ID for it.")
         }
     }
 
