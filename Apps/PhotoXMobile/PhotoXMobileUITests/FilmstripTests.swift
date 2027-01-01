@@ -64,7 +64,7 @@ final class FilmstripTests: XCTestCase {
         if strip.frame.minX > close.frame.maxX {
             XCTAssertEqual(strip.frame.maxY, close.frame.maxY, accuracy: 1, "between the buttons, bottoms in line")
             let pill = app.descendants(matching: .any)["viewer.position"]
-            if app.barColumn == nil, app.windows.firstMatch.frame.width < 1000 {
+            if app.barColumn == nil, app.windows.firstMatch.frame.width < 620 {
                 XCTAssertLessThan(pill.frame.maxY, close.frame.minY, "the position pill above the buttons")
             } else {
                 XCTAssertEqual(pill.frame.maxY, close.frame.maxY, accuracy: 1, "the position pill's bottom too")

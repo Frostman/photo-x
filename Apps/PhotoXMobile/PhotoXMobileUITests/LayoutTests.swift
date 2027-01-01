@@ -208,23 +208,6 @@ final class LayoutTests: XCTestCase {
     /// turned), tabletop (half open, portrait) or closed.
     private var duoPose: String { ProcessInfo.processInfo.environment["PHOTOX_DUO_POSE"] ?? "open" }
 
-    /// The closed Duo's column holds six items: with more (bursts) or bigger
-    /// ones, Settings is in its "…" menu, and opens from there.
-    @MainActor
-    private func checkSettingsInOverflow(_ app: XCUIApplication, _ where: String) {
-        XCTAssertFalse(element(app, "grid.settings").exists && element(app, "grid.settings").isHittable, "Settings fits (\(`where`))")
-        let more = app.buttons["More"].firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 5), "the column's … button (\(`where`))")
-        more.tap()
-        let item = app.buttons["Settings"].firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "Settings in the … menu (\(`where`))")
-        item.tap()
-        let done = app.buttons["Done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 5), "Settings opens (\(`where`))")
-        done.tap()
-        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
-    }
-
     /// The Duo is in the pose this run is for: fail rather than quietly
     /// test another (open and tabletop windows are the same size, so the
     /// app's hinge says which).
@@ -345,7 +328,7 @@ final class LayoutTests: XCTestCase {
         for o in orientations {
             let name = rotate(app, o)
             // The bar scrolls sideways on narrow screens: its first buttons.
-            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "zen.button", "shoot.stats",
+            checkControls(app, ["shoot.close", "location.chip", "grid.more", "grid.filter", "shoot.stats",
                                 "shoot.shown", "filter.days", "filter.kind.rejected", "filter.kind.unrated"], "grid \(name)")
             XCTAssertTrue(element(app, "grid.tile.DSC00001").isHittable, "first tile (grid \(name))")
             let side = try barColumn(app)
@@ -353,7 +336,7 @@ final class LayoutTests: XCTestCase {
             if let side {
                 // The Duo: the header's buttons are the column's items, and
                 // the thumbnails stop at it.
-                checkInColumn(app, ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.filter", "zen.button"], side, "grid \(name)")
+                checkInColumn(app, ["shoot.close", "grid.more", "grid.export", "tv.button", "grid.filter"], side, "grid \(name)")
                 let strip = columnStrip(app, side)
                 let tiles = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'grid.tile.'"))
                 // Every tile clear of the column, so all of each can be tapped.
@@ -386,12 +369,20 @@ final class LayoutTests: XCTestCase {
             let name = rotate(app, o)
             let side = try barColumn(app)
             screenshot(app, "grid-bursts-\(name)")
-            let closed = duoPose == "closed"
-            let buttons = ["shoot.close", "grid.export", "grid.bursts", "grid.filter", "zen.button"]
-                + (closed ? [] : ["grid.settings", "tv.button"])
+            let buttons = ["shoot.close", "grid.more", "grid.export", "tv.button", "grid.bursts", "grid.filter"]
             checkControls(app, buttons + ["location.chip", "shoot.stats"], "bursts grid \(name)")
             if let side { checkInColumn(app, buttons, side, "bursts grid \(name)") }
-            if closed { checkSettingsInOverflow(app, "bursts grid \(name)") }
+            // Zen and Settings open from the "…", in the column too.
+            app.tapGridMenu("grid.zen")
+            XCTAssertTrue(element(app, "shoot.total").waitForExistence(timeout: 5), "Zen on (\(name))")
+            screenshot(app, "grid-bursts-zen-\(name)")
+            app.tapGridMenu("grid.zen")
+            XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 5), "Zen off (\(name))")
+            app.tapGridMenu("grid.settings")
+            let done = app.buttons["Done"].firstMatch
+            XCTAssertTrue(done.waitForExistence(timeout: 5), "Settings (\(name))")
+            done.tap()
+            XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         }
     }
 
@@ -414,7 +405,7 @@ final class LayoutTests: XCTestCase {
             XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
             let hand = leftHanded ? "left" : "right"
             // sample/ is read-only, so the reason shows above the buttons.
-            let controls = ["viewer.close", "viewer.details", "viewer.share", "zen.button", "viewer.info", "viewer.exposure",
+            let controls = ["viewer.close", "viewer.details", "viewer.share", "viewer.info", "viewer.exposure",
                             "viewer.position", "score.pill", "rating.star", "rating.label", "rating.reject",
                             "rating.blockedReason"]
             // And back, after the wide row.
@@ -435,13 +426,13 @@ final class LayoutTests: XCTestCase {
                 if let side {
                     // The Duo: Grid, Details and Share are the column's
                     // items, the rating buttons just inside it.
-                    checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share", "zen.button"], side, "viewer \(name) \(hand)")
+                    checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share"], side, "viewer \(name) \(hand)")
                     if !leftHanded {
                         checkBesideColumn(app, ["rating.label", "rating.star", "rating.reject"], side, "viewer \(name) \(hand)")
                     }
                 }
-                if side == nil, window.width >= 700, window.width < 1000, window.height > 700 {
-                    // An iPad upright: the strip between the buttons and the
+                if side == nil, window.width >= 800, window.width < 1000, window.height > 700 {
+                    // An iPad Pro upright: the strip between the buttons and the
                     // score, however wide the row was before the turn.
                     let strip = element(app, "viewer.filmstrip").frame, close = element(app, "viewer.close").frame
                     XCTAssertEqual(strip.maxY, close.maxY, accuracy: 1, "the strip beside the buttons (\(name))")
@@ -456,8 +447,8 @@ final class LayoutTests: XCTestCase {
                 let panel = element(app, "details.panel")
                 XCTAssertTrue(panel.waitForExistence(timeout: 5))
                 Thread.sleep(forTimeInterval: 0.6) // the photo shrinks with the panel
-                checkControls(app, ["details.rawToggle", "details.afToggle", "details.exposureToggle", "viewer.settings",
-                                    "rating.star", "rating.label", "rating.reject", "score.pill",
+                checkControls(app, ["details.rawToggle", "details.afToggle", "details.exposureToggle", "details.filmstripToggle",
+                                    "details.zenToggle", "viewer.settings", "rating.star", "rating.label", "rating.reject", "score.pill",
                                     "rating.blockedReason", "viewer.close", "viewer.details", "viewer.exposure"],
                               "details \(name) \(hand)")
                 // Docked, as in Photos: the photo and its controls sit beside
@@ -486,6 +477,57 @@ final class LayoutTests: XCTestCase {
         }
     }
 
+    /// In Zen a tap on the photo leaves only the photo: the Duo's column
+    /// goes too, in every pose, and another tap brings it back.
+    @MainActor
+    func testZenPhotoOnlyBothWays() throws {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path), "needs the local sample/ shoot")
+        let app = XCUIApplication()
+        app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", sample.path]
+        app.launch()
+        checkDuoIsOpen(app)
+        let tile = element(app, "grid.tile.DSC04176")
+        XCTAssertTrue(tile.waitForExistence(timeout: 30))
+        tile.tap()
+        let photo = element(app, "viewer.image")
+        XCTAssertTrue(photo.waitForExistence(timeout: 10))
+        app.tapZenInDetails()
+        XCTAssertTrue(element(app, "rating.star").waitForNonExistence(timeout: 5))
+        let controls = ["viewer.close", "viewer.details", "viewer.share", "viewer.position"]
+        for o in orientations {
+            let name = rotate(app, o)
+            checkControls(app, controls, "Zen \(name)")
+            let side = try barColumn(app), fitted = photo.frame
+            photo.tap()
+            Thread.sleep(forTimeInterval: 1)   // a tap waits for a second one, then they fade
+            for id in controls {
+                let e = element(app, id)
+                XCTAssertFalse(e.exists && e.isHittable, "\(id) still there (\(name))")
+            }
+            XCTAssertEqual(photo.frame, fitted, "the photo stays put (\(name))")
+            screenshot(app, "zen-photo-only-\(name)")
+            photo.tap()
+            Thread.sleep(forTimeInterval: 1)
+            checkControls(app, controls, "back \(name)")
+            if o == orientations.last {
+                // Turned while only the photo shows: the same as never hidden.
+                let there = element(app, "viewer.filmstrip").frame
+                photo.tap()
+                Thread.sleep(forTimeInterval: 1)
+                if !isDuo {
+                    rotate(app, .portrait)
+                    rotate(app, o)
+                }
+                photo.tap()
+                Thread.sleep(forTimeInterval: 1)
+                checkControls(app, controls, "back after a turn \(name)")
+                XCTAssertEqual(element(app, "viewer.filmstrip").frame, there, "the filmstrip's place (\(name))")
+            }
+            XCTAssertEqual(try barColumn(app), side, "the column's side (\(name))")
+            if let side { checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share"], side, "back \(name)") }
+        }
+    }
+
     /// "Rating buttons on iPhone Duo: In the column" (Settings): on the Duo,
     /// Label, Star and Reject are the column's items, a tap rates and a
     /// hold offers what a tap sets. Elsewhere the setting isn't offered and
@@ -502,7 +544,7 @@ final class LayoutTests: XCTestCase {
         checkColumnShows(app, side, "grid \(name)")
 
         // The setting, only where there's a column.
-        element(app, "grid.settings").tap()
+        app.tapGridMenu("grid.settings")
         XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 5))
         // Slowly down to it, or to the section after it (rows off screen
         // aren't there; a swipe would fling past both).
@@ -532,7 +574,7 @@ final class LayoutTests: XCTestCase {
         checkInColumn(app, ["viewer.close", "viewer.details", "viewer.share", "rating.label", "rating.star", "rating.reject"], side,
                       "viewer \(name) in column")
         checkControls(app, ["viewer.close", "viewer.details", "viewer.share", "rating.label", "rating.star", "rating.reject",
-                            "score.pill", "viewer.position", "zen.button"], "viewer \(name) in column")
+                            "score.pill", "viewer.position"], "viewer \(name) in column")
         XCTAssertTrue(element(app, "rating.star").label.contains("3"), element(app, "rating.star").label)
         screenshot(app, "viewer-\(name)-in-column")
 
@@ -634,7 +676,7 @@ final class LayoutTests: XCTestCase {
             XCTAssertTrue(element(app, "grid.folders.all").waitForExistence(timeout: 20))
             for o in orientations {
                 let name = rotate(app, o)
-                checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "shoot.stats", "grid.folders.count",
+                checkControls(app, ["shoot.close", "location.chip", "grid.more", "grid.filter", "shoot.stats", "grid.folders.count",
                                     "grid.folders.all", "grid.folder.0"], "\(text)folders \(name)")
                 screenshot(app, "\(text.isEmpty ? "" : "large-")folders-\(name)")
             }
@@ -663,13 +705,11 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 30))
         for o in orientations {
             let name = rotate(app, o)
-            let closed = isDuo && duoPose == "closed"
-            checkControls(app, ["shoot.close", "location.chip", "grid.filter", "zen.button", "shoot.stats", "shoot.shown",
-                                "filter.days"] + (closed ? [] : ["grid.settings"]),
+            checkControls(app, ["shoot.close", "location.chip", "grid.more", "grid.filter", "shoot.stats", "shoot.shown",
+                                "filter.days"],
                           "large text grid \(name)")
-            if let side = try barColumn(app) { checkInColumn(app, ["grid.filter", "zen.button"], side, "large text grid \(name)") }
+            if let side = try barColumn(app) { checkInColumn(app, ["grid.more", "grid.filter"], side, "large text grid \(name)") }
             screenshot(app, "large-grid-\(name)")
-            if closed { checkSettingsInOverflow(app, "large text grid \(name)") }
         }
         if !isDuo { rotate(app, .portrait) }
         let tile = element(app, "grid.tile.DSC04176")
@@ -678,7 +718,7 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(element(app, "viewer.image").waitForExistence(timeout: 10))
         for o in orientations {
             let name = rotate(app, o)
-            let viewerControls = ["viewer.close", "viewer.details", "viewer.share", "zen.button", "viewer.info", "viewer.exposure", "viewer.position",
+            let viewerControls = ["viewer.close", "viewer.details", "viewer.share", "viewer.info", "viewer.exposure", "viewer.position",
                                   "score.pill", "rating.star", "rating.label", "rating.reject", "rating.blockedReason"]
             if isDuo && duoPose == "closed" {
                 // Known: closed and turned, with the column on the left, the

@@ -588,6 +588,15 @@ struct DetailsPanel: View {
                 title
                 HStack(spacing: 10) { toggles }
             }
+            // A phone on its side: closer together, else on two rows.
+            VStack(alignment: .leading, spacing: 10) {
+                title
+                HStack(spacing: 4) { toggles }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                title
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 10, alignment: .leading)], alignment: .leading, spacing: 10) { toggles }
+            }
         }
     }
 
@@ -603,7 +612,7 @@ struct DetailsPanel: View {
         }
     }
 
-    /// RAW first, then the overlays, then Settings. Icons stop growing at
+    /// RAW first, then the overlays and Zen, then Settings. Icons stop growing at
     /// xxLarge, like the rating buttons.
     @ViewBuilder private var toggles: some View {
         @Bindable var settings = app.settings
@@ -615,6 +624,10 @@ struct DetailsPanel: View {
             quickToggle("Exposure pill", "camera.aperture", isOn: $settings.showExposurePill, id: "details.exposureToggle")
                 .disabled(app.zen)
             quickToggle("Filmstrip", "rectangle.split.3x1", isOn: $settings.showFilmstrip, id: "details.filmstripToggle")
+            quickToggle("Zen", "eye", isOn: Binding(get: { app.zen }, set: { _ in
+                withAnimation(.easeInOut(duration: 0.2)) { app.toggleZen() }
+            }), id: "details.zenToggle")
+                .disabled(!app.canToggleZen)
             Button("Settings", systemImage: "gearshape") { openSettings() }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)

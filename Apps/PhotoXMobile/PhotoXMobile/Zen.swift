@@ -1,37 +1,37 @@
 import SwiftUI
 
-/// The grid's and viewer's Zen button (an eye): only the photos, without
-/// their scores and with nothing to rate them by. Lit while Zen is on.
-struct ZenButton: View {
+/// The grid's "…": Settings and Zen (only the photos, without their scores).
+/// In the accent colour while Zen is on, so it says why the scores are gone.
+struct GridMoreButton: View {
     @Environment(WindowModel.self) private var model
     /// An item in the iPhone Duo's column (the system draws it; a filled
-    /// eye says Zen is on).
+    /// icon says Zen is on).
     var inColumn = false
+    var openSettings: () -> Void
 
     var body: some View {
-        let on = model.zen
-        // Nothing is anchored on this button, so swapping styles is safe.
-        Group {
+        let zen = model.zen
+        Menu {
+            Button("Settings", systemImage: "gearshape", action: openSettings)
+                .accessibilityIdentifier("grid.settings")
+            Toggle("Zen", systemImage: "eye", isOn: Binding(get: { zen }, set: { _ in
+                withAnimation(.easeInOut(duration: 0.2)) { model.toggleZen() }
+            }))
+            .disabled(!model.canToggleZen)
+            .accessibilityIdentifier("grid.zen")
+        } label: {
             if inColumn {
-                Button("Zen", systemImage: on ? "eye.fill" : "eye", action: toggle)
-                    .tint(on ? .accentColor : nil)
-            } else if on {
-                button.buttonStyle(.glassProminent)
+                Label("Options", systemImage: zen ? "ellipsis.circle.fill" : "ellipsis")
             } else {
-                button.buttonStyle(.glass)
+                Label("Options", systemImage: "ellipsis").labelStyle(.iconButton)
             }
         }
-        .disabled(!model.canToggleZen)
-        .accessibilityIdentifier("zen.button")
-        .accessibilityValue(on ? "on" : "off")
-    }
-
-    private var button: some View {
-        Button("Zen", systemImage: "eye", action: toggle).labelStyle(.iconButton)
-    }
-
-    private func toggle() {
-        withAnimation(.easeInOut(duration: 0.2)) { model.toggleZen() }
+        .menuStyle(.button)
+        .modifier(GlassUnlessInColumn(inColumn: inColumn))
+        .tint(zen ? .accentColor : nil)
+        .foregroundStyle(zen ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+        .accessibilityValue(zen ? "Zen on" : "")
+        .accessibilityIdentifier("grid.more")
     }
 }
 

@@ -83,11 +83,11 @@ import Testing
         #expect(!window.zen)
     }
 
-    /// Where the position pill leaves the viewer's row: iPhones, an iPad held
-    /// upright, the Duo open in portrait; not an iPad on its side.
+    /// Where the position pill leaves the viewer's row: an iPhone held
+    /// upright; not an iPad, the open Duo or an iPhone on its side.
     @Test func whichWidthsAreNarrow() {
-        for width in [375.0, 402, 440, 669, 744, 834, 956] { #expect(ViewerView.isNarrow(width)) }
-        for width in [0.0, 1133, 1210] { #expect(!ViewerView.isNarrow(width)) }
+        for width in [375.0, 402, 440, 619] { #expect(ViewerView.isNarrow(width)) }
+        for width in [0.0, 620, 669, 744, 834, 956, 1210] { #expect(!ViewerView.isNarrow(width)) }
     }
 
     /// Not while Export is open over the grid.

@@ -92,7 +92,7 @@ final class GridAndRawTests: XCTestCase {
         _ = try waitFor(app, "same columns after relaunch") { $0.gridColumns == pinched.gridColumns }
 
         // Settings shows it, the default, and resets it.
-        app.buttons["grid.settings"].tap()
+        app.tapGridMenu("grid.settings")
         let stepper = app.descendants(matching: .any)["settings.gridColumns"]
         XCTAssertTrue(stepper.waitForExistence(timeout: 5))
         XCTAssertEqual(stepper.value as? String, "\(pinched.gridColumns ?? 0)")

@@ -67,8 +67,7 @@ final class VideoTests: XCTestCase {
     @MainActor
     func testSettingsHaveTheAutoplaySwitch() throws {
         let app = launch("videos:m4root:1")
-        XCTAssertTrue(element(app, "grid.settings").waitForExistence(timeout: 30))
-        element(app, "grid.settings").tap()
+        app.tapGridMenu("grid.settings")
         let toggle = app.switches["settings.autoplayClips"].firstMatch
         let list = app.collectionViews.firstMatch
         for _ in 0 ..< 6 where !(toggle.exists && toggle.isHittable) { list.swipeUp(velocity: .slow) }

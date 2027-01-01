@@ -159,7 +159,7 @@ final class LabsTests: XCTestCase {
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 20))
         XCTAssertGreaterThanOrEqual(try snapshot(app).labsOpens, 1)
 
-        element(app, "grid.settings").tap()
+        app.tapGridMenu("grid.settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         reveal(app, "settings.labs").tap()
         let folder = element(app, "labs.folder")
@@ -204,7 +204,7 @@ final class LabsTests: XCTestCase {
         app.launchArguments = ["-PhotoXUITest", "YES", "-PhotoXFixture", "synthetic:12", "-PhotoXFixtureSidecars", "4"]
         app.launch()
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 20))
-        element(app, "grid.settings").tap()
+        app.tapGridMenu("grid.settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         reveal(app, "settings.labs").tap()
 

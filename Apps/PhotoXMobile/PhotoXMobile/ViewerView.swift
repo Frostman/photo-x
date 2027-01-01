@@ -689,7 +689,7 @@ struct ViewerView: View {
     }
 
     /// The side of the screen the iPhone Duo's column is on (nil: none, and
-    /// the viewer keeps its own Grid, Details, Share, Zen and TV buttons).
+    /// the viewer keeps its own Grid, Details, Share and TV buttons).
     @Environment(\.barColumn) private var column
     /// The rating buttons' side: the thumb's, or beside the Duo's column
     /// wherever it is; left-handed puts them on the left edge.
@@ -703,7 +703,7 @@ struct ViewerView: View {
     static let sidePanelWidth: CGFloat = 340
 
     var body: some View {
-        let open = app.detailsOpen
+        let open = detailsShown
         let edge = panelEdge
         ZStack(alignment: edge == .bottom ? .bottom : edge == .leading ? .leading : .trailing) {
             // The photo shrinks to the space the panel leaves.
@@ -735,6 +735,9 @@ struct ViewerView: View {
         // kept on it until this one is ready.
         .onChange(of: tvKey, initial: true) { showOnTV() }
         .onDisappear { tvBase?.cancel() }
+        // A clip's bar shows with Zen's controls, and after them.
+        .onChange(of: app.zen) { clipBarHidden = false }
+        .onChange(of: voiceOver) { if voiceOver { app.zenPhotoOnly = false } }
         .onChange(of: phase) { if phase == .background { model.clipPlayer?.pause() } }
         .onChange(of: app.tv.decodePixels, initial: true) { _, now in
             if now > 0 { model.screenChanged(pixels: now) }
@@ -766,11 +769,12 @@ struct ViewerView: View {
         .columnBarVisibility(column)
     }
 
-    /// Grid, Details, Share, Zen and TV in the iPhone Duo's column, where it
+    /// Grid, Details, Share and TV in the iPhone Duo's column, where it
     /// shows one (the same IDs as under the photo elsewhere): the way back
     /// on top, where it never overflows; Share and TV go into "…" first.
     @ToolbarContentBuilder private var columnItems: some ToolbarContent {
-        if column != nil {
+        // Without items the column shows nothing: the photo only.
+        if column != nil, !photoOnly {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
                     .accessibilityIdentifier("viewer.close")
@@ -792,11 +796,6 @@ struct ViewerView: View {
             if app.tv.available {
                 ToolbarItem(placement: .topBarTrailing) { TVButton(tv: app.tv, inColumn: true) }
                     .visibilityPriority(.low)
-            }
-            // With the rating buttons here too it's beside the position pill:
-            // the closed Duo's column has no room for both.
-            if !ratingsInColumn {
-                ToolbarItem(placement: .topBarTrailing) { ZenButton(inColumn: true) }
             }
             // At the bottom, in the order Settings gives; the last to go into "…".
             if ratingsInColumn, !app.zen {
@@ -904,8 +903,14 @@ struct ViewerView: View {
         return nil
     }
 
+    /// Open, and not hidden by a tap in Zen.
+    private var detailsShown: Bool { app.detailsOpen && !photoOnly }
+
     private func setDetails(_ open: Bool) {
-        withAnimation(.snappy(duration: 0.3)) { app.detailsOpen = open }
+        withAnimation(.snappy(duration: 0.3)) {
+            app.detailsOpen = open
+            if open { app.zenPhotoOnly = false }
+        }
     }
 
     /// A key's score: the photo on screen, then on to the next if "Next
@@ -996,7 +1001,7 @@ struct ViewerView: View {
             jumpText = ""
             jumping = true
         case .grid: app.closeViewer(at: model.current.id)
-        case .toggleDetails: setDetails(!app.detailsOpen)
+        case .toggleDetails: setDetails(!detailsShown)
         case .toggleAFOverlay: app.settings.showAFOverlay.toggle()
         case .toggleFilmstrip: app.settings.showFilmstrip.toggle()
         case .toggleZen: withAnimation(.easeInOut(duration: 0.2)) { app.toggleZen() }
@@ -1038,7 +1043,7 @@ struct ViewerView: View {
 
     private func isOn(_ command: ViewerCommand) -> Bool? {
         switch command {
-        case .toggleDetails: app.detailsOpen
+        case .toggleDetails: detailsShown
         case .toggleAFOverlay: app.settings.showAFOverlay
         case .toggleFilmstrip: app.settings.showFilmstrip
         case .toggleZen: app.zen
@@ -1046,7 +1051,7 @@ struct ViewerView: View {
         }
     }
 
-    /// Zen after a tap on the photo: the controls are gone too. Never with
+    /// Zen after a tap on the photo: the controls and Details are gone too. Never with
     /// VoiceOver, which couldn't find them again, nor on a photo that can't
     /// be shown (there's nothing to tap or swipe).
     private var photoOnly: Bool { app.zen && app.zenPhotoOnly && !voiceOver && model.problem == nil }
@@ -1064,33 +1069,24 @@ struct ViewerView: View {
         }
     }
 
-    /// Too narrow for the position pill beside the buttons (an iPhone, an
-    /// iPad held upright, a small window): with a burst's place in it, the
-    /// row would reach the score pill, or push the filmstrip into a row of
-    /// its own. There the pill goes right above them, so the buttons, the
-    /// strip and the rating buttons stay where they are. By the width alone:
-    /// nothing moves from photo to photo.
+    /// Too narrow for the position pill beside the buttons (an iPhone held
+    /// upright, a small window): with a burst's place in a big shoot, the
+    /// row would reach the score pill. There the pill goes right above the
+    /// filmstrip (without one, the buttons). By the width alone: nothing moves from photo to photo.
     private var narrow: Bool {
         column == nil && !typeSize.isAccessibilitySize && Self.isNarrow(areaWidth)
     }
 
-    /// The row's buttons stop growing here: four of them any bigger would
-    /// push the filmstrip into a row of its own on an iPhone on its side, and
-    /// the rating buttons up into the exposure pill. The same however it's
-    /// held: a menu (Share, TV) keeps its old size when this changes.
-    static let largestButtons: DynamicTypeSize = .accessibility1
-
-    nonisolated static func isNarrow(_ width: CGFloat) -> Bool { width > 0 && width < 1000 }
+    nonisolated static func isNarrow(_ width: CGFloat) -> Bool { width > 0 && width < 620 }
 
     /// The bottom row as laid out, and what its arrangement depends on.
     private struct MeasuredRow: Equatable {
         var size: CGSize
         var area: CGFloat
         var text: DynamicTypeSize
-        var besidePill: Bool
 
         func isSameArrangement(as other: MeasuredRow) -> Bool {
-            area == other.area && text == other.text && besidePill == other.besidePill
+            area == other.area && text == other.text
         }
     }
 
@@ -1119,7 +1115,7 @@ struct ViewerView: View {
                               onSwipe: { model.go(by: $0) },
                               onSwipeVertical: { up in
                                   if up { setDetails(true) }
-                                  else if app.detailsOpen { setDetails(false) }
+                                  else if detailsShown { setDetails(false) }
                                   else { app.closeViewer(at: model.current.id) }
                               },
                               onViewport: { [tv = app.tv, id = model.current.id] rect, jumped in
@@ -1151,11 +1147,13 @@ struct ViewerView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
             areaWidth = $0
             // A new width (rotation, a resized window): measure afresh (the
-            // row does so itself).
+            // row does so itself, or once it's back).
             scoreWidest = scoreSize.width
+            if photoOnly { rowWidest = 0 }
         }
         .onChange(of: typeSize) {
             scoreWidest = scoreSize.width
+            if photoOnly { rowWidest = 0 }
         }
         .overlay(alignment: .top) {
             // Info top left, exposure top right; stacked when large text
@@ -1192,66 +1190,23 @@ struct ViewerView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: rejectedNote)
+        // While a tap in Zen hides the controls they aren't there at all:
+        // glass buttons only made invisible don't take taps when they're back.
+        // They're overlays, so nothing moves.
+        .overlay(alignment: rowCorner) { if !photoOnly { bottomControls } }
         .overlay(alignment: rowCorner) {
-            // At accessibility text sizes the position pill goes above the
-            // buttons, so the row stays clear of the rating side.
-            let stacked = typeSize.isAccessibilitySize
-            // Four buttons that big don't fit across an iPhone held upright;
-            // beside the pill one makes this taller, which an iPhone on its
-            // side has no room for.
-            let besidePill = stacked && areaWidth < 560
-            // In the Duo's column instead, where it shows one.
-            let buttons = HStack(spacing: 10) { if column == nil { rowButtons(zen: !besidePill) } }
-                .dynamicTypeSize(...Self.largestButtons)
-            Group {
-                if column != nil {
-                    HStack(alignment: .bottom, spacing: 10) {
-                        positionPill
-                        if ratingsInColumn { ZenButton() }
-                    }
-                } else if stacked {
-                    VStack(alignment: ratingSide == .leading ? .trailing : .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            positionPill
-                            if besidePill { ZenButton().dynamicTypeSize(...Self.largestButtons) }
-                        }
-                        buttons
-                    }
-                } else if narrow {
-                    buttons
-                } else {
-                    // Bottoms in line with the filmstrip and the score pill.
-                    HStack(alignment: .bottom, spacing: 10) {
-                        positionPill
-                        buttons
-                    }
-                }
-            }
-            .onGeometryChange(for: MeasuredRow.self) { [areaWidth, typeSize] in
-                MeasuredRow(size: $0.size, area: areaWidth, text: typeSize, besidePill: besidePill)
-            } action: { old, new in
-                bottomRow = new.size
-                // The widest in this arrangement: one from before the screen
-                // was turned doesn't count.
-                rowWidest = new.isSameArrangement(as: old) ? max(rowWidest, new.size.width) : new.size.width
-            }
-            .padding(12)
-            .padding(occlusion)
-            .hiddenInPlace(photoOnly)
-        }
-        .overlay(alignment: rowCorner) {
-            if narrow {
+            if narrow, !photoOnly {
                 positionPill
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { positionHeight = $0 }
                     .padding(.bottom, positionLift)
                     .padding(12)
                     .padding(occlusion)
                     // Until the row is measured it would start over the buttons.
-                    .hiddenInPlace(photoOnly || bottomRow.height == 0)
+                    .hiddenInPlace(bottomRow.height == 0)
             }
         }
-        .overlay(alignment: .bottom) { filmstrip.hiddenInPlace(photoOnly) }
-        .overlay(alignment: .bottom) { clipBar.hiddenInPlace(photoOnly) }
+        .overlay(alignment: .bottom) { if !photoOnly { filmstrip } }
+        .overlay(alignment: .bottom) { if !photoOnly { clipBar } }
         .overlay {
             if model.clipPlayer?.isWaiting == true, model.clipPlayer?.problem == nil {
                 ProgressView().controlSize(.large).tint(.white)
@@ -1271,8 +1226,46 @@ struct ViewerView: View {
         .overlay(alignment: ratingCorner) { ratingStack }
     }
 
-    /// Grid, Details, Share, Zen and TV, under the photo.
-    @ViewBuilder private func rowButtons(zen: Bool) -> some View {
+    /// The position pill and the buttons under the photo, measured for the
+    /// filmstrip's place.
+    private var bottomControls: some View {
+        // At accessibility text sizes the position pill goes above the
+        // buttons, so the row stays clear of the rating side.
+        let stacked = typeSize.isAccessibilitySize
+        // In the Duo's column instead, where it shows one.
+        let buttons = HStack(spacing: 10) { if column == nil { rowButtons } }
+        return Group {
+            if column != nil {
+                positionPill
+            } else if stacked {
+                VStack(alignment: ratingSide == .leading ? .trailing : .leading, spacing: 10) {
+                    positionPill
+                    buttons
+                }
+            } else if narrow {
+                buttons
+            } else {
+                // Bottoms in line with the filmstrip and the score pill.
+                HStack(alignment: .bottom, spacing: 10) {
+                    positionPill
+                    buttons
+                }
+            }
+        }
+        .onGeometryChange(for: MeasuredRow.self) { [areaWidth, typeSize] in
+            MeasuredRow(size: $0.size, area: areaWidth, text: typeSize)
+        } action: { old, new in
+            bottomRow = new.size
+            // The widest in this arrangement: one from before the screen
+            // was turned doesn't count.
+            rowWidest = new.isSameArrangement(as: old) ? max(rowWidest, new.size.width) : new.size.width
+        }
+        .padding(12)
+        .padding(occlusion)
+    }
+
+    /// Grid, Details, Share and TV, under the photo.
+    @ViewBuilder private var rowButtons: some View {
         Button("Grid", systemImage: "square.grid.3x3") { app.closeViewer(at: model.current.id) }
             .labelStyle(.iconButton)
             .buttonStyle(.glass)
@@ -1286,7 +1279,6 @@ struct ViewerView: View {
         .accessibilityValue(app.detailsOpen ? "open" : "closed")
         ShareButton(photo: model.current.photo, folder: model.folder, fs: model.fs, sharing: $sharing,
                     isCurrent: { [model] id in model.current.id == id }, demo: app.isDemo)
-        if zen { ZenButton() }
         // Only while a TV is connected: the grid's button says how
         // to connect one, and the row stays as narrow as it was.
         if app.tv.available { TVButton(tv: app.tv) }

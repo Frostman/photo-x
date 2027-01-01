@@ -94,11 +94,11 @@ final class ZenTests: XCTestCase {
         let labels = (1 ... 6).map { element(app, "grid.tile.DSC0000\($0)").label }
         XCTAssertTrue(labels.contains { $0.contains("star") } && labels.contains { $0.contains("rejected") }, "\(labels)")
         XCTAssertTrue(element(app, "shoot.stats").exists)
-        let kept = ["location.chip", "grid.filter", "zen.button", "grid.tile.DSC00001", "grid.saveStatus"]
+        let kept = ["location.chip", "grid.filter", "grid.more", "grid.tile.DSC00001", "grid.saveStatus"]
         let grid = frames(app, kept)
         shot(app, "zen-grid-off")
 
-        element(app, "zen.button").tap()
+        app.tapGridMenu("grid.zen")
         try wait(app, "Zen on") { $0.zen == true }
         gone(app, ["shoot.stats"], "Zen's grid")
         XCTAssertTrue(element(app, "shoot.total").exists, "how many photos stays")
@@ -111,11 +111,11 @@ final class ZenTests: XCTestCase {
 
         first.tap()
         try wait(app, "viewer") { $0.viewerStem == "DSC00001" }
-        there(app, ["viewer.position", "zen.button", "viewer.close", "viewer.details", "viewer.filmstrip"], "Zen's viewer")
+        there(app, ["viewer.position", "viewer.close", "viewer.details", "viewer.filmstrip"], "Zen's viewer")
         gone(app, ["score.pill", "rating.star", "rating.label", "rating.reject", "viewer.info", "viewer.exposure"], "Zen's viewer")
         shot(app, "zen-viewer-on")
-        let left = ["viewer.position", "zen.button", "viewer.close", "viewer.details", "viewer.filmstrip"]
-        let viewer = frames(app, left)
+        let left = ["viewer.position", "viewer.close", "viewer.details", "viewer.filmstrip"]
+        var viewer = frames(app, left)
         // Typed keys don't reach the app on the Duo simulator.
         if !isDuo {
             for key in ["4", "r", "g"] { app.typeKey(key, modifierFlags: []) }
@@ -127,9 +127,11 @@ final class ZenTests: XCTestCase {
             XCTAssertEqual(now.rejected, before.rejected)
             app.typeKey(XCUIKeyboardKey.leftArrow.rawValue, modifierFlags: [])
             try wait(app, "back") { $0.viewerStem == "DSC00001" }
+            Thread.sleep(forTimeInterval: 0.5)
+            viewer = frames(app, left)
             app.typeKey("h", modifierFlags: [])
         } else {
-            element(app, "zen.button").tap()
+            app.tapZenInDetails()
         }
         let off = try wait(app, "Zen off") { $0.zen == false }
         XCTAssertEqual(off.rated, before.rated)
@@ -138,12 +140,12 @@ final class ZenTests: XCTestCase {
         XCTAssertEqual(element(app, "score.pill").label, "5★")
         same(viewer, frames(app, left), left, "viewer")
         shot(app, "zen-viewer-off")
-        element(app, "zen.button").tap()
+        app.tapZenInDetails()
         try wait(app, "on again") { $0.zen == true }
         element(app, "viewer.close").tap()
         // One switch for both.
         XCTAssertTrue(element(app, "shoot.total").waitForExistence(timeout: 5))
-        element(app, "zen.button").tap()
+        app.tapGridMenu("grid.zen")
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 5), "the counts are back")
     }
 
@@ -171,14 +173,14 @@ final class ZenTests: XCTestCase {
                     }
                 }
             }
-            check(["location.chip", "grid.bursts", "grid.filter", "zen.button", "grid.export", "tv.button", "grid.settings",
+            check(["location.chip", "grid.bursts", "grid.filter", "grid.export", "tv.button", "grid.more",
                    "shoot.close", "shoot.stats"], "grid \(width)")
             shot(app, "zen-narrow-grid-\(Int(width))")
             tile.tap()
             try wait(app, "viewer") { $0.viewerStem == "DSC00007" }
             XCTAssertEqual(element(app, "score.pill").label, "5★")
             XCTAssertTrue(element(app, "viewer.position").label.contains("burst frame"), element(app, "viewer.position").label)
-            check(["viewer.position", "viewer.close", "viewer.details", "viewer.share", "zen.button", "viewer.filmstrip", "score.pill",
+            check(["viewer.position", "viewer.close", "viewer.details", "viewer.share", "viewer.filmstrip", "score.pill",
                    "rating.label", "rating.star", "rating.reject"], "viewer \(width)")
             shot(app, "zen-narrow-viewer-\(Int(width))")
             app.terminate()
@@ -203,20 +205,48 @@ final class ZenTests: XCTestCase {
         photo.tap()
         Thread.sleep(forTimeInterval: 0.6)
         there(app, ["viewer.position", "viewer.close", "rating.star"], "no Zen")
-        element(app, "zen.button").tap()
+        app.tapZenInDetails()
         try wait(app, "Zen on") { $0.zen == true && $0.zenPhotoOnly == false }
+        let controls = ["viewer.position", "viewer.filmstrip", "viewer.close", "viewer.details", "viewer.share"]
+        there(app, controls, "Zen")
+        let column = try wait(app, "Zen") { _ in true }.barColumn
+        let before = frames(app, controls), fitted = photo.frame
         shot(app, "zen-sample-controls")
         photo.tap()
-        let only = try wait(app, "the photo only") { $0.zenPhotoOnly == true }
-        // The Duo's column is the system's: its buttons stay.
-        gone(app, ["viewer.position", "viewer.filmstrip"] + (only.barColumn == nil ? ["viewer.close", "zen.button"] : []), "the photo only")
+        try wait(app, "the photo only") { $0.zenPhotoOnly == true }
+        // The Duo's column too.
+        gone(app, controls, "the photo only")
+        Thread.sleep(forTimeInterval: 0.5)
+        same([fitted], [photo.frame], ["viewer.image"], "the photo only")
         shot(app, "zen-sample-photo-only")
         photo.swipeLeft()
         try wait(app, "a swipe goes on") { $0.viewerStem != "DSC04176" && $0.zenPhotoOnly == true }
         XCTAssertTrue(photo.waitForExistence(timeout: 10))
+        photo.swipeRight()
+        try wait(app, "and back") { $0.viewerStem == "DSC04176" && $0.zenPhotoOnly == true }
+        XCTAssertTrue(photo.waitForExistence(timeout: 10))
         photo.tap()
-        try wait(app, "the controls again") { $0.zenPhotoOnly == false && $0.zen == true }
-        there(app, ["viewer.position", "viewer.close", "zen.button", "viewer.filmstrip"], "after another tap")
+        try wait(app, "the controls again") { $0.zenPhotoOnly == false && $0.zen == true && $0.barColumn == column }
+        there(app, controls, "after another tap")
+        Thread.sleep(forTimeInterval: 0.5)
+        same(before, frames(app, controls), controls, "after another tap")
+        // Details go with the rest, and come back.
+        element(app, "viewer.details").tap()
+        XCTAssertTrue(element(app, "details.panel").waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.6)
+        photo.tap()
+        try wait(app, "the photo only, from Details") { $0.zenPhotoOnly == true }
+        gone(app, controls + ["details.panel", "details.zenToggle"], "the photo only, from Details")
+        Thread.sleep(forTimeInterval: 0.5)
+        same([fitted], [photo.frame], ["viewer.image"], "the photo only, from Details")
+        photo.tap()
+        try wait(app, "back with Details") { $0.zenPhotoOnly == false }
+        there(app, ["details.zenToggle", "viewer.close"], "back with Details")
+        // And the buttons work, not just show.
+        element(app, "details.zenToggle").tap()
+        try wait(app, "Zen off in Details") { $0.zen == false }
+        element(app, "viewer.close").tap()
+        try wait(app, "back in the grid") { $0.viewerStem == nil }
     }
 
     /// On a clip the tap takes its bar along.
@@ -228,7 +258,7 @@ final class ZenTests: XCTestCase {
         tile.tap()
         try wait(app, "a clip", timeout: 30) { $0.viewerIsClip == true }
         XCTAssertTrue(element(app, "viewer.play").waitForExistence(timeout: 15))
-        element(app, "zen.button").tap()
+        app.tapZenInDetails()
         there(app, ["viewer.play", "viewer.position"], "Zen on a clip")
         let picture = element(app, "viewer.image")
         picture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()

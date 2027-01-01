@@ -222,9 +222,9 @@ struct GridView: View {
 
     /// The header's buttons in the iPhone Duo's column, where it shows one
     /// (the same IDs as in the header elsewhere): Close on top, where it
-    /// never overflows; Bursts, Filter and Zen at the bottom, the last to go
-    /// into "…" (the closed Duo's column holds six items: with bursts,
-    /// Settings and TV go there).
+    /// never overflows; Bursts and Filter at the bottom, the last to go
+    /// into the system's own "…" (the closed Duo's column holds six items,
+    /// which is all of them in a shoot with bursts).
     @ToolbarContentBuilder private var columnItems: some ToolbarContent {
         if column != nil {
             ToolbarItem(placement: .cancellationAction) {
@@ -233,11 +233,11 @@ struct GridView: View {
                     .disabled(asking)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                    .accessibilityIdentifier("grid.settings")
+                GridMoreButton(inColumn: true) { showingSettings = true }
                     .disabled(asking)
             }
-            .visibilityPriority(.low)
+            // Before Export and TV: it says Zen is on, and is the way out.
+            .visibilityPriority(.high)
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
                     .disabled(shoot.shown.isEmpty || asking)
@@ -262,8 +262,6 @@ struct GridView: View {
                 .visibilityPriority(.high)
             }
             ToolbarItem(placement: .bottomBar) { FilterButton(shoot: shoot, inColumn: true).disabled(asking) }
-                .visibilityPriority(.high)
-            ToolbarItem(placement: .bottomBar) { ZenButton(inColumn: true) }
                 .visibilityPriority(.high)
         }
     }
@@ -302,7 +300,6 @@ struct GridView: View {
         let viewButtons = HStack(spacing: 8) {
             burstButton
             FilterButton(shoot: shoot)
-            ZenButton()
             Button("Export", systemImage: "square.and.arrow.up") { model.openExport() }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
@@ -312,10 +309,7 @@ struct GridView: View {
         }
         let shootButtons = HStack(spacing: 8) {
             TVButton(tv: model.tv)
-            Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                .labelStyle(.iconButton)
-                .buttonStyle(.glass)
-                .accessibilityIdentifier("grid.settings")
+            GridMoreButton { showingSettings = true }
             Button("Close shoot", systemImage: "xmark") { Task { await model.requestClose() } }
                 .labelStyle(.iconButton)
                 .buttonStyle(.glass)
@@ -358,7 +352,7 @@ struct GridView: View {
             if typeSize.isAccessibilitySize {
                 // Large text: the buttons get their own row.
                 chip
-                // Two rows when all the buttons don't fit across.
+                // Two rows when six buttons don't fit across.
                 if buttons {
                     ViewThatFits(in: .horizontal) {
                         HStack { Spacer(); close }
@@ -371,9 +365,7 @@ struct GridView: View {
                 stats
             } else {
                 // One row when it fits, else the stats under the chip, else
-                // (a narrow phone) the buttons on a row of their own, else
-                // (narrower still) half of them beside the chip. Only the
-                // buttons decide between the last two: a long name is cut.
+                // (a narrow phone) the buttons on a row of their own.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { chip; stats; Spacer(minLength: 0); close }
                     VStack(alignment: .leading, spacing: 8) {
@@ -381,13 +373,8 @@ struct GridView: View {
                         stats
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        chip.frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
-                        HStack { Spacer(minLength: 0); close }
-                        stats.frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) { chip; Spacer(minLength: 0); if buttons { shootButtons.fixedSize() } }
-                        if buttons { HStack { Spacer(minLength: 0); viewButtons } }
+                        chip
+                        HStack { Spacer(); close }
                         stats
                     }
                 }
