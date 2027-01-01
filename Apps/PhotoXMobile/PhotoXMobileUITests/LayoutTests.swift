@@ -208,9 +208,22 @@ final class LayoutTests: XCTestCase {
     /// turned), tabletop (half open, portrait) or closed.
     private var duoPose: String { ProcessInfo.processInfo.environment["PHOTOX_DUO_POSE"] ?? "open" }
 
-    /// The grid's Zen button: in the column, but the header on the closed
-    /// Duo, whose column has no room for it.
-    private var zenInColumn: [String] { duoPose == "closed" ? [] : ["zen.button"] }
+    /// The closed Duo's column holds six items: with more (bursts) or bigger
+    /// ones, Settings is in its "…" menu, and opens from there.
+    @MainActor
+    private func checkSettingsInOverflow(_ app: XCUIApplication, _ where: String) {
+        XCTAssertFalse(element(app, "grid.settings").exists && element(app, "grid.settings").isHittable, "Settings fits (\(`where`))")
+        let more = app.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "the column's … button (\(`where`))")
+        more.tap()
+        let item = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "Settings in the … menu (\(`where`))")
+        item.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Settings opens (\(`where`))")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+    }
 
     /// The Duo is in the pose this run is for: fail rather than quietly
     /// test another (open and tabletop windows are the same size, so the
@@ -340,7 +353,7 @@ final class LayoutTests: XCTestCase {
             if let side {
                 // The Duo: the header's buttons are the column's items, and
                 // the thumbnails stop at it.
-                checkInColumn(app, ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.filter"] + zenInColumn, side, "grid \(name)")
+                checkInColumn(app, ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.filter", "zen.button"], side, "grid \(name)")
                 let strip = columnStrip(app, side)
                 let tiles = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'grid.tile.'"))
                 // Every tile clear of the column, so all of each can be tapped.
@@ -373,9 +386,12 @@ final class LayoutTests: XCTestCase {
             let name = rotate(app, o)
             let side = try barColumn(app)
             screenshot(app, "grid-bursts-\(name)")
-            let buttons = ["shoot.close", "grid.settings", "grid.export", "tv.button", "grid.bursts", "grid.filter"]
-            checkControls(app, buttons + ["zen.button", "location.chip", "shoot.stats"], "bursts grid \(name)")
-            if let side { checkInColumn(app, buttons + zenInColumn, side, "bursts grid \(name)") }
+            let closed = duoPose == "closed"
+            let buttons = ["shoot.close", "grid.export", "grid.bursts", "grid.filter", "zen.button"]
+                + (closed ? [] : ["grid.settings", "tv.button"])
+            checkControls(app, buttons + ["location.chip", "shoot.stats"], "bursts grid \(name)")
+            if let side { checkInColumn(app, buttons, side, "bursts grid \(name)") }
+            if closed { checkSettingsInOverflow(app, "bursts grid \(name)") }
         }
     }
 
@@ -647,10 +663,13 @@ final class LayoutTests: XCTestCase {
         XCTAssertTrue(element(app, "shoot.stats").waitForExistence(timeout: 30))
         for o in orientations {
             let name = rotate(app, o)
-            checkControls(app, ["shoot.close", "location.chip", "grid.settings", "grid.filter", "zen.button", "shoot.stats", "shoot.shown",
-                                "filter.days"],
+            let closed = isDuo && duoPose == "closed"
+            checkControls(app, ["shoot.close", "location.chip", "grid.filter", "zen.button", "shoot.stats", "shoot.shown",
+                                "filter.days"] + (closed ? [] : ["grid.settings"]),
                           "large text grid \(name)")
+            if let side = try barColumn(app) { checkInColumn(app, ["grid.filter", "zen.button"], side, "large text grid \(name)") }
             screenshot(app, "large-grid-\(name)")
+            if closed { checkSettingsInOverflow(app, "large text grid \(name)") }
         }
         if !isDuo { rotate(app, .portrait) }
         let tile = element(app, "grid.tile.DSC04176")

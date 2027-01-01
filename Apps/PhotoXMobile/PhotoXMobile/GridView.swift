@@ -38,9 +38,6 @@ struct GridView: View {
     @State private var showingDays = false
     @State private var showingFolders = false
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// The closed Duo: its column holds six items, which a shoot with
-    /// bursts already needs.
-    @State private var smallDuo = false
     /// The side of the screen the iPhone Duo's column is on (nil: none, and
     /// the header keeps its own buttons).
     @Environment(\.barColumn) private var column
@@ -214,7 +211,6 @@ struct GridView: View {
         }
         // Close shoot while scores are still saving: over everything, the grid dimmed.
         .overlay { if model.closePrompt != nil { ClosePromptCard() } }
-        .onGeometryChange(for: Bool.self) { max($0.size.width, $0.size.height) < 700 } action: { smallDuo = $0 }
         .occlusionInsets(column) { occlusion = $0 }
         .toolbar { columnItems }
         .columnBarVisibility(column)
@@ -226,8 +222,9 @@ struct GridView: View {
 
     /// The header's buttons in the iPhone Duo's column, where it shows one
     /// (the same IDs as in the header elsewhere): Close on top, where it
-    /// never overflows; Bursts and Filter at the bottom, the last to go
-    /// into "…".
+    /// never overflows; Bursts, Filter and Zen at the bottom, the last to go
+    /// into "…" (the closed Duo's column holds six items: with bursts,
+    /// Settings and TV go there).
     @ToolbarContentBuilder private var columnItems: some ToolbarContent {
         if column != nil {
             ToolbarItem(placement: .cancellationAction) {
@@ -266,16 +263,10 @@ struct GridView: View {
             }
             ToolbarItem(placement: .bottomBar) { FilterButton(shoot: shoot, inColumn: true).disabled(asking) }
                 .visibilityPriority(.high)
-            if !zenInHeader {
-                ToolbarItem(placement: .bottomBar) { ZenButton(inColumn: true) }
-                    .visibilityPriority(.high)
-            }
+            ToolbarItem(placement: .bottomBar) { ZenButton(inColumn: true) }
+                .visibilityPriority(.high)
         }
     }
-
-    /// With a column: Zen in the header where the column has no room for it
-    /// (large text, the closed Duo), so nothing goes into "…" for it.
-    private var zenInHeader: Bool { column != nil && (typeSize.isAccessibilitySize || smallDuo) }
 
     /// Folds the folders `ids` away and opens the others. The divider at the
     /// top, or the one over the photo there, stays in view.
@@ -332,9 +323,7 @@ struct GridView: View {
         }
         // In the Duo's column instead, where it shows one.
         let buttons = column == nil
-        let close = HStack(spacing: 8) {
-            if buttons { viewButtons; shootButtons } else if zenInHeader { ZenButton() }
-        }
+        let close = HStack(spacing: 8) { if buttons { viewButtons; shootButtons } }
         // Counted once per render; the layouts below may try several.
         let counts = shoot.stats
         // After the counts the save status, in a slot of fixed width (it
@@ -368,7 +357,7 @@ struct GridView: View {
         VStack(alignment: .leading, spacing: 8) {
             if typeSize.isAccessibilitySize {
                 // Large text: the buttons get their own row.
-                if buttons { chip } else { HStack(spacing: 8) { chip; Spacer(minLength: 0); ZenButton() } }
+                chip
                 // Two rows when all the buttons don't fit across.
                 if buttons {
                     ViewThatFits(in: .horizontal) {
@@ -397,7 +386,7 @@ struct GridView: View {
                         stats.frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) { chip; Spacer(minLength: 0); if buttons { shootButtons.fixedSize() } else { close } }
+                        HStack(spacing: 8) { chip; Spacer(minLength: 0); if buttons { shootButtons.fixedSize() } }
                         if buttons { HStack { Spacer(minLength: 0); viewButtons } }
                         stats
                     }
