@@ -160,6 +160,8 @@ struct FolderInfoView: View {
     var shoot: WindowModel.Shoot
     @State private var details: FolderDetails?
     @State private var contents: ShootContents?
+    /// What's typed as the card's name (`CardNameSections`).
+    @State private var typedName = ""
 
     var body: some View {
         NavigationStack {
@@ -170,6 +172,7 @@ struct FolderInfoView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 }
+                if let card { CardNameSections(card: card, typed: $typedName) }
                 if let contents {
                     Section("Photos") {
                         item("Photos", (contents.photos - contents.clips).formatted(), id: "folderInfo.photos")
@@ -216,20 +219,31 @@ struct FolderInfoView: View {
                     }
                 }
             }
+            // The names' drag handles.
+            .environment(\.editMode, .constant(card != nil && !model.app.cardNames.list.isEmpty ? .active : .inactive))
             .navigationTitle(Text(verbatim: shoot.folderName))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { SheetBarButton(title: "Done", systemImage: "checkmark") { dismiss() } } }
         }
         .accessibilityIdentifier("folderInfo.sheet")
         .task {
-            // Counted once, not on every redraw; both at once.
+            // Counted once, not on every redraw.
             let index = shoot.index
-            async let counted = Task.detached(priority: .userInitiated) { ShootContents(index) }.value
-            async let read = FolderDetailsReader.read(shoot.folder)
-            contents = await counted
-            details = await read
+            contents = await Task.detached(priority: .userInitiated) { ShootContents(index) }.value
         }
+        // Beside it, and again once the card is named: its path starts with it.
+        .task(id: cardName) {
+            let read = await FolderDetailsReader.read(shoot.folder)
+            if !Task.isCancelled { details = read }
+        }
+        .onChange(of: cardName, initial: true) { typedName = cardName ?? "" }
+        .onDisappear { if let card { model.app.nameCard(card.id, typedName) } }
     }
+
+    private var cardName: String? { card.flatMap { model.app.cardNames.name($0.id) } }
+
+    /// The card or drive the shoot is on, if the user can name it.
+    private var card: FolderName.Card? { FolderName.card(of: shoot.folder) }
 
     private func show(_ group: FolderGroup) {
         dismiss()

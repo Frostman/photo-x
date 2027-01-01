@@ -81,6 +81,8 @@ import UniformTypeIdentifiers
 ///   a file in the app's temp directory instead.
 /// - `-PhotoXServerID <32 hex digits>`: that server's pinned ID (another
 ///   one than the test server's: "Not the same server").
+/// - `-PhotoXCardID <UUID>`: the card fixture has this volume ID, so it can
+///   be named; `-PhotoXKeepCardNames YES`: names given earlier stay.
 /// - `-PhotoXKeepServers YES`: the saved servers and remembered passwords
 ///   from the last launch stay (a relaunch test), and `-PhotoXServer` adds
 ///   nothing; without it UI tests start with none. (Remembered passwords
@@ -135,6 +137,12 @@ enum TestLaunch {
         var server: String?
         var serverID: String?
         var keepServers = false
+        /// `-PhotoXCardID`: the card fixture is a card with this volume ID
+        /// (in a simulator it's a plain folder).
+        var cardID: String?
+        /// `-PhotoXKeepCardNames YES`: cards keep the names an earlier launch
+        /// gave them.
+        var keepCardNames = false
         /// The synthetic fixture's photos come in bursts (`burstPlan`).
         var bursts = false
         /// `-PhotoXDemoTour YES`: the demo fixture starts with the guided tour.
@@ -194,6 +202,10 @@ enum TestLaunch {
                 options.server = value
             case "-PhotoXServerID":
                 options.serverID = value
+            case "-PhotoXCardID":
+                options.cardID = value
+            case "-PhotoXKeepCardNames":
+                options.keepCardNames = value == "YES" || value == "1" || value == "true"
             case "-PhotoXKeepServers":
                 options.keepServers = value == "YES" || value == "1" || value == "true"
             case "-PhotoXPhotosFake":
@@ -315,7 +327,8 @@ enum TestLaunch {
     /// Saved grid columns are kept (a test checks they survive a relaunch).
     @MainActor static let defaults: UserDefaults = {
         if current.uiTest {
-            for key in AppSettings.keys + [RecentAlbums.key, HolidayModel.snowKey, HolidayModel.iconKey] {
+            for key in AppSettings.keys + [RecentAlbums.key, HolidayModel.snowKey, HolidayModel.iconKey]
+                + (current.keepCardNames ? [] : [CardNames.listKey, CardNames.cardsKey]) {
                 UserDefaults.standard.removeObject(forKey: key)
             }
             // The start screen's demo card stays away unless a test asks
@@ -501,6 +514,7 @@ enum TestLaunch {
         case .card(let locked, let videos):
             do {
                 let card = videos ? try await makeMixedCard() : try makeCard(lockedFolder: locked)
+                if let id = current.cardID { FolderName.remember(["Untitled"], id: id, root: card.path) }
                 await model.open(card)
                 if locked {
                     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: card.appendingPathComponent("DCIM/102MSDCF").path)

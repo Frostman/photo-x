@@ -35,6 +35,8 @@ final class AppModel {
     let holiday: HolidayModel
     /// Benchmarks, checks and every folder open's time.
     let labs: LabsModel
+    /// The user's names for cards and drives.
+    let cardNames: CardNames
     /// Clips play with sound: the user's choice, until PhotoX quits.
     var clipSoundOn = false
     /// The picked folder that grants access to each sidecar's folder.
@@ -106,6 +108,7 @@ final class AppModel {
         photosRecord = PhotosRecord(url: photosRecordURL)
         self.defaults = defaults
         settings = AppSettings(defaults: defaults)
+        cardNames = CardNames(defaults: defaults)
         demoCardDone = defaults.bool(forKey: Self.demoCardKey)
         holiday = HolidayModel(defaults: defaults, today: today, switchesIcon: switchesIcon)
         columnCounts = defaults.dictionary(forKey: Self.gridColumnsKey) as? [String: Int] ?? [:]
@@ -285,6 +288,13 @@ final class AppModel {
 
     private struct WeakWindow {
         weak var window: WindowModel?
+    }
+
+    /// Names a card (`CardNames.set`), and the shoots open from it or from
+    /// the card that had the name.
+    func nameCard(_ id: String, _ name: String) {
+        cardNames.set(name, for: id)
+        for entry in windows { entry.window?.cardNamesChanged() }
     }
 
     func add(_ window: WindowModel) {

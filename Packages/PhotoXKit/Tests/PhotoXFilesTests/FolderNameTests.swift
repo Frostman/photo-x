@@ -55,6 +55,43 @@ struct FolderNameTests {
         #expect(FolderLocation.cardName(url(Self.mount() + "/DCIM"), names: ["X"], root: nil) == "X" && Self.name(a + "/DCIM") == "DCIM")
     }
 
+    /// The user's name for a card goes by the volume's ID: for the card
+    /// itself, also before it's read, and never for a folder on it.
+    @Test func theUsersNameGoesByTheID() {
+        func url(_ path: String) -> URL { URL(filePath: path, directoryHint: .isDirectory) }
+        let id = UUID().uuidString, root = Self.mount(id)
+        #expect(FolderName.card(of: url(root)) == nil, "not read yet")
+        FolderName.give("Card 1", to: id.lowercased())
+        #expect(Self.name(root) == "Card 1" && FolderName.of(name: id) == "Card 1")
+        #expect(FolderLocation.cardName(url(root + "/DCIM"), names: ["Untitled"], id: id, root: root) == "Card 1")
+        #expect(Self.name(root) == "Card 1" && Self.name(root + "/DCIM") == "DCIM")
+        for path in [root, root + "/", root + "/DCIM/100MSDCF", String(root.dropFirst("/private".count))] {
+            #expect(FolderName.card(of: url(path)) == FolderName.Card(id: id, name: "Untitled"), "\(path)")
+        }
+        #expect(FolderDetails.place(path: root + "/DCIM", kind: .card, volumeRoot: root, volumeName: nil, deviceName: "iPad").place == "Card 1")
+        FolderName.give(nil, to: id)
+        #expect(Self.name(root) == "Untitled")
+    }
+
+    /// A drive mounted by its name has an ID too; a card formatted since is
+    /// another one at the same place.
+    @Test func whichCardAFolderIsOn() {
+        func url(_ path: String) -> URL { URL(filePath: path, directoryHint: .isDirectory) }
+        let drive = Self.mount("T7-\(UUID().uuidString.prefix(8))"), one = UUID().uuidString, two = UUID().uuidString
+        FolderName.give("Travel", to: one)
+        #expect(FolderLocation.cardName(url(drive), names: ["T7"], id: one, root: drive) == "Travel" && Self.name(drive) == "Travel")
+        #expect(FolderLocation.cardName(url(drive), names: ["T7"], id: two, root: drive) == "T7" && Self.name(drive) == "T7")
+        #expect(FolderName.card(of: url(drive + "/a/b"))?.id == two)
+        // No ID of its own: it can't be told from others, so not named.
+        for id in [nil, "", FolderName.sharedID, FolderName.sharedID.lowercased()] {
+            let root = Self.mount()
+            FolderName.remember(["Untitled"], id: id, root: root)
+            #expect(FolderName.card(of: url(root)) == nil && Self.name(root) == "Untitled")
+        }
+        #expect(FolderName.card(of: url("/private/var/mobile/Containers/Shared/AppGroup/1/File Provider Storage/x")) == nil)
+        #expect(FolderName.card(of: URL(string: "smb://server/share/x")!) == nil)
+    }
+
     @Test func whereACardIsSaysItsNameToo() {
         let root = Self.mount()
         typealias D = FolderDetails

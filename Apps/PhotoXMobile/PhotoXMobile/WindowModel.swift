@@ -609,7 +609,8 @@ final class WindowModel {
             }
             thumbnails = ThumbnailCache(folder: url, fs: fileSystem)
             // On screen first, so the queue's events for it land.
-            let opened = Shoot(folder: url, folderName: name, location: location, index: index, volume: volume)
+            // The name as it is now: a card can be named in another window meanwhile.
+            let opened = Shoot(folder: url, folderName: displayName ?? FolderName.of(url), location: location, index: index, volume: volume)
             let subfolders = opened.subfolders
             screen = .shoot(opened)
             // Nothing is ever written to a read-only folder, a replay neither.
@@ -648,7 +649,7 @@ final class WindowModel {
                 refuseOpenElsewhere(inside.folder.lastPathComponent, inside.clash)
                 return
             }
-            screen = .start(message: Self.message(for: error, folderName: name, location: location))
+            screen = .start(message: Self.message(for: error, folderName: displayName ?? FolderName.of(url), location: location))
         }
     }
 
@@ -1997,6 +1998,23 @@ final class WindowModel {
             case .asking: closePrompt = .asking(needsYou: counts.needsYou)
             case .whenSaved: closePrompt = .whenSaved(needsYou: counts.needsYou)
             }
+        }
+    }
+
+    /// A card was named, maybe the one open here.
+    func cardNamesChanged() {
+        guard givenName == nil else { return }
+        switch screen {
+        case .shoot(var shoot):
+            let name = FolderName.of(shoot.folder)
+            guard shoot.folderName != name else { return }
+            shoot.folderName = name
+            screen = .shoot(shoot)
+        case .indexing(var state):
+            guard let opening, state.folderName != FolderName.of(opening) else { return }
+            state.folderName = FolderName.of(opening)
+            screen = .indexing(state)
+        case .start: break
         }
     }
 

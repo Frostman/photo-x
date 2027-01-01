@@ -69,9 +69,8 @@ public struct CardReading: Codable, Sendable, Equatable, Identifiable {
         mediaListDate = attribute("createdAt", in: "MediaProfile")
     }
 
-    /// The ID iOS gives every exFAT card without a serial number of its own:
-    /// some cameras write none.
-    static let noSerial = "C8BF5026-0077-3F03-AA08-019E0A1DC444"
+    /// Every card's without a serial number of its own.
+    static let noSerial = FolderName.sharedID
 
     /// Whether the ID tells this card from others at all.
     public var hasOwnID: Bool { volumeID.map { $0.uppercased() != Self.noSerial } ?? false }
